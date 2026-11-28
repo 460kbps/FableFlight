@@ -27,6 +27,21 @@ mod rocket;
 #[cfg(test)]
 mod modes;
 
+/// The fly-by-wire's control effectiveness (`Plane::fcs`): for each axis, the
+/// surface's moment per unit about its neutral and where it stands, and the
+/// flight condition and surfaces it was worked out at.
+#[derive(Clone, Copy, Debug)]
+struct FcsJac {
+    col: [(f64, f64); 3],
+    age: f64,
+    q: f64,
+    alpha: f64,
+    beta: f64,
+    mach: f64,
+    config: f64,
+    surf: DVec3,
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct Controls {
     pub pitch: f64, // +1 = nose up
@@ -276,6 +291,9 @@ pub struct Plane {
     /// the angle of attack it flew at 50 ft, for the flare mode
     fcs_flare: f64,
     fcs_yaw: f64,
+    /// the fly-by-wire's estimate of how each surface moves the moment, kept
+    /// between steps until the flight condition or the surfaces move enough
+    fcs_jac: Option<FcsJac>,
     /// how far the fuel transfer has moved the CG (fraction of `Spec::mac`), for a rig that schedules it
     cg_shift: f64,
     pumping: bool,
@@ -512,6 +530,7 @@ impl Plane {
             fcs_hold: 0.0,
             fcs_flare: 0.0,
             fcs_yaw: 0.0,
+            fcs_jac: None,
             cg_shift: 0.0,
             pumping: false,
             strip_stall: None,
@@ -1775,6 +1794,7 @@ impl Plane {
         let fbw = (f.g_law || f.roll_rate > 0.0 || f.beta_cmd > 0.0) && !self.on_ground && v > 40.0;
         if !fbw {
             self.fcs_i = 0.0;
+            self.fcs_jac = None;
             // (Below its speed, on the ground: trimmed to where it is.)
             self.fcs_vref = v;
             // A g law hands the pitch back gently: the elevator it was
@@ -1859,6 +1879,37 @@ impl Plane {
             s[k] += h;
             (c0, (at(s, true).moment[k] - m1) / h)
         };
+        // Worked out afresh (twelve evaluations of the strips) at 10 Hz, or
+        // sooner when the flight condition or a surface has moved enough to
+        // change it; in between the last one serves, as a flight computer's
+        // scheduled gains do.
+        let config = inp.flaps + inp.slats + inp.spoilers + inp.elev_ok.iter().chain(&inp.ail_ok).sum::<f64>() + inp.fin_ok + inp.rud_ok;
+        let (alpha_now, mach) = (self.alpha, inp.mach);
+        let fresh = |j: &FcsJac| {
+            j.age < 0.1
+                && (q - j.q).abs() < 0.03 * j.q
+                && (alpha_now - j.alpha).abs() < 0.005
+                && (beta - j.beta).abs() < 0.005
+                && (mach - j.mach).abs() < 0.01
+                && (config - j.config).abs() < 1e-3
+                && (0..3).all(|k| !active[k] || (self.surf[k] - j.surf[k]).abs() < 0.02)
+        };
+        let jac = match self.fcs_jac {
+            Some(mut j) if fresh(&j) => {
+                j.age += dt;
+                j
+            }
+            _ => {
+                let mut cols = [(0.0, 0.0); 3];
+                for k in 0..3 {
+                    if active[k] {
+                        cols[k] = col(k);
+                    }
+                }
+                FcsJac { col: cols, age: dt, q, alpha: alpha_now, beta, mach, config, surf: self.surf }
+            }
+        };
+        self.fcs_jac = Some(jac);
         let need = spec.inertia * wdot + self.omega.cross(spec.inertia * self.omega) - now.moment;
         let mut target = want;
         for k in 0..3 {
@@ -1866,7 +1917,7 @@ impl Plane {
                 continue;
             }
             // (Each axis on its own surface: the cross terms are small and the loop takes them out.)
-            let (c0, c) = col(k);
+            let (c0, c) = jac.col[k];
             if c0.abs() < 1e-6 {
                 continue;
             }
