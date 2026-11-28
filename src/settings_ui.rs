@@ -19,7 +19,7 @@ use crate::{bind, geo, gmaps, i18n, mp, mp_proto, padmap, t, tiles3d, Game};
 use egui::{pos2, vec2, Align, Align2, Color32, Layout, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui};
 
 /// The widest the content column gets, however wide the window.
-pub const MAX_W: f32 = 780.0;
+pub const MAX_W: f32 = 860.0;
 
 /// A section of the settings screen.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -51,25 +51,13 @@ impl Section {
 
     pub fn label(self) -> &'static str {
         match self {
-            Section::General => t!("General", "Général"),
-            Section::Graphics => t!("Graphics", "Graphismes"),
-            Section::Sound => t!("Sound", "Son"),
-            Section::Camera => t!("Camera and view", "Caméra et vue"),
-            Section::Controls => t!("Controls", "Commandes"),
-            Section::Map => t!("Map and data", "Carte et données"),
-            Section::Multiplayer => t!("Multiplayer", "Multijoueur"),
-        }
-    }
-
-    fn blurb(self) -> &'static str {
-        match self {
-            Section::General => t!("Language, the HUD, the minimap, live traffic and arcade mode.", "Langue, HUD, mini-carte, trafic réel et mode arcade."),
-            Section::Graphics => t!("How hard the renderer works. Changes apply at once.", "L'effort demandé au rendu. Les changements s'appliquent aussitôt."),
-            Section::Sound => t!("Engine, wind, warnings and the world around you.", "Moteur, vent, alarmes et le monde autour de vous."),
-            Section::Camera => t!("Where the camera starts and how wide the cockpit view is.", "Le point de vue de départ et l'ouverture de la vue cockpit."),
-            Section::Controls => t!("Mouse, joysticks, pedals, gamepads and keys.", "Souris, joysticks, palonniers, manettes et touches."),
-            Section::Map => t!("Map imagery, Google's 3D cities and real-world data.", "Imagerie, villes 3D de Google et données réelles."),
-            Section::Multiplayer => t!("Fly with the other players, and see on the globe where they are.", "Volez avec les autres joueurs, et voyez sur le globe où ils sont."),
+            Section::General => t!("settings.general"),
+            Section::Graphics => t!("settings.graphics"),
+            Section::Sound => t!("settings.sound"),
+            Section::Camera => t!("settings.camera_and_view"),
+            Section::Controls => t!("settings.controls"),
+            Section::Map => t!("settings.map_and_data"),
+            Section::Multiplayer => t!("settings.multiplayer"),
         }
     }
 
@@ -171,44 +159,120 @@ impl Section {
 
 // ---- building blocks for the sections (graphics.rs uses them too)
 
-/// A titled group of settings: a faint card with a small accent title.
-pub fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+thread_local! {
+    /// the search, lowercased (empty: no search).
+    static FIND: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// rows that matched in the card being drawn.
+    static HITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// the card's own title matched: all of it shows.
+    static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// rows drawn so far in the card, for the lines between them.
+    static ROWS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// cards shown in the section being drawn.
+    static CARDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// the search being shown, lowercased.
+fn find() -> String {
+    FIND.with(|f| f.borrow().clone())
+}
+
+fn hit(s: &str, q: &str) -> bool {
+    !q.is_empty() && s.to_lowercase().contains(q)
+}
+
+/// whether `body` would show anything under the search: drawn unseen and counted.
+fn any_hits(ui: &mut Ui, salt: &str, body: &mut dyn FnMut(&mut Ui)) -> bool {
+    HITS.with(|h| h.set(0));
+    let mut probe = ui.new_child(egui::UiBuilder::new().id_salt(("probe", salt)).invisible());
+    body(&mut probe);
+    HITS.with(|h| h.get()) > 0
+}
+
+/// A titled group of settings: a faint card with a small accent title. under a
+/// search only the rows that match show, and the card not at all without one.
+pub fn card(ui: &mut Ui, title: &str, mut body: impl FnMut(&mut Ui)) {
+    let q = find();
+    let whole = q.is_empty() || hit(title, &q);
+    if !whole && !any_hits(ui, title, &mut body) {
+        return;
+    }
+    CARDS.with(|c| c.set(c.get() + 1));
+    if !ui.is_visible() {
+        return;
+    }
+    WHOLE.with(|w| w.set(whole));
+    ROWS.with(|r| r.set(0));
+    // a section of the page under a hairline, as the other menus: no box of its own.
+    let top = ui.cursor().top();
+    ui.painter().hline(ui.available_rect_before_wrap().x_range(), top, Stroke::new(1.0, Color32::from_white_alpha(26)));
     egui::Frame::new()
-        .fill(menu::SURFACE)
-        .stroke(Stroke::new(1.0, menu::LINE))
-        .corner_radius(menu::R_PANEL)
-        .inner_margin(egui::Margin { left: 22, right: 22, top: 16, bottom: 14 })
+        .inner_margin(egui::Margin { left: 0, right: 0, top: 16, bottom: 12 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(menu::section_text(title));
-            ui.add_space(12.0);
+            ui.label(menu::section_text(title).color(DIM));
+            ui.add_space(8.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             body(ui);
         });
-    ui.add_space(16.0);
+    // outside a card only what matches shows.
+    WHOLE.with(|w| w.set(q.is_empty()));
+    ui.add_space(14.0);
 }
 
-/// One `label | control` row: the label (and a short dim hint under it) in
-/// a fixed left column, the control to its right.
+/// one `label | control` row: the label on the left, the control against the
+/// right edge, a faint line between rows. the hint is only searched, not shown.
 pub fn row(ui: &mut Ui, label: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
+    row_in(ui, label, hint, false, add);
+}
+
+/// a `row` whose label has a "?" with the hint on hover, for a setting that needs explaining.
+pub fn row_help(ui: &mut Ui, label: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
+    row_in(ui, label, hint, true, add);
+}
+
+fn row_in(ui: &mut Ui, label: &str, hint: &str, show_help: bool, add: impl FnOnce(&mut Ui)) {
+    let q = find();
+    if !q.is_empty() && !WHOLE.with(|w| w.get()) && !hit(label, &q) && !hit(hint, &q) {
+        return;
+    }
+    HITS.with(|h| h.set(h.get() + 1));
+    if !ui.is_visible() {
+        return;
+    }
     let w = ui.available_width();
-    let lw = (w * 0.34).clamp(150.0, 250.0);
+    if ROWS.with(|r| { let n = r.get(); r.set(n + 1); n }) > 0 {
+        let y = ui.cursor().top() - 2.0;
+        ui.painter().hline(ui.cursor().left()..=ui.cursor().left() + w, y, Stroke::new(1.0, Color32::from_white_alpha(10)));
+        ui.add_space(6.0);
+    }
+    let lw = (w * 0.42).clamp(170.0, 320.0);
+    // the control's size last frame: its width pushes it right, its height centres the label on its first line.
+    let id = egui::Id::unique(("settings row size", label));
+    let last = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(id)).unwrap_or(vec2(f32::INFINITY, 32.0));
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(vec2(lw, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(lw - 12.0);
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.add_space(3.0);
-            ui.add(egui::Label::new(RichText::new(label).font(menu::label()).color(TEXT)).wrap());
-            if !hint.is_empty() {
-                ui.add(egui::Label::new(RichText::new(hint).font(menu::caption()).color(DIM)).wrap());
+            ui.set_width(lw - 16.0);
+            let lh = ui.painter().layout_no_wrap("Ag".into(), menu::label(), TEXT).size().y.max(if show_help { 18.0 } else { 0.0 });
+            // (a row is as tall as the interact height, which would push the name down)
+            ui.spacing_mut().interact_size.y = lh;
+            ui.add_space(((last.y.min(32.0) - lh) * 0.5).max(0.0));
+            menu::field_name(ui, label, if show_help { hint } else { "" });
+        });
+        let cw = (ui.available_width()).max(100.0);
+        ui.allocate_ui_with_layout(vec2(cw, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(cw);
+            // laid out left to right so it reads in order.
+            let right = ui.max_rect().right();
+            let at = Rect::from_min_size(pos2(right - last.x.min(cw), ui.cursor().top()), vec2(cw, f32::INFINITY));
+            let size = ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(Layout::top_down(Align::Min)), |ui| add(ui)).response.rect.size();
+            if (size - last).abs().max_elem() > 0.5 {
+                ui.ctx().data_mut(|d| d.insert_temp(id, size));
+                ui.ctx().request_discard("settings row size");
             }
         });
-        ui.vertical(|ui| {
-            ui.set_width((w - lw - 8.0).max(100.0));
-            add(ui);
-        });
     });
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 }
 
 /// The first cell of a grid row, as wide as a `row`'s label column so
@@ -221,8 +285,15 @@ fn grid_label(ui: &mut Ui, text: &str, card_w: f32) {
     });
 }
 
-/// A dim explanatory line across the card.
+/// A dim explanatory line across the card (left out of a search unless it matches).
 pub fn note(ui: &mut Ui, text: &str) {
+    let q = find();
+    if !q.is_empty() && !WHOLE.with(|w| w.get()) && !hit(text, &q) {
+        return;
+    }
+    if !ui.is_visible() {
+        return;
+    }
     ui.add(egui::Label::new(RichText::new(text).font(menu::caption()).color(DIM)).wrap());
 }
 
@@ -236,6 +307,12 @@ pub fn show(ctx: &egui::Context, game: &mut Game, in_flight: bool) -> bool {
 impl Game {
     pub(crate) fn settings_screen(&mut self, ctx: &egui::Context, in_flight: bool) -> bool {
         let screen = ctx.content_rect();
+        if !in_flight {
+            match menu::page_turn(ctx) {
+                0 => {}
+                d => self.settings_sec = self.settings_sec.cycle(d > 0),
+            }
+        }
         let mut closed = false;
         egui::Area::new(egui::Id::unique("settings_screen")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             // The backdrop takes every click; the game (or globe) behind is all but hidden.
@@ -250,8 +327,13 @@ impl Game {
             // The sidebar: title, the sections, Back at the foot.
             let mut s = ui.new_child(egui::UiBuilder::new().max_rect(side.shrink2(vec2(16.0, 28.0))).layout(Layout::top_down(Align::Min)));
             s.add_space(10.0);
-            menu::screen_heading(&mut s, t!("Settings", "Réglages"));
-            s.add_space(24.0);
+            menu::screen_heading(&mut s, t!("settings.settings"));
+            s.add_space(18.0);
+            // one box that searches every section.
+            egui::Frame::new().fill(menu::SURFACE).stroke(Stroke::new(1.0, menu::LINE_HI)).corner_radius(menu::R_WIDGET).inner_margin(egui::Margin { left: 17, right: 12, top: 12, bottom: 12 }).show(&mut s, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.settings_find).hint_text(t!("settings.search")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).font(menu::label()));
+            });
+            s.add_space(14.0);
             s.spacing_mut().item_spacing.y = 2.0;
             // the chosen tab's marker slides to it.
             let marker = s.painter().add(egui::Shape::Noop);
@@ -261,26 +343,25 @@ impl Game {
                 if self.settings_sec == sec {
                     on_rect = Some(r.rect);
                 }
-                if r.clicked() && self.settings_sec != sec {
+                if r.clicked() {
                     self.settings_sec = sec;
+                    self.settings_find.clear();
                 }
             }
-            if let Some(r) = on_rect {
+            let searching = !self.settings_find.trim().is_empty();
+            if let (Some(r), false) = (on_rect, searching) {
                 let y = ctx.animate_value_with_time(s.scope_id().with("tab_marker"), r.top(), 0.2);
                 let m = Rect::from_min_size(pos2(r.left(), y), r.size());
                 s.painter().set(marker, egui::Shape::rect_filled(m, menu::R_WIDGET, Color32::from_white_alpha(14)));
-                let bar = Rect::from_center_size(pos2(m.left() + 1.5, m.center().y), vec2(3.0, m.height() * 0.5));
-                s.painter().add(egui::Shape::rect_filled(bar, 1.0, ACCENT));
+                s.painter().add(egui::Shape::rect_stroke(m, menu::R_WIDGET, egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.7)), egui::StrokeKind::Inside));
             }
             let foot = Rect::from_min_max(pos2(side.left() + 16.0, side.bottom() - 100.0), pos2(side.right() - 16.0, side.bottom() - 24.0));
             let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot).layout(Layout::bottom_up(Align::Min)));
             if padui::active() {
-                padui::prompts(&mut f, &[("LB / RB", crate::tr("section")), ("B", crate::tr("back"))], 18.0, 12.0, DIM);
-            } else {
-                f.label(RichText::new(t!("Changes are saved as you make them.", "Les changements sont enregistrés aussitôt.")).font(menu::caption()).color(DIM));
+                padui::prompts(&mut f, &[("LB / RB", crate::tr_en("section")), ("B", crate::tr_en("back"))], 18.0, 12.0, DIM);
             }
             f.add_space(6.0);
-            let back = if in_flight { t!("Back to the pause menu", "Retour au menu pause") } else { t!("Back", "Retour") };
+            let back = if in_flight { t!("settings.back_to_the_pause_menu") } else { t!("settings.back") };
             if menu::wide_button(&mut f, back, Hint::of("Esc", "B"), false, true).clicked() {
                 closed = true;
             }
@@ -289,25 +370,45 @@ impl Game {
             let area = Rect::from_min_max(pos2(side.right() + 1.0, screen.top()), screen.max);
             let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
             let col_w = (area.width() - 96.0).clamp(320.0, MAX_W);
-            let left = ((area.width() - col_w) * 0.5).max(24.0);
+            // beside the sidebar, not adrift in the middle of a wide window.
+            let left = 48.0f32.min(((area.width() - col_w) * 0.5).max(24.0));
+            let q = self.settings_find.trim().to_lowercase();
+            FIND.with(|f| *f.borrow_mut() = q.clone());
+            WHOLE.with(|w| w.set(q.is_empty()));
             egui::ScrollArea::vertical().id_salt(("settings_scroll", self.settings_sec.name())).auto_shrink([false, false]).show(&mut c, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.add_space(left);
                     ui.vertical(|ui| {
                         ui.set_width(col_w);
                         ui.add_space(44.0);
-                        let sec = self.settings_sec;
-                        menu::page_heading(ui, sec.label(), sec.blurb());
-                        ui.add_space(24.0);
-                        ui.spacing_mut().slider_width = (col_w * 0.36).clamp(160.0, 300.0);
-                        match sec {
-                            Section::General => self.set_general(ui),
-                            Section::Graphics => self.set_graphics(ui),
-                            Section::Sound => self.set_sound(ui),
-                            Section::Camera => self.set_camera(ui, in_flight),
-                            Section::Controls => self.set_controls(ui),
-                            Section::Map => self.set_map(ui),
-                            Section::Multiplayer => self.set_multiplayer(ui, in_flight),
+                        ui.spacing_mut().slider_width = (col_w * 0.32).clamp(160.0, 280.0);
+                        if q.is_empty() {
+                            let sec = self.settings_sec;
+                            menu::page_heading(ui, sec.label(), "");
+                            ui.add_space(24.0);
+                            self.settings_section(ui, sec, in_flight);
+                        } else {
+                            menu::page_heading(ui, t!("settings.search_results"), "");
+                            ui.add_space(20.0);
+                            let mut any = false;
+                            for sec in Section::ALL {
+                                // drawn unseen first: a section with nothing that matches is left out.
+                                CARDS.with(|c| c.set(0));
+                                let mut probe = ui.new_child(egui::UiBuilder::new().id_salt(("section_probe", sec.name())).invisible());
+                                self.settings_section(&mut probe, sec, in_flight);
+                                if CARDS.with(|c| c.get()) == 0 {
+                                    continue;
+                                }
+                                any = true;
+                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                                sec.icon(ui.painter(), pos2(r.left() + 10.0, r.center().y), 16.0, ACCENT);
+                                ui.painter().text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, sec.label(), menu::label(), Color32::WHITE);
+                                ui.add_space(6.0);
+                                self.settings_section(ui, sec, in_flight);
+                            }
+                            if !any {
+                                ui.label(RichText::new(t!("settings.search_none")).font(menu::body()).color(DIM));
+                            }
                         }
                         ui.add_space(40.0);
                     });
@@ -316,7 +417,21 @@ impl Game {
             });
             ui.expand_to_include_rect(screen);
         });
+        FIND.with(|f| f.borrow_mut().clear());
         closed
+    }
+
+    /// one section's cards.
+    fn settings_section(&mut self, ui: &mut Ui, sec: Section, in_flight: bool) {
+        match sec {
+            Section::General => self.set_general(ui),
+            Section::Graphics => self.set_graphics(ui),
+            Section::Sound => self.set_sound(ui),
+            Section::Camera => self.set_camera(ui, in_flight),
+            Section::Controls => self.set_controls(ui),
+            Section::Map => self.set_map(ui),
+            Section::Multiplayer => self.set_multiplayer(ui, in_flight),
+        }
     }
 
     /// One sidebar tab: its icon and name, the chosen one marked in the accent colour.
@@ -340,130 +455,226 @@ impl Game {
     }
 
     fn set_general(&mut self, ui: &mut Ui) {
-        card(ui, t!("Language", "Langue"), |ui| {
-            row(ui, t!("Interface language", "Langue de l'interface"), "", |ui| self.language_picker(ui));
+        card(ui, t!("settings.language"), |ui| {
+            row(ui, t!("settings.interface_language"), "", |ui| self.language_picker(ui));
         });
-        card(ui, t!("HUD and minimap", "HUD et mini-carte"), |ui| {
-            row(ui, "HUD", t!("key H in flight", "touche H en vol"), |ui| {
+        card(ui, t!("settings.display"), |ui| {
+            row(ui, t!("settings.full_screen"), t!("settings.f11_or_alt_enter_switches_at"), |ui| {
+                let mut on = self.window.fullscreen().is_some();
+                if menu::switch(ui, &mut on).changed() {
+                    self.set_fullscreen(on);
+                }
+            });
+        });
+        card(ui, t!("settings.hud_and_minimap"), |ui| {
+            row(ui, "HUD", t!("settings.key_h_in_flight"), |ui| {
                 menu::switch(ui, &mut self.show_hud);
             });
-            row(ui, t!("HUD in the cockpit", "HUD dans le cockpit"), t!("off: the cockpit's own instruments only; key H in the cockpit", "désactivé : seuls les instruments du cockpit ; touche H dans le cockpit"), |ui| {
+            row(ui, t!("settings.hud_in_the_cockpit"), t!("settings.off_the_cockpits_own_instruments"), |ui| {
                 ui.add_enabled_ui(self.show_hud, |ui| menu::switch(ui, &mut self.hud_cockpit));
             });
-            row(ui, t!("Minimap", "Mini-carte"), t!("key ` (left of 1) in flight", "touche ² (à gauche de 1) en vol"), |ui| {
+            row_help(ui, t!("settings.flight_path_marker"), t!("settings.a_ring_on_the_hud"), |ui| {
+                ui.add_enabled_ui(self.show_hud, |ui| menu::switch(ui, &mut self.path_marker));
+            });
+            row(ui, t!("settings.minimap"), t!("settings.key_left_of_1_in"), |ui| {
                 menu::switch(ui, &mut self.minimap.visible);
             });
-            row(ui, t!("Minimap size", "Taille de la mini-carte"), t!("it fits the window and keeps this size", "elle s'adapte à la fenêtre et garde cette taille"), |ui| {
-                if ui.add(egui::Slider::new(&mut self.minimap.size.x, 240.0..=640.0).step_by(10.0).suffix(" px")).changed() {
+            row(ui, t!("settings.minimap_size"), t!("settings.it_fits_the_window_and"), |ui| {
+                if ui.add(egui::Slider::new(&mut self.minimap.size.x, 240.0..=640.0).step_by(10.0).custom_formatter(|v, _| format!("{v:.0} px"))).changed() {
                     self.minimap.size.y = self.minimap.size.x;
                 }
             });
-            row(ui, t!("Minimap style", "Style de la mini-carte"), "", |ui| {
+            row(ui, t!("settings.minimap_style"), "", |ui| {
                 menu::segments(ui, |ui| {
-                    menu::seg(ui, &mut self.minimap.plan, false, t!("Satellite", "Satellite"));
-                    menu::seg(ui, &mut self.minimap.plan, true, t!("Plan", "Plan"));
+                    menu::seg(ui, &mut self.minimap.plan, false, t!("settings.satellite"));
+                    menu::seg(ui, &mut self.minimap.plan, true, t!("settings.plan"));
                 });
             });
-            row(ui, t!("Minimap orientation", "Orientation de la mini-carte"), "", |ui| {
+            row(ui, t!("settings.minimap_orientation"), "", |ui| {
                 menu::segments(ui, |ui| {
-                    menu::seg(ui, &mut self.minimap.heading_up, false, t!("North up", "Nord en haut"));
-                    menu::seg(ui, &mut self.minimap.heading_up, true, t!("Heading up", "Cap en haut"));
+                    menu::seg(ui, &mut self.minimap.heading_up, false, t!("settings.north_up"));
+                    menu::seg(ui, &mut self.minimap.heading_up, true, t!("settings.heading_up"));
                 });
             });
-            row(ui, t!("Landing guidance", "Aide à l’atterrissage"), t!("approach arrows and tunnel", "flèches et tunnel d’approche"), |ui| {
+            row_help(ui, t!("settings.landing_guidance"), t!("settings.approach_arrows_and_tunnel"), |ui| {
                 menu::switch(ui, &mut self.minimap.landing_guidance);
             });
         });
-        card(ui, t!("Mode", "Mode"), |ui| {
-            row(ui, t!("Arcade mode", "Mode arcade"), t!("missiles, boost on any aircraft, respawn at will, weather and time keys", "missiles, boost sur tous les avions, réapparition à volonté, touches météo et heure"), |ui| {
+        card(ui, t!("settings.mode"), |ui| {
+            row_help(ui, t!("settings.arcade_mode"), t!("settings.missiles_boost_on_any_aircraft"), |ui| {
                 menu::switch(ui, &mut self.arcade);
             });
-            row(ui, t!("Auto-trim", "Trim automatique"), t!("winds the trim for you while you fly the stick", "règle le trim pour vous pendant que vous pilotez"), |ui| {
+            row(ui, t!("settings.topple_buildings"), t!("settings.a_building_you_crash_into"), |ui| {
+                menu::switch(ui, &mut self.topple_buildings);
+            });
+            row(ui, t!("settings.auto_trim"), t!("settings.winds_the_trim_for_you"), |ui| {
                 menu::switch(ui, &mut self.auto_trim);
             });
         });
-        card(ui, t!("Air traffic", "Trafic aérien"), |ui| {
-            row(ui, t!("Live air traffic", "Trafic aérien réel"), t!("real aircraft around you, from adsb.lol", "les vrais avions autour de vous, via adsb.lol"), |ui| {
+        card(ui, t!("settings.air_traffic"), |ui| {
+            row(ui, t!("settings.live_air_traffic"), t!("settings.real_aircraft_around_you_from"), |ui| {
                 let mut on = self.live.enabled();
                 if menu::switch(ui, &mut on).changed() {
                     self.live.set_enabled(on);
                 }
             });
         });
-        let t = if padui::active() { t!("In flight, View switches the camera; Y + View opens the flight panel.", "En vol, View change de caméra ; Y + View ouvre le panneau de vol.") } else { t!("Shortcuts in flight: U sound, C camera, H HUD, ` minimap, F2 anti-aliasing, Tab the flight panel.", "Raccourcis en vol : U son, C caméra, H HUD, ` mini-carte, F2 anticrénelage, Tab le panneau de vol.") };
-        note(ui, t);
     }
 
     fn set_graphics(&mut self, ui: &mut Ui) {
         let before = self.gfx;
         let size = self.window.inner_size();
-        card(ui, t!("Preset", "Préréglage"), |ui| self.gfx.preset_ui(ui));
-        card(ui, t!("Quality", "Qualité"), |ui| self.gfx.quality_ui(ui));
-        card(ui, t!("Display", "Affichage"), |ui| self.gfx.display_ui(ui, (size.width, size.height), self.fps));
-        card(ui, t!("Scenery", "Paysage"), |ui| {
+        card(ui, t!("settings.preset"), |ui| self.gfx.preset_ui(ui));
+        let fg_note = match (&self.r.fg, &self.r.fg_err) {
+            (Some(fg), _) => Some(format!("AMD {}", fg.provider)),
+            (None, Some(e)) => Some(e.clone()),
+            _ => None,
+        };
+        let fps = self.fps;
+        card(ui, t!("settings.display"), |ui| self.gfx.display_ui(ui, (size.width, size.height), fps, fg_note.clone()));
+        let cx = crate::graphics::UpscaleCx { gpu: &self.r.gpu, window: (size.width, size.height), active: self.r.up.active(), fsr4_blocked: crate::fsr4::blocked(&self.r.gpu, self.r.up.fsr4_error()), fsr4_provider: self.r.up.fsr4_provider().map(str::to_owned) };
+        card(ui, t!("settings.upscaling"), |ui| self.gfx.upscaler_ui(ui, &cx));
+        card(ui, t!("settings.quality"), |ui| self.gfx.quality_ui(ui));
+        card(ui, t!("settings.scenery"), |ui| {
             use crate::snow::Mode;
-            row(ui, t!("Snow on the ground", "Neige au sol"), t!("Automatic: from the date, the latitude and the real weather's temperature", "Automatique : selon la date, la latitude et la température de la météo réelle"), |ui| {
+            row(ui, t!("settings.snow_on_the_ground"), t!("settings.automatic_from_the_date_the"), |ui| {
                 menu::segments(ui, |ui| {
-                    menu::seg(ui, &mut self.snow, Mode::Auto, t!("Automatic", "Automatique"));
-                    menu::seg(ui, &mut self.snow, Mode::Off, t!("Off", "Désactivée"));
-                    menu::seg(ui, &mut self.snow, Mode::Always, t!("Always", "Toujours"));
+                    menu::seg(ui, &mut self.snow, Mode::Auto, t!("settings.automatic"));
+                    menu::seg(ui, &mut self.snow, Mode::Off, t!("settings.off"));
+                    menu::seg(ui, &mut self.snow, Mode::Always, t!("settings.always"));
                 });
             });
         });
-        let on = if self.src.google.photoreal() { t!("on", "activées") } else { t!("off", "désactivées") };
-        note(ui, &t!("Google's photorealistic 3D cities ({}) have their own switch and detail level under Map and data.", "Les villes 3D photoréalistes de Google ({}) ont leur propre réglage dans Carte et données.", on));
         if self.gfx != before {
             self.gfx.save();
         }
     }
 
     fn set_sound(&mut self, ui: &mut Ui) {
-        card(ui, t!("Sound", "Son"), |ui| {
-            row(ui, t!("Sound", "Son"), t!("key U in flight", "touche U en vol"), |ui| {
+        card(ui, t!("settings.sound"), |ui| {
+            row(ui, t!("settings.sound"), t!("settings.key_u_in_flight"), |ui| {
                 menu::switch(ui, &mut self.sound_on);
             });
-            row(ui, t!("Volume", "Volume"), "", |ui| {
+            row(ui, t!("settings.volume"), "", |ui| {
                 ui.add_enabled(self.sound_on, egui::Slider::new(&mut self.volume, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            });
+        });
+        // the controllers heard on the radio, with the voice pack downloaded on request (atc/install.rs).
+        card(ui, t!("settings.atc"), |ui| {
+            row(ui, t!("settings.atc_voices"), t!("settings.atc_voices_hint"), |ui| {
+                menu::switch(ui, &mut self.atc_voices);
+            });
+            // a bluetooth headset drops to call quality while its own mic is open: another mic keeps it in music mode.
+            row_help(ui, t!("settings.atc_microphone"), t!("settings.atc_microphone_hint"), |ui| {
+                let mics = crate::atc::listen::microphones();
+                let default = t!("settings.atc_microphone_default").to_string();
+                let shown = if self.atc_mic.is_empty() { default.clone() } else { self.atc_mic.clone() };
+                let before = self.atc_mic.clone();
+                egui::ComboBox::from_id_salt("atc_mic").width(260.0).selected_text(egui::RichText::new(shown).font(menu::label())).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.atc_mic, String::new(), default);
+                    for m in &mics {
+                        ui.selectable_value(&mut self.atc_mic, m.clone(), m);
+                    }
+                });
+                if self.atc_mic != before {
+                    crate::atc::listen::set_microphone(&self.atc_mic);
+                }
+            });
+            row_help(ui, t!("settings.atc_voice_pack"), t!("settings.atc_voices_about"), |ui| {
+                use crate::atc::install::{self, State};
+                let caption = |ui: &mut Ui, s: &str| {
+                    ui.label(RichText::new(s).font(menu::caption()).color(DIM));
+                };
+                match install::state() {
+                    State::Unsupported => caption(ui, t!("settings.atc_voices_unsupported")),
+                    State::NotInstalled | State::Failed(_) => {
+                        if menu::button(ui, &t!("settings.atc_voices_download", crate::bytes(install::download_size()))).clicked() {
+                            install::install();
+                        }
+                        if let State::Failed(e) = install::state() {
+                            caption(ui, &t!("settings.atc_voices_failed", e));
+                        }
+                    }
+                    State::Downloading(a, b) => {
+                        ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).desired_width(200.0).text(format!("{} / {}", crate::bytes(a), crate::bytes(b))));
+                    }
+                    State::Installed => {
+                        if menu::button(ui, t!("settings.atc_voices_remove")).clicked() {
+                            install::remove();
+                        }
+                    }
+                }
             });
         });
     }
 
     fn set_camera(&mut self, ui: &mut Ui, in_flight: bool) {
-        card(ui, t!("Camera", "Caméra"), |ui| {
-            let hint = if in_flight { t!("C switches it in flight", "C la change en vol") } else { t!("the view you start in; C switches it", "la vue au départ ; C la change") };
-            row(ui, t!("Camera", "Caméra"), hint, |ui| {
+        card(ui, t!("settings.camera"), |ui| {
+            let hint = if in_flight { t!("settings.c_switches_it_in_flight") } else { t!("settings.the_view_you_start_in") };
+            row(ui, t!("settings.camera"), hint, |ui| {
+                let previous = self.cam_mode;
                 menu::segments(ui, |ui| {
-                    menu::seg(ui, &mut self.cam_mode, 0, t!("Chase", "Extérieure"));
+                    menu::seg(ui, &mut self.cam_mode, 0, t!("settings.chase"));
+                    menu::seg(ui, &mut self.cam_mode, crate::settings::TAIL_VIEW, t!("settings.fixed_rear"));
                     menu::seg(ui, &mut self.cam_mode, 1, "Cockpit");
                 });
+                if self.cam_mode == crate::settings::TAIL_VIEW && previous != self.cam_mode {
+                    self.view_before_tail = previous;
+                    self.cancel_cockpit_input();
+                }
             });
-            row(ui, t!("Cockpit field of view", "Champ de vision cockpit"), t!("the mouse wheel zooms for a moment", "la molette zoome un instant"), |ui| {
+            row(ui, t!("settings.cockpit_field_of_view"), t!("settings.the_mouse_wheel_zooms_for"), |ui| {
                 ui.add(egui::Slider::new(&mut self.cockpit_fov, 35.0..=85.0).custom_formatter(|v, _| format!("{v:.0}° vertical")));
+            });
+            row(ui, t!("settings.invert_cockpit_view"), t!("settings.invert_view_hint"), |ui| {
+                menu::switch(ui, &mut self.invert_look_cockpit);
+            });
+            row(ui, t!("settings.invert_outside_horizontal"), t!("settings.invert_view_hint"), |ui| {
+                menu::switch(ui, &mut self.invert_look_outside_x);
+            });
+            row(ui, t!("settings.invert_outside_vertical"), t!("settings.invert_view_hint"), |ui| {
+                menu::switch(ui, &mut self.invert_look_outside_y);
+            });
+            // a webcam (or trackir, or a phone) through opentrack: what it says is live.
+            let port = crate::headtrack::port();
+            row_help(ui, t!("settings.head_tracking"), &t!("settings.head_tracking_how", port), |ui| {
+                let on = crate::headtrack::pose().is_some();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (dot, text) = if on { (menu::OK, t!("settings.head_tracking_on").to_string()) } else { (menu::DIM, t!("settings.head_tracking_waiting", port).to_string()) };
+                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.5, dot);
+                    ui.label(egui::RichText::new(text).font(menu::label()).color(if on { egui::Color32::WHITE } else { menu::DIM }));
+                    if menu::button(ui, t!("settings.get_opentrack")).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/opentrack/opentrack/releases"));
+                    }
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             });
         });
     }
 
     fn set_controls(&mut self, ui: &mut Ui) {
         self.binds_capture_banner(ui);
-        card(ui, t!("Mouse", "Souris"), |ui| {
-            row(ui, t!("Mouse look speed", "Vitesse du regard (souris)"), t!("dragging to look around", "glisser pour regarder autour"), |ui| {
+        card(ui, t!("settings.mouse"), |ui| {
+            row(ui, t!("settings.mouse_look_speed"), t!("settings.dragging_to_look_around"), |ui| {
                 ui.add(egui::Slider::new(&mut self.look_sens, 0.25..=3.0).logarithmic(true).custom_formatter(|v, _| format!("{v:.2}×")));
             });
         });
-        card(ui, t!("Connected devices", "Périphériques connectés"), |ui| self.binds_devices(ui));
-        card(ui, t!("Gamepad", "Manette"), |ui| self.binds_pad(ui));
-        card(ui, t!("Joystick axes", "Axes du joystick"), |ui| self.binds_axes(ui));
-        card(ui, t!("Buttons (joystick, throttle, wheel)", "Boutons (joystick, manette des gaz, volant)"), |ui| self.binds_buttons(ui));
-        card(ui, t!("Keyboard", "Clavier"), |ui| self.binds_keys(ui));
-        if ui.add_enabled(self.binds.capture.is_none(), egui::Button::new(t!("Reset all bindings", "Tout réinitialiser"))).clicked() {
+        card(ui, t!("settings.connected_devices"), |ui| self.binds_devices(ui));
+        // One search over every bindings table below (and the key reference).
+        let words = menu::search_box(ui, "bindings", t!("menu.search_bindings"), ui.available_width().min(460.0));
+        ui.add_space(6.0);
+        card(ui, t!("settings.gamepad"), |ui| self.binds_pad(ui, &words));
+        card(ui, t!("settings.joystick_axes"), |ui| self.binds_axes(ui, &words));
+        card(ui, t!("settings.buttons_joystick_throttle_wheel"), |ui| self.binds_buttons(ui, &words));
+        card(ui, t!("settings.keyboard"), |ui| self.binds_keys(ui, &words));
+        if ui.add_enabled_ui(self.binds.capture.is_none(), |ui| menu::button(ui, t!("settings.reset_all_bindings"))).inner.clicked() {
             self.binds = bind::Bindings::default();
             self.keys.clear();
         }
         ui.add_space(14.0);
-        card(ui, t!("Key reference", "Aide-mémoire des touches"), |ui| {
-            let t = if padui::active() { t!("In flight, Y + View shows the flight panel (instruments, places, weather) and Menu pauses.", "En vol, Y + View affiche le panneau de vol (instruments, destinations, météo) et Menu met en pause.") } else { t!("In flight, Tab shows the flight panel (instruments, places, weather) and Esc pauses.", "En vol, Tab affiche le panneau de vol (instruments, destinations, météo) et Échap met en pause.") };
-            note(ui, t);
-            ui.add_space(6.0);
+        card(ui, t!("settings.key_reference"), |ui| {
             menu::controls_list(ui);
         });
     }
@@ -471,56 +682,56 @@ impl Game {
     fn set_map(&mut self, ui: &mut Ui) {
         let g = self.src.google.clone();
         let has_key = !self.gkey.trim().is_empty();
-        let need_key = t!("Enter a Google Maps Platform API key first", "Saisissez d'abord une clé API Google Maps Platform");
-        card(ui, t!("Map imagery", "Imagerie cartographique"), |ui| {
-            row(ui, t!("Google API key", "Clé API Google"), t!("Map Tiles API, billed to you", "Map Tiles API, facturée à vous"), |ui| {
+        let need_key = t!("settings.enter_a_google_maps_platform");
+        card(ui, t!("settings.map_imagery"), |ui| {
+            row_help(ui, t!("settings.google_api_key"), t!("settings.map_tiles_api_billed_to"), |ui| {
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.gkey).password(!self.gkey_show).hint_text(t!("Google Maps Platform key", "Clé Google Maps Platform")).desired_width((ui.available_width() - 60.0).min(380.0)));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.gkey).password(!self.gkey_show).hint_text(t!("settings.google_maps_platform_key")).font(menu::label()).margin(vec2(10.0, 7.0)).desired_width(260.0));
                     if r.lost_focus() || (r.changed() && self.gkey.trim().is_empty()) {
                         g.set_key(&self.gkey);
                     }
-                    if ui.button(if self.gkey_show { t!("Hide", "Masquer") } else { t!("Show", "Afficher") }).clicked() {
+                    if menu::choice(ui, if self.gkey_show { t!("settings.hide") } else { t!("settings.show") }, false, 70.0).clicked() {
                         self.gkey_show = !self.gkey_show;
                     }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.hyperlink_to(RichText::new(t!("How to get a key", "Obtenir une clé")).font(menu::caption()), "https://developers.google.com/maps/documentation/tile/get-api-key");
-                    ui.label(RichText::new("·").font(menu::caption()).color(DIM));
-                    ui.hyperlink_to(RichText::new(t!("Cloud console: credentials", "Console Cloud : identifiants")).font(menu::caption()), "https://console.cloud.google.com/google/maps-apis/credentials");
+                    if menu::choice(ui, t!("settings.how_to_get_a_key"), false, 0.0).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://developers.google.com/maps/documentation/tile/get-api-key"));
+                    }
                 });
             });
-            row(ui, t!("Satellite imagery", "Imagerie satellite"), if has_key { t!("Google Maps", "Google Maps") } else { need_key }, |ui| {
+            let about = format!("{} {}", menu::sentence(if has_key { t!("settings.google_maps") } else { need_key }), if g.enabled() { t!("settings.terrain_and_roofs_take_googles") } else { t!("settings.off_the_free_default_imagery") });
+            row_help(ui, t!("settings.satellite_imagery"), &about, |ui| {
                 let mut on = g.enabled();
                 if ui.add_enabled_ui(has_key, |ui| menu::switch(ui, &mut on)).inner.changed() {
                     g.set_key(&self.gkey);
                     g.set_enabled(on);
                 }
-                note(ui, if on { t!("Terrain and roofs take Google's tiles (Map Tiles API); what has loaded already is redone. Tiles not yet on disk are billed to your key.", "Le terrain et les toits utilisent les tuiles de Google (Map Tiles API) ; ce qui est déjà chargé est refait. Les tuiles absentes du disque sont facturées sur votre clé.") } else { t!("Off: the free default imagery. On: Google's Map Tiles API with your own key, billed per tile request.", "Désactivé : l'imagerie gratuite par défaut. Activé : la Map Tiles API de Google avec votre propre clé, facturée à la tuile.") });
             });
             let status = g.status.lock().clone();
             if !status.is_empty() {
                 ui.label(RichText::new(status.chars().take(160).collect::<String>()).font(menu::caption()).color(Color32::from_rgb(255, 150, 70)));
             }
         });
-        card(ui, t!("Photorealistic 3D cities", "Villes 3D photoréalistes"), |ui| {
+        card(ui, t!("settings.photorealistic_3d_cities"), |ui| {
             let mut photo = g.photoreal();
-            row(ui, t!("Google 3D tiles", "Tuiles 3D Google"), if has_key { t!("beta", "bêta") } else { need_key }, |ui| {
+            let detail = g.detail();
+            let zone_km = tiles3d::Params::of(detail).zone_r / 1000.0;
+            let about = format!("{} {}", menu::sentence(if has_key { t!("settings.beta") } else { need_key }), if photo { t!("settings.googles_photogrammetry_meshes_replace_th", zone_km = zone_km) } else { t!("settings.off_our_own_3d_world").to_string() });
+            row_help(ui, t!("settings.google_3d_tiles"), &about, |ui| {
                 if ui.add_enabled_ui(has_key, |ui| menu::switch(ui, &mut photo)).inner.changed() {
                     g.set_key(&self.gkey);
                     g.set_photoreal(photo);
                 }
             });
-            let detail = g.detail();
-            let zone_km = tiles3d::Params::of(detail).zone_r / 1000.0;
-            row(ui, t!("3D detail", "Détail 3D"), "", |ui| {
+            row_help(ui, t!("settings.3d_detail"), &t!("settings.one_billed_session_per_flight", crate::detail_hint(detail)), |ui| {
                 ui.add_enabled_ui(photo, |ui| {
                     let mut d = detail;
                     menu::segments(ui, |ui| {
                         for c in gmaps::Detail::ALL {
                             let name = match c {
-                                gmaps::Detail::Low => t!("Low", "Faible"),
-                                gmaps::Detail::Medium => t!("Medium", "Moyen"),
-                                gmaps::Detail::High => t!("High", "Élevé"),
+                                gmaps::Detail::Low => t!("settings.low"),
+                                gmaps::Detail::Medium => t!("settings.medium"),
+                                gmaps::Detail::High => t!("settings.high"),
                                 gmaps::Detail::Ultra => "Ultra",
                             };
                             menu::seg(ui, &mut d, c, name);
@@ -529,41 +740,38 @@ impl Game {
                     if d != detail {
                         g.set_detail(d);
                     }
-                    note(ui, &t!("{} One billed session per flight at every level; the first minute over a city takes up to a third more.", "{} Une session facturée par vol à chaque niveau ; la première minute au-dessus d'une ville consomme jusqu'à un tiers de plus.", crate::detail_hint(detail)));
                 });
             });
-            note(ui, &if photo { t!("Google's photogrammetry meshes replace the ground, buildings and trees within about {zone_km:.0} km of the aircraft; at night they light up with our street lamps and windows. Each flight opens one billed 3D session (a root request, good for about 3 hours); the tiles under it are kept on disk only for the 4 hours Google allows.", "Les maillages photogrammétriques de Google remplacent le sol, les bâtiments et les arbres dans un rayon d'environ {zone_km:.0} km autour de l'avion ; la nuit, nos lampadaires et fenêtres les éclairent. Chaque vol ouvre une session 3D facturée (une requête racine, valable environ 3 heures) ; les tuiles sont gardées sur le disque seulement pendant les 4 heures autorisées par Google.", zone_km = zone_km) } else { t!("Off: our own 3D world everywhere. On: Google's Photorealistic 3D Tiles near the aircraft, one billed session per flight.", "Désactivé : notre propre monde 3D partout. Activé : les Photorealistic 3D Tiles de Google près de l'avion, une session facturée par vol.").to_string() });
         });
-        card(ui, t!("Google usage", "Utilisation de Google"), |ui| {
+        card(ui, t!("settings.google_usage"), |ui| {
             let u = g.usage.lock().clone();
-            let req = |n: u64| i18n::plural(n, "request", "requests", "requête", "requêtes");
+            let req = |n: u64| i18n::plural(n, "settings.requests");
             let line = |ui: &mut Ui, k: &str, v: String| row(ui, k, "", |ui| {
                 ui.label(RichText::new(v).font(menu::caption()).color(TEXT));
             });
-            line(ui, t!("This session", "Cette session"), format!("{} · {}", req(u.session_requests as u64), crate::bytes(u.session_bytes)));
-            line(ui, t!("   imagery", "   imagerie"), t!("{} tiles downloaded · {} from disk", "{} tuiles téléchargées · {} depuis le disque", u.session_tiles, u.session_cached));
+            line(ui, t!("settings.this_session"), format!("{} · {}", req(u.session_requests as u64), crate::bytes(u.session_bytes)));
+            line(ui, t!("settings.imagery"), t!("settings.tiles_downloaded_from_disk", u.session_tiles, u.session_cached));
             if u.session_roots > 0 || u.total_roots > 0 {
-                let ses = i18n::plural(u.session_roots as u64, "session", "sessions", "session", "sessions");
-                line(ui, "   3D", t!("{} (billed) · {} tiles · {} from disk", "{} (facturées) · {} tuiles · {} depuis le disque", ses, u.session_3d, u.session_3d_cached));
+                let ses = i18n::plural(u.session_roots as u64, "settings.sessions");
+                line(ui, "   3D", t!("settings.billed_tiles_from_disk", ses, u.session_3d, u.session_3d_cached));
             }
             if u.session_errors > 0 {
-                line(ui, t!("   failed", "   échecs"), format!("{}", u.session_errors));
+                line(ui, t!("settings.failed"), format!("{}", u.session_errors));
             }
-            line(ui, &t!("Month {}", "Mois {}", u.month), format!("{} · {}", req(u.month_requests as u64), crate::bytes(u.month_bytes)));
-            line(ui, t!("All time", "Depuis le début"), format!("{} · {}", req(u.total_requests as u64), crate::bytes(u.total_bytes)));
+            line(ui, &t!("settings.month", u.month), format!("{} · {}", req(u.month_requests as u64), crate::bytes(u.month_bytes)));
+            line(ui, t!("settings.all_time"), format!("{} · {}", req(u.total_requests as u64), crate::bytes(u.total_bytes)));
             if u.total_roots > 0 {
-                line(ui, t!("3D sessions", "Sessions 3D"), t!("{} this month · {} all time", "{} ce mois-ci · {} au total", u.month_roots, u.total_roots));
+                line(ui, t!("settings.3d_sessions"), t!("settings.this_month_all_time", u.month_roots, u.total_roots));
             }
-            note(ui, t!("Counts only calls that reach Google; tiles already on disk are free. Check the Cloud console for billing.", "Ne compte que les appels qui atteignent Google ; les tuiles déjà sur le disque sont gratuites. Consultez la console Cloud pour la facturation."));
         });
-        card(ui, t!("Real-world data", "Données réelles"), |ui| {
-            row(ui, t!("Real weather", "Météo réelle"), t!("METAR, else Open-Meteo; radar", "METAR, sinon Open-Meteo ; radar"), |ui| {
+        card(ui, t!("settings.real_world_data"), |ui| {
+            row(ui, t!("settings.real_weather"), t!("settings.metar_else_open_meteo_radar"), |ui| {
                 menu::switch(ui, &mut self.wx.live);
             });
-            row(ui, t!("Real time", "Heure réelle"), t!("the sun where you are, now; off once a time is set by hand", "le soleil là où vous êtes, maintenant ; coupée dès qu'on règle l'heure"), |ui| {
+            row(ui, t!("settings.real_time"), t!("settings.the_sun_where_you_are"), |ui| {
                 menu::switch(ui, &mut self.wx.real_time);
             });
-            row(ui, t!("Live air traffic", "Trafic aérien réel"), t!("real aircraft around you, from adsb.lol", "les vrais avions autour de vous, via adsb.lol"), |ui| {
+            row(ui, t!("settings.live_air_traffic"), t!("settings.real_aircraft_around_you_from"), |ui| {
                 let mut on = self.live.enabled();
                 if menu::switch(ui, &mut on).changed() {
                     self.live.set_enabled(on);
@@ -586,14 +794,14 @@ impl Game {
     /// settings, the main menu's Multiplayer bar and the globe use it).
     pub(crate) fn mp_line(&self) -> (Color32, String) {
         if !self.mp_on {
-            return (DIM, t!("Not connected", "Non connecté").to_string());
+            return (DIM, t!("settings.not_connected").to_string());
         }
         let server = self.mp.as_ref().map(|m| self.mp_server_name(&m.server)).unwrap_or_default();
         match self.mp.as_ref().map(|m| m.status()) {
-            None => (ACCENT, t!("Looking for the fastest server…", "Recherche du serveur le plus rapide…").to_string()),
-            Some(mp::Status::Connecting) => (ACCENT, t!("Connecting to {}…", "Connexion à {}…", server)),
-            Some(mp::Status::Error(e)) => (menu::BAD, t!("No connection: {}", "Pas de connexion : {}", e.chars().take(60).collect::<String>())),
-            Some(mp::Status::Connected) => (menu::OK, t!("Connected to {}", "Connecté à {}", server)),
+            None => (ACCENT, t!("settings.looking_for_the_fastest_server").to_string()),
+            Some(mp::Status::Connecting) => (ACCENT, t!("settings.connecting_to", server)),
+            Some(mp::Status::Error(e)) => (menu::BAD, t!("settings.no_connection", e.chars().take(60).collect::<String>())),
+            Some(mp::Status::Connected) => (menu::OK, t!("settings.connected_to", server)),
         }
     }
 
@@ -604,10 +812,10 @@ impl Game {
             n
         } else {
             match (self.mp_on, self.mp.as_ref().map(|m| m.status())) {
-                (false, _) => t!("Off", "Désactivé").to_string(),
-                (true, Some(mp::Status::Connected)) => t!("Connected", "Connecté").to_string(),
-                (true, Some(mp::Status::Error(_))) => t!("No connection", "Pas de connexion").to_string(),
-                (true, _) => t!("Connecting…", "Connexion…").to_string(),
+                (false, _) => t!("settings.off_3").to_string(),
+                (true, Some(mp::Status::Connected)) => t!("settings.connected").to_string(),
+                (true, Some(mp::Status::Error(_))) => t!("settings.no_connection_2").to_string(),
+                (true, _) => t!("settings.connecting").to_string(),
             }
         };
         (col, text)
@@ -616,68 +824,64 @@ impl Game {
     /// How many fly, as the menus show it ("12 pilots flying"), once the relay has said.
     pub(crate) fn mp_flying(&self) -> Option<String> {
         let connected = self.mp.as_ref().is_some_and(|m| m.status() == mp::Status::Connected);
-        (connected && self.mp_world_known).then(|| i18n::plural(self.mp_world_total as u64, "pilot flying", "pilots flying", "pilote en vol", "pilotes en vol"))
+        (connected && self.mp_world_known).then(|| i18n::plural(self.mp_world_total as u64, "mp.pilots_flying"))
     }
 
     fn set_multiplayer(&mut self, ui: &mut Ui, in_flight: bool) {
-        card(ui, t!("Connection", "Connexion"), |ui| {
+        card(ui, t!("settings.discord"), |ui| {
+            row(ui, t!("settings.discord_status"), t!("settings.discord_status_hint"), |ui| {
+                menu::switch(ui, &mut self.discord_on);
+            });
+        });
+        card(ui, t!("settings.connection"), |ui| {
             // Where it stands, and the one button that changes it.
             let (col, line) = self.mp_line();
-            let sub = if !self.mp_on {
-                t!("Connect to see the other players, on the globe and in the air, and be seen by them.", "Connectez-vous pour voir les autres joueurs, sur le globe et en vol, et être vu d'eux.").to_string()
+            // how many fly, if the relay says, else what connecting does.
+            let about = if !self.mp_on {
+                t!("settings.connect_to_see_the_other").to_string()
             } else if in_flight {
-                i18n::plural(self.mp_players.len() as u64, "other pilot nearby", "other pilots nearby", "autre pilote à proximité", "autres pilotes à proximité")
+                i18n::plural(self.mp_players.len() as u64, "mp.pilots_nearby")
             } else if let Some(n) = self.mp_flying() {
-                t!("{} on the network: they are on the globe.", "{} sur le réseau : ils sont sur le globe.", n)
+                t!("settings.on_the_network_they_are", n)
             } else if self.mp.as_ref().is_some_and(|m| m.status() == mp::Status::Connected) {
-                t!("This server does not send the world map (an older relay): you will see the others once in the air.", "Ce serveur n'envoie pas la carte du monde (un ancien relais) : vous verrez les autres une fois en vol.").to_string()
+                t!("settings.this_server_does_not_send").to_string()
             } else {
                 String::new()
             };
-            ui.horizontal(|ui| {
-                let bw = 190.0;
-                ui.allocate_ui_with_layout(vec2((ui.available_width() - bw - 16.0).max(120.0), 46.0), Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
-                        ui.painter().circle_filled(r.center(), 4.5, col);
-                        ui.add(egui::Label::new(RichText::new(line).font(menu::label()).color(TEXT)).truncate());
-                    });
-                    if !sub.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(sub).font(menu::caption()).color(DIM)).wrap());
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.allocate_ui(vec2(bw, 46.0), |ui| {
-                        let (text, primary) = if self.mp_on { (t!("Disconnect", "Se déconnecter"), false) } else { (t!("Connect", "Se connecter"), true) };
-                        if menu::wide_button(ui, text, Hint::None, primary, true).clicked() {
-                            self.mp_on = !self.mp_on;
-                        }
-                    });
+            let mut flip = false;
+            row_help(ui, t!("settings.multiplayer_status"), &about, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 4.5, col);
+                    ui.label(RichText::new(line).font(menu::label()).color(TEXT));
+                    ui.add_space(8.0);
+                    let text = if self.mp_on { t!("settings.disconnect") } else { t!("settings.connect") };
+                    flip = menu::choice(ui, text, false, 120.0).clicked();
                 });
             });
-            ui.add_space(10.0);
-            row(ui, t!("Your name", "Votre nom"), t!("shown to the others; left empty, the server gives one", "montré aux autres ; laissé vide, le serveur en donne un"), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.mp_name).desired_width(240.0).char_limit(mp_proto::NAME_MAX).hint_text(t!("Your name", "Votre nom")));
+            if flip {
+                self.mp_on = !self.mp_on;
+                self.mp_held = false;
+            }
+            row(ui, t!("settings.your_name"), t!("settings.shown_to_the_others_left"), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.mp_name).desired_width(240.0).font(menu::label()).margin(vec2(10.0, 7.0)).char_limit(mp_proto::NAME_MAX).hint_text(t!("settings.your_name")));
             });
-            row(ui, t!("Server", "Serveur"), t!("the servers form one network: everyone sees everyone", "les serveurs forment un seul réseau : tout le monde voit tout le monde"), |ui| self.mp_server_picker(ui));
         });
         if !in_flight && self.mp_on && !self.mp_world.is_empty() {
-            card(ui, t!("Flying now", "En vol"), |ui| self.mp_pilots(ui));
+            card(ui, t!("settings.flying_now"), |ui| self.mp_pilots(ui));
         }
         if in_flight && !self.mp_players.is_empty() {
-            card(ui, t!("Nearby", "À proximité"), |ui| {
+            card(ui, t!("settings.nearby"), |ui| {
                 let me = self.plane.pos;
                 for p in self.mp_players.iter().take(12) {
                     let ac = mp_proto::AIRCRAFT.get(p.aircraft as usize).copied().unwrap_or("?");
                     let alt = geo::pos_to_lla(p.pos).2 * 3.28084;
-                    row(ui, &p.name, ac, |ui| {
-                        ui.label(RichText::new(format!("{:.1} km  ·  {:.0} ft  ·  {:.0} kt", (p.pos - me).length() / 1000.0, alt, p.vel.length() * 1.94384)).font(menu::data()).color(TEXT));
+                    row(ui, &format!("{}  ·  {ac}", p.name), "", |ui| {
+                        ui.label(RichText::new(format!("{:.1} km  ·  {:.0} ft  ·  {:.0} kt", (p.pos - me).length() / 1000.0, alt, p.vel.length() * 1.94384)).font(menu::label()).color(TEXT));
                     });
                 }
             });
         }
-        note(ui, t!("Only while you are connected: in flight your aircraft (where it is, how it flies) and your name go to the server, which passes them on to the players within 150 km. On the start screen nothing of your aircraft is sent; it shows where the flying players are, to within about a kilometre.", "Seulement quand vous êtes connecté : en vol, votre avion (sa position, son vol) et votre nom vont au serveur, qui les transmet aux joueurs à moins de 150 km. Sur l'écran de départ, rien de votre avion n'est envoyé ; il montre où sont les joueurs en vol, à un kilomètre près environ."));
     }
 
     /// The pilots flying on the network (start screen): name, aircraft,
@@ -689,11 +893,11 @@ impl Game {
             let ac = mp_proto::AIRCRAFT.get(s.aircraft as usize).copied().unwrap_or("?");
             let (lat, lon) = (s.lat_deg(), s.lon_deg());
             let place = match crate::menu::Menu::near_city(lat, lon) {
-                Some((c, d)) if d < 120_000.0 => t!("near {}", "près de {}", crate::tr(c)),
+                Some((c, d)) if d < 120_000.0 => t!("settings.near", crate::tr_en(c)),
                 // (to a tenth of a degree: the world map is no finer than that)
                 _ => format!("{:.1}°{}  {:.1}°{}", lat.abs(), if lat >= 0.0 { "N" } else { "S" }, lon.abs(), if lon >= 0.0 { "E" } else { "W" }),
             };
-            let how = if s.flags & mp_proto::F_GROUND != 0 { t!("on the ground", "au sol").to_string() } else { format!("{:.0} ft  ·  {} kt", s.alt_m() * 3.28084, s.speed) };
+            let how = if s.flags & mp_proto::F_GROUND != 0 { t!("settings.on_the_ground").to_string() } else { format!("{:.0} ft  ·  {} kt", s.alt_m() * 3.28084, s.speed) };
             ui.horizontal(|ui| {
                 let w = ui.available_width();
                 ui.allocate_ui_with_layout(vec2((w - 96.0).max(100.0), 40.0), Layout::top_down(Align::Min), |ui| {
@@ -702,7 +906,7 @@ impl Game {
                     ui.add(egui::Label::new(RichText::new(format!("{place}  ·  {how}")).font(menu::caption()).color(DIM)).truncate());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(t!("Show", "Voir")).on_hover_text(t!("Turn the globe to them", "Tourner le globe vers eux")).clicked() {
+                    if menu::choice(ui, t!("settings.show_2"), false, 70.0).on_hover_text(t!("settings.turn_the_globe_to_them")).clicked() {
                         look = Some((lat, lon));
                     }
                 });
@@ -711,86 +915,13 @@ impl Game {
         }
         let more = (self.mp_world_total as usize).saturating_sub(self.mp_world.len().min(shown));
         if more > 0 {
-            note(ui, &i18n::plural(more as u64, "more", "more", "autre", "autres"));
+            note(ui, &i18n::plural(more as u64, "settings.more"));
         }
         if let Some((lat, lon)) = look {
             self.menu.look_at(lat, lon, 400_000.0);
             self.menu.screen = crate::menu::Screen::Fly;
             self.pad_home = true;
         }
-    }
-
-    /// The server: the network's servers with their pilots and ping,
-    /// "automatic" (the fastest), or an address typed in.
-    fn mp_server_picker(&mut self, ui: &mut Ui) {
-        let dir = self.mp_directory();
-        let (servers, err, stale) = (dir.servers(), dir.error(), dir.stale());
-        let best = dir.best();
-        let auto = self.mp_auto();
-        let current = mp::with_port(&self.mp_server);
-        let listed = servers.iter().any(|s| s.address == current);
-        let label = |s: &mp::ServerEntry| {
-            let state = match (s.up, s.ping_ms) {
-                (false, _) => t!("offline", "hors ligne").to_string(),
-                (true, Some(ms)) => format!("{ms} ms"),
-                (true, None) => t!("no answer", "pas de réponse").to_string(),
-            };
-            format!("{}  ·  {}  ·  {}", s.name, i18n::plural(s.flying as u64, "pilot", "pilots", "pilote", "pilotes"), state)
-        };
-        let selected = if auto {
-            match &best {
-                Some(b) => t!("Automatic ({})", "Automatique ({})", b.name),
-                None => t!("Automatic: the fastest", "Automatique : le plus rapide").to_string(),
-            }
-        } else if let Some(s) = servers.iter().find(|s| s.address == current) {
-            label(s)
-        } else {
-            t!("Other: {}", "Autre : {}", self.mp_server.trim())
-        };
-        let mut pick: Option<String> = None;
-        egui::ComboBox::from_id_salt("mp_server").selected_text(selected).width(ui.available_width().min(340.0)).show_ui(ui, |ui| {
-            if ui.selectable_label(auto, t!("Automatic: the fastest", "Automatique : le plus rapide")).clicked() {
-                pick = Some("auto".into());
-            }
-            for s in &servers {
-                ui.add_enabled_ui(s.up, |ui| {
-                    if ui.selectable_label(!auto && s.address == current, label(s)).clicked() {
-                        pick = Some(s.address.clone());
-                    }
-                });
-            }
-            if ui.selectable_label(!auto && !listed, t!("Other address…", "Autre adresse…")).clicked() {
-                pick = Some(String::new());
-            }
-        });
-        match pick.as_deref() {
-            Some("") => {
-                self.mp_custom = true;
-                if auto || listed {
-                    self.mp_server.clear();
-                }
-            }
-            Some(a) => {
-                self.mp_custom = false;
-                self.mp_server = a.to_string();
-            }
-            None => {}
-        }
-        if self.mp_custom || (!auto && !listed) {
-            ui.add(egui::TextEdit::singleline(&mut self.mp_server).desired_width(ui.available_width().min(340.0)).char_limit(100).hint_text("host[:port]"));
-        }
-        ui.horizontal(|ui| {
-            let text = match (&err, servers.is_empty()) {
-                (Some(_), false) if stale => t!("Last known list (the list server is not answering)", "Dernière liste connue (le serveur de liste ne répond pas)").to_string(),
-                (Some(e), _) => t!("Server list unavailable: {}", "Liste des serveurs indisponible : {}", e.chars().take(50).collect::<String>()),
-                (None, true) => t!("Reading the server list…", "Lecture de la liste des serveurs…").to_string(),
-                (None, false) => i18n::plural(servers.iter().filter(|s| s.up).count() as u64, "server online", "servers online", "serveur en ligne", "serveurs en ligne"),
-            };
-            ui.label(RichText::new(text).font(menu::caption()).color(DIM));
-            if ui.small_button(t!("Refresh", "Actualiser")).clicked() {
-                self.mp_directory().refresh();
-            }
-        });
     }
 
     // ---- joysticks, pedals and keys (bind.rs)
@@ -802,24 +933,24 @@ impl Game {
         let label = |id: &str| ACTIONS.iter().find(|a| a.id == id).map(|a| a.label()).unwrap_or("?");
         let what = match &c {
             Capture::Axis(a) => a.how().to_string(),
-            Capture::Button(id) => t!("Press the button for: {}", "Appuyez sur le bouton pour : {}", label(id)),
-            Capture::Key(id) => t!("Press the key for: {}  (Esc: cancel)", "Appuyez sur la touche pour : {}  (Échap : annuler)", label(id)),
-            Capture::Pad(id) => t!("Press a button for: {}. Or hold Y and press one.", "Appuyez sur un bouton pour : {}. Ou maintenez Y et appuyez sur un bouton.", padmap::label(id)),
+            Capture::Button(id) => t!("settings.press_the_button_for", label(id)),
+            Capture::Key(id) => t!("settings.press_the_key_for_esc", label(id)),
+            Capture::Pad(id) => t!("settings.press_a_button_for_or", padmap::label(id)),
             Capture::PadAxis(a) => format!("{}: {}", a.label(), a.how()),
         };
         // From the pad: B held calls it off (a tap of B binds B), and how far through that is.
         let from_pad = c.from_pad();
         let cancelling = self.binds.pad_catch.cancelling(self.real);
-        egui::Frame::new().fill(ACCENT.gamma_multiply(0.22)).corner_radius(menu::R_PANEL).inner_margin(10.0).show(ui, |ui| {
+        egui::Frame::new().fill(ACCENT.gamma_multiply(0.22)).corner_radius(menu::R_PANEL).inner_margin(12.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(what).font(menu::body()).color(Color32::WHITE));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(t!("Cancel", "Annuler")).clicked() {
+                    if ui.button(t!("settings.cancel")).clicked() {
                         self.binds.capture = None;
                     }
                     if from_pad {
-                        ui.label(RichText::new(t!("hold to cancel", "maintenir pour annuler")).font(menu::caption()).color(Color32::WHITE));
+                        ui.label(RichText::new(t!("settings.hold_to_cancel")).font(menu::caption()).color(Color32::WHITE));
                         padui::glyphs(ui, "B", 20.0);
                     }
                 });
@@ -834,35 +965,33 @@ impl Game {
     fn binds_devices(&mut self, ui: &mut Ui) {
         let devices: Vec<(bind::Uuid, String, bool)> = self.gilrs.as_ref().map(|g| g.gamepads().map(|(_, p)| (p.uuid(), p.name().to_string(), self.binds.uses(&p.uuid()))).collect()).unwrap_or_default();
         if devices.is_empty() {
-            note(ui, t!("No joystick, pedals or gamepad found.", "Aucun joystick, palonnier ni manette détecté."));
+            note(ui, t!("settings.no_joystick_pedals_or_gamepad"));
         }
         for (k, (uuid, name, bound)) in devices.into_iter().enumerate() {
-            let role = if bound { t!("bound", "assigné") } else { t!("gamepad layout", "disposition manette") };
+            let role = if bound { t!("settings.bound") } else { t!("settings.gamepad_layout") };
             row(ui, &name, role, |ui| {
                 ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt(("preset", k)).selected_text(t!("Apply a preset…", "Appliquer un préréglage…")).width(260.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("preset", k)).selected_text(t!("settings.apply_a_preset")).width(260.0).show_ui(ui, |ui| {
                         for p in bind::PRESETS {
                             if ui.selectable_label(false, p.label()).clicked() {
                                 self.binds.apply_preset(p, uuid, &name, true);
                             }
                         }
                     });
-                    if bound && ui.button(t!("Remove its bindings", "Retirer ses assignations")).clicked() {
+                    if bound && menu::button(ui, t!("settings.remove_its_bindings")).clicked() {
                         self.binds.clear_device(&uuid);
                     }
                 });
             });
         }
-        note(ui, t!("A gamepad has its own layout (Gamepad, below). A joystick, pedals or a throttle take the axes and buttons bound to them; a pad given any of those no longer works as a gamepad.", "Une manette a sa propre disposition (Manette, ci-dessous). Joystick, palonnier ou manette des gaz prennent les axes et boutons qu'on leur assigne ; une manette à qui l'on en assigne ne sert plus de manette de jeu."));
     }
 
     /// The gamepad's flying layout (padmap.rs): the sticks and triggers,
     /// then every action, each bound from the pad itself.
-    fn binds_pad(&mut self, ui: &mut Ui) {
+    fn binds_pad(&mut self, ui: &mut Ui, words: &[String]) {
         use bind::Capture;
-        use padmap::{AxisSrc, PadAxis};
+        use padmap::{AxisSrc, PadAxis, Thumb};
         let busy = self.binds.capture.is_some();
-        note(ui, t!("In the menus the pad stays as it is: the d-pad moves, A presses, B goes back, LB / RB turn the page, the right stick scrolls. Menu pauses. The rest is yours: pick Change, then press a button, or hold Y and press one.", "Dans les menus, la manette ne change pas : la croix déplace, A appuie, B revient, LB / RB tournent la page, le stick droit fait défiler. Menu met en pause. Le reste est à vous : choisissez Changer, puis appuyez sur un bouton, ou maintenez Y et appuyez sur un bouton."));
         if self.pad_note.1 > self.real {
             ui.add_space(4.0);
             ui.label(RichText::new(&self.pad_note.0).font(menu::caption()).color(ACCENT));
@@ -873,45 +1002,72 @@ impl Game {
         bind_grid(ui, "pad_binds", |ui| {
             for a in PadAxis::ALL {
                 let src = self.binds.pad.axis(a);
+                if !menu::matches(words, &[a.label(), &src.map(|s| s.stick.spec()).unwrap_or_default()]) {
+                    continue;
+                }
                 grid_label(ui, a.label(), cw);
                 pad_cell(ui, src.map(|s| s.stick.spec()), self.binds.pad.axis_moved(a));
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy, egui::Button::new(t!("Change", "Changer"))).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(t!("settings.change"))).clicked() {
                         self.binds.start_capture(Capture::PadAxis(a));
                     }
-                    if src.is_some() && ui.add_enabled(!busy, egui::Button::new(t!("Clear", "Effacer"))).clicked() {
+                    if src.is_some() && ui.add_enabled(!busy, egui::Button::new(t!("settings.clear"))).clicked() {
                         lost = self.binds.pad.set_axis(a, None);
                     }
-                    if self.binds.pad.axis_moved(a) && ui.add_enabled(!busy, egui::Button::new(t!("Default", "Par défaut"))).clicked() {
+                    if self.binds.pad.axis_moved(a) && ui.add_enabled(!busy, egui::Button::new(t!("settings.default"))).clicked() {
                         lost = self.binds.pad.reset_axis(a);
                     }
                     if let Some(s) = src {
                         let mut inv = s.inverted(a);
-                        if menu::toggle(ui, &mut inv, t!("Invert", "Inverser")).changed() {
+                        if menu::toggle(ui, &mut inv, t!("settings.invert")).changed() {
                             self.binds.pad.set_axis(a, Some(AxisSrc { sign: -s.sign, ..s }));
                         }
                     }
                 });
                 ui.end_row();
             }
+            // Each thumbstick's dead zone, for a pad that drifts at rest.
+            for t in Thumb::ALL {
+                let mut d = self.binds.pad.dead(t);
+                grid_label(ui, t.label(), cw);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().slider_width = 70.0;
+                    if ui.add(egui::Slider::new(&mut d, 0.0..=padmap::DEAD_MAX).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)))
+                        .on_hover_text(t!("settings.dead_zone_how_much_travel"))
+                        .changed()
+                    {
+                        self.binds.pad.set_dead(t, d);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    dead_zone_box(ui, t, d, self.pad_live);
+                    if d != t.default_dead() && ui.add_enabled(!busy, egui::Button::new(t!("settings.default"))).clicked() {
+                        self.binds.pad.set_dead(t, t.default_dead());
+                    }
+                });
+                ui.end_row();
+            }
             // (one grid for both, so the columns line up)
             for _ in 0..3 {
-                ui.add_space(4.0);
+                ui.allocate_space(vec2(0.0, 4.0));
             }
             ui.end_row();
             for &(id, _) in padmap::actions() {
                 let moved = self.binds.pad.is_moved(id);
                 let chord = self.binds.pad.chord(id);
+                if !menu::matches(words, &[padmap::label(id), id, &chord.map(|c| c.spec()).unwrap_or_default()]) {
+                    continue;
+                }
                 grid_label(ui, padmap::label(id), cw);
-                pad_cell(ui, chord.map(|c| if c == padmap::Y_ALONE { t!("Y (let go)", "Y (relâché)").to_string() } else { c.spec() }), moved);
+                pad_cell(ui, chord.map(|c| if c == padmap::Y_ALONE { t!("settings.y_let_go").to_string() } else { c.spec() }), moved);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy, egui::Button::new(t!("Change", "Changer"))).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(t!("settings.change"))).clicked() {
                         self.binds.start_capture(Capture::Pad(id));
                     }
-                    if chord.is_some() && ui.add_enabled(!busy, egui::Button::new(t!("Clear", "Effacer"))).clicked() {
+                    if chord.is_some() && ui.add_enabled(!busy, egui::Button::new(t!("settings.clear"))).clicked() {
                         self.binds.pad.clear(id);
                     }
-                    if moved && ui.add_enabled(!busy, egui::Button::new(t!("Default", "Par défaut"))).clicked() {
+                    if moved && ui.add_enabled(!busy, egui::Button::new(t!("settings.default"))).clicked() {
                         lost = self.binds.pad.reset(id);
                     }
                 });
@@ -919,30 +1075,30 @@ impl Game {
             }
         });
         if !lost.is_empty() {
-            self.pad_note = (t!("No longer bound: {}", "Plus assigné : {}", lost.join(", ")), self.real + 8.0);
+            self.pad_note = (t!("settings.no_longer_bound", lost.join(", ")), self.real + 8.0);
         }
         ui.add_space(8.0);
-        if ui.add_enabled(!busy && !self.binds.pad.is_default(), egui::Button::new(t!("Back to the Flight Simulator layout", "Revenir à la disposition de Flight Simulator"))).clicked() {
+        if ui.add_enabled(!busy && !self.binds.pad.is_default(), egui::Button::new(t!("settings.back_to_the_flight_simulator"))).clicked() {
             self.binds.pad = padmap::PadMap::default();
             self.pad_note = (String::new(), 0.0);
         }
     }
 
-    fn binds_axes(&mut self, ui: &mut Ui) {
+    fn binds_axes(&mut self, ui: &mut Ui, words: &[String]) {
         use bind::{AxisAct, Capture};
         let busy = self.binds.capture.is_some();
-        note(ui, t!("Binding · then its live value and dead zone (travel that does nothing)", "Assignation · puis sa valeur en direct et sa zone morte (course sans effet)"));
-        ui.add_space(6.0);
+
         let cw = ui.available_width();
         bind_grid(ui, "bind_axes", |ui| {
-            for a in AxisAct::ALL {
+            let shown: Vec<_> = AxisAct::ALL.into_iter().filter(|a| menu::matches(words, &[a.label(), &self.binds.describe_axis(*a).unwrap_or_default()])).collect();
+            for a in shown {
                 grid_label(ui, a.label(), cw);
                 binding_cell(ui, self.binds.describe_axis(a), false);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy, egui::Button::new(t!("Assign", "Assigner"))).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(t!("settings.assign"))).clicked() {
                         self.binds.start_capture(Capture::Axis(a));
                     }
-                    if self.binds.axes.contains_key(&a) && ui.button(t!("Clear", "Effacer")).clicked() {
+                    if self.binds.axes.contains_key(&a) && ui.button(t!("settings.clear")).clicked() {
                         self.binds.axes.remove(&a);
                     }
                 });
@@ -956,10 +1112,10 @@ impl Game {
                     if let Some(b) = self.binds.axes.get_mut(&a) {
                         ui.spacing_mut().slider_width = 70.0;
                         ui.add(egui::Slider::new(&mut b.dead, 0.0..=0.3).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)))
-                            .on_hover_text(t!("Dead zone: how much travel does nothing", "Zone morte : la course qui ne fait rien"));
+                            .on_hover_text(t!("settings.dead_zone_how_much_travel"));
                         // The sign is learnt when binding; this flips it.
                         let mut inv = b.sign < 0.0;
-                        if menu::toggle(ui, &mut inv, t!("Invert", "Inverser")).changed() {
+                        if menu::toggle(ui, &mut inv, t!("settings.invert")).changed() {
                             b.sign = -b.sign;
                         }
                     }
@@ -969,19 +1125,20 @@ impl Game {
         });
     }
 
-    fn binds_buttons(&mut self, ui: &mut Ui) {
+    fn binds_buttons(&mut self, ui: &mut Ui, words: &[String]) {
         use bind::{Capture, ACTIONS};
         let busy = self.binds.capture.is_some();
         let cw = ui.available_width();
         bind_grid(ui, "bind_buttons", |ui| {
-            for a in ACTIONS {
+            let shown: Vec<_> = ACTIONS.iter().filter(|a| menu::matches(words, &[a.label(), a.id, &self.binds.describe_button(a.id).unwrap_or_default()])).collect();
+            for a in shown {
                 grid_label(ui, a.label(), cw);
                 binding_cell(ui, self.binds.describe_button(a.id), false);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy, egui::Button::new(t!("Assign", "Assigner"))).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(t!("settings.assign"))).clicked() {
                         self.binds.start_capture(Capture::Button(a.id));
                     }
-                    if self.binds.buttons.contains_key(a.id) && ui.button(t!("Clear", "Effacer")).clicked() {
+                    if self.binds.buttons.contains_key(a.id) && ui.button(t!("settings.clear")).clicked() {
                         self.binds.buttons.remove(a.id);
                     }
                 });
@@ -991,21 +1148,29 @@ impl Game {
         });
     }
 
-    fn binds_keys(&mut self, ui: &mut Ui) {
+    fn binds_keys(&mut self, ui: &mut Ui, words: &[String]) {
         use bind::{Capture, ACTIONS};
         let busy = self.binds.capture.is_some();
         let cw = ui.available_width();
         bind_grid(ui, "bind_keys", |ui| {
             for a in ACTIONS.iter().filter(|a| a.keyboard) {
-                grid_label(ui, a.label(), cw);
                 let moved = self.binds.keys.contains_key(a.id);
-                binding_cell(ui, self.binds.key_of(a).map(bind::key_name), moved);
+                let keys = if a.id == "tail_view" && !moved && self.binds.map_key(winit::keyboard::KeyCode::IntlBackslash) == Some(a.key) {
+                    Some(i18n::tr("text.controls.f6_iso_key").to_string())
+                } else {
+                    self.binds.key_of(a).map(bind::key_name)
+                };
+                if !menu::matches(words, &[a.label(), a.id, keys.as_deref().unwrap_or_default()]) {
+                    continue;
+                }
+                grid_label(ui, a.label(), cw);
+                binding_cell(ui, keys, moved);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy, egui::Button::new(t!("Change", "Changer"))).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(t!("settings.change"))).clicked() {
                         self.binds.start_capture(Capture::Key(a.id));
                         self.keys.clear();
                     }
-                    if moved && ui.button(t!("Default", "Par défaut")).clicked() {
+                    if moved && ui.button(t!("settings.default")).clicked() {
                         self.binds.reset_key(a.id);
                         self.keys.clear();
                     }
@@ -1018,6 +1183,56 @@ impl Game {
 }
 
 /// the grid every bindings table shares, so their columns line up.
+/// Where a thumbstick (or the triggers) is now, against its dead zone: a
+/// box with the zone shaded and a dot for the stick, lit once it gets
+/// through; the triggers as two bars. Then how far off centre it reads, to
+/// see what a pad at rest drifts to.
+fn dead_zone_box(ui: &mut Ui, t: padmap::Thumb, d: f32, live: Option<padmap::Live>) {
+    let side = 56.0;
+    let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    let p = ui.painter();
+    let zone = ACCENT.gamma_multiply(0.22);
+    p.rect_filled(r, 3.0, Color32::from_black_alpha(90));
+    let v = live.map(|l| l.at(t)).unwrap_or_default();
+    let lit = live.map(|l| l.through(t, d)).unwrap_or_default();
+    if t == padmap::Thumb::Triggers {
+        // LT and RT, filling up from the bottom; the zone along the bottom.
+        let gap = 6.0;
+        let w = (side - gap * 3.0) * 0.5;
+        for (i, (v, lit)) in v.into_iter().zip(lit).enumerate() {
+            let x = r.left() + gap + i as f32 * (w + gap);
+            let bar = Rect::from_min_max(pos2(x, r.top() + 4.0), pos2(x + w, r.bottom() - 4.0));
+            p.rect_stroke(bar, 1.0, Stroke::new(1.0, DIM), egui::StrokeKind::Inside);
+            p.rect_filled(Rect::from_min_max(pos2(bar.left(), bar.bottom() - bar.height() * d), bar.max), 0.0, zone);
+            if live.is_some() {
+                let col = if lit { ACCENT } else { TEXT };
+                p.rect_filled(Rect::from_min_max(pos2(bar.left(), bar.bottom() - bar.height() * v.clamp(0.0, 1.0)), bar.max), 0.0, col.gamma_multiply(0.8));
+            }
+        }
+    } else {
+        // Each way reads nothing inside its band: a cross, shaded.
+        let (c, h) = (r.center(), side * 0.5);
+        p.rect_filled(Rect::from_center_size(c, vec2(side * d, side)), 0.0, zone);
+        p.rect_filled(Rect::from_center_size(c, vec2(side, side * d)), 0.0, zone);
+        p.line_segment([pos2(c.x, r.top()), pos2(c.x, r.bottom())], Stroke::new(1.0, DIM.gamma_multiply(0.5)));
+        p.line_segment([pos2(r.left(), c.y), pos2(r.right(), c.y)], Stroke::new(1.0, DIM.gamma_multiply(0.5)));
+        if live.is_some() {
+            let dot = pos2(c.x + v[0].clamp(-1.0, 1.0) * h, c.y - v[1].clamp(-1.0, 1.0) * h);
+            p.circle_filled(dot, 3.5, if lit[0] || lit[1] { ACCENT } else { TEXT });
+        }
+    }
+    p.rect_stroke(r, 3.0, Stroke::new(1.0, DIM), egui::StrokeKind::Inside);
+    // The reading, in the slider's terms.
+    let text = match live {
+        Some(_) => {
+            let (a, b) = if t == padmap::Thumb::Triggers { ("LT", "RT") } else { ("X", "Y") };
+            format!("{a} {:.0}%  {b} {:.0}%", v[0].abs() * 100.0, v[1].abs() * 100.0)
+        }
+        None => t!("settings.no_gamepad").to_string(),
+    };
+    ui.add_sized(vec2(96.0, side), egui::Label::new(RichText::new(text).font(menu::caption()).color(DIM)));
+}
+
 fn bind_grid(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui)) {
     egui::Grid::new(id).num_columns(4).spacing([16.0, 6.0]).min_row_height(30.0).show(ui, body);
 }
@@ -1034,7 +1249,7 @@ fn binding_cell(ui: &mut Ui, what: Option<String>, moved: bool) {
                 }
             }
             None => {
-                ui.label(RichText::new(t!("Not bound", "Non assigné")).font(menu::caption()).color(menu::FAINT));
+                ui.label(RichText::new(t!("settings.not_bound")).font(menu::caption()).color(menu::FAINT));
             }
         }
     });
@@ -1053,7 +1268,7 @@ fn pad_cell(ui: &mut Ui, spec: Option<String>, moved: bool) {
                 }
             }
             None => {
-                ui.label(RichText::new(t!("Not bound", "Non assigné")).font(menu::caption()).color(menu::FAINT));
+                ui.label(RichText::new(t!("settings.not_bound")).font(menu::caption()).color(menu::FAINT));
             }
         }
     });
@@ -1078,5 +1293,102 @@ mod tests {
         // `--pause-menu controls` is the key list, not the settings section.
         assert_eq!(crate::menu::Page::parse("controls"), Some(crate::menu::Page::Controls));
         assert_eq!(crate::menu::Page::parse("graphics"), None);
+    }
+
+    #[test]
+    fn controls_ui_does_not_panic() {
+        let ctx = egui::Context::default();
+        let binds = bind::Bindings::default();
+        let mut look_sens = 1.0f32;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        card(ui, t!("settings.mouse"), |ui| {
+                            row(ui, t!("settings.mouse_look_speed"), t!("settings.dragging_to_look_around"), |ui| {
+                                ui.add(egui::Slider::new(&mut look_sens, 0.25..=3.0).logarithmic(true).custom_formatter(|v, _| format!("{v:.2}×")));
+                            });
+                        });
+                        let _words = menu::search_box(ui, "bindings", t!("menu.search_bindings"), ui.available_width().min(460.0));
+                        ui.add_space(6.0);
+                        card(ui, t!("settings.gamepad"), |ui| {
+                            let cw = ui.available_width();
+                            bind_grid(ui, "pad_binds", |ui| {
+                                for a in padmap::PadAxis::ALL {
+                                    let src = binds.pad.axis(a);
+                                    grid_label(ui, a.label(), cw);
+                                    pad_cell(ui, src.map(|s| s.stick.spec()), binds.pad.axis_moved(a));
+                                    ui.horizontal(|ui| {
+                                        let _ = ui.button(t!("settings.change"));
+                                    });
+                                    ui.end_row();
+                                }
+                                for _ in 0..3 {
+                                    ui.allocate_space(vec2(0.0, 4.0));
+                                }
+                                ui.end_row();
+                                for &(id, _) in padmap::actions() {
+                                    let moved = binds.pad.is_moved(id);
+                                    let chord = binds.pad.chord(id);
+                                    grid_label(ui, padmap::label(id), cw);
+                                    pad_cell(ui, chord.map(|c| if c == padmap::Y_ALONE { t!("settings.y_let_go").to_string() } else { c.spec() }), moved);
+                                    ui.horizontal(|ui| {
+                                        let _ = ui.button(t!("settings.change"));
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                        card(ui, t!("settings.joystick_axes"), |ui| {
+                            let cw = ui.available_width();
+                            bind_grid(ui, "bind_axes", |ui| {
+                                for a in bind::AxisAct::ALL {
+                                    grid_label(ui, a.label(), cw);
+                                    binding_cell(ui, binds.describe_axis(a), false);
+                                    ui.horizontal(|ui| {
+                                        let _ = ui.button(t!("settings.assign"));
+                                    });
+                                    ui.horizontal(|_ui| {});
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                        card(ui, t!("settings.buttons_joystick_throttle_wheel"), |ui| {
+                            let cw = ui.available_width();
+                            bind_grid(ui, "bind_buttons", |ui| {
+                                for a in bind::ACTIONS {
+                                    grid_label(ui, a.label(), cw);
+                                    binding_cell(ui, binds.describe_button(a.id), false);
+                                    ui.horizontal(|ui| {
+                                        let _ = ui.button(t!("settings.assign"));
+                                    });
+                                    ui.label("");
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                        card(ui, t!("settings.keyboard"), |ui| {
+                            let cw = ui.available_width();
+                            bind_grid(ui, "bind_keys", |ui| {
+                                for a in bind::ACTIONS.iter().filter(|a| a.keyboard) {
+                                    grid_label(ui, a.label(), cw);
+                                    let keys = binds.key_of(a).map(bind::key_name);
+                                    binding_cell(ui, keys, false);
+                                    ui.horizontal(|ui| {
+                                        let _ = ui.button(t!("settings.change"));
+                                    });
+                                    ui.label("");
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                        card(ui, t!("settings.key_reference"), |ui| {
+                            menu::controls_list(ui);
+                        });
+                    });
+                });
+            });
+            out.textures_delta.clear();
+        }
     }
 }

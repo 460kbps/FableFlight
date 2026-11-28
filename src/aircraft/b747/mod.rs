@@ -12,7 +12,7 @@
 //! (about 20% of the mean aerodynamic chord) and 5.0 m above the ground with
 //! the aircraft at rest on its gear. Drawing positions are given as `d`, the
 //! distance back from the nose, and `h`, the height above the ground.
-use crate::aircraft::{Engine, Fan, Handling, Hole, Hull, Leg, Part, Sound, Spec, Tail};
+use crate::aircraft::{Engine, Fan, Handling, Hole, Hull, Leg, Livery, Part, Sound, Spec, Tail, Tyre};
 use crate::airframe::*;
 use glam::{DVec3, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -1446,19 +1446,79 @@ const fn main_leg(x: f64, z: f64, name: &'static str, kick: f64) -> Leg {
         k: 2.6e6,
         c: 4.5e5,
         nf_max: 8.0e6,
-        steer: 0.0,
+        // the body gear steers (up to 13° against the nose wheel's 70°)
+        steer: if z > 1.0 { -0.19 } else { 0.0 },
         brakes: true,
-        side_k: 8.0e5,
-        side_mu: 0.8,
-        roll_k: 1.5e4,
+        mu: 0.8,
         roll_mu: 0.015,
-        brake_k: 4.0e5,
         brake_mu: 0.5,
         fold_vn: 5.0,
         fold_kick: DVec3::new(0.3, 0.0, kick),
         name,
+        // H49x19.0-22 at 200 psi, nose 49x17 at 200 psi (Boeing D6-58326-1 sec. 7.2, option 2); anti-skid
+        tyre: Tyre { wheels: 4, pressure: 1380.0, caster: 0.0, oleo: true, antiskid: true },
     }
 }
+
+/// The surface-element rig (aero.rs). Sources and estimates:
+///
+/// - tail planforms from this model's `tail()`, which match Jenkinson, Simpkin
+///   & Rhodes, Civil Jet Aircraft Design (1999), Data A, table 3 (747-400):
+///   horizontal tail 136.6 m², span 22.08 m, taper 0.265, sweep 32°, arm
+///   32.5 m; fin 77.1 m², height 10.16 m, taper 0.33, sweep 45°, arm 30 m;
+///   fuselage 68.63 × 6.5 m;
+/// - the wing's section from the aircraft's own polar (`Spec`), the Krueger
+///   flaps' extra lift from its `stall_slat`;
+/// - controls: trimmable stabiliser, elevators, inboard (all-speed) and
+///   outboard (flaps-out only) ailerons, roll spoilers, a yaw damper, a rudder ratio changer; their
+///   travel is an estimate for the type (elevator 20° up / 15° down,
+///   ailerons 20°, outboard 25° up / 15° down, rudder 30°, spoilers 45°);
+/// - fuselage coefficients from Raymer, Aircraft Design, eq. 16.25 and 16.26.
+pub static RIG: crate::aero::Rig = crate::aero::Rig {
+    wing_foil: crate::aero::Foil2d { cl_a: 6.0, a0: -0.04, cl_max: 1.43, cd0: 0.0055, cm0: -0.03 },
+    wing_strips: 14,
+    oswald: 0.82,
+    flap: crate::aero::Ctrl { span: [IB_FLAP[0] as f64, OB_FLAP[1] as f64], chord: 0.30, travel: [0.0, 0.5236] },
+    flap_dcl_max: 1.2,
+    aileron_chord: 0.20,
+    aileron_travel: [0.4363, 0.2618],
+    outboard_lock: true,
+    aileron_in: crate::aero::Ctrl { span: [IB_AIL[0] as f64, IB_AIL[1] as f64], chord: 0.25, travel: [0.3491, 0.3491] },
+    spoiler: crate::aero::Ctrl { span: [8.0, 24.0], chord: 0.15, travel: [0.0, 0.7854] },
+    roll_spoiler: 1.0,
+    slat_dcl_max: 0.2,
+    htail: crate::aero::Planform { root: DVec3::new(0.0, 2.23, 28.03), tip: DVec3::new(11.085, 3.59, 36.43), chord: [9.86, 2.65], incidence: [0.0, 0.0] },
+    elevator: crate::aero::Ctrl { span: [1.1, 10.9], chord: 0.25, travel: [0.3491, 0.2618] },
+    trim: [0.0524, 0.2269],
+    trim_stab: true,
+    fin: crate::aero::Planform { root: DVec3::new(0.0, 4.2, 26.05), tip: DVec3::new(0.0, 14.36, 36.33), chord: [12.03, 3.70], incidence: [0.0, 0.0] },
+    rudder: crate::aero::Ctrl { span: [0.0, 10.16], chord: 0.30, travel: [0.5236, 0.5236] },
+    fuse: crate::aero::Fuse { cm_a: 0.65, cn_b: -0.11, cl_b: 0.0, cy_b: -0.3, cl_a: 0.0 },
+    fcs: crate::aero::Fcs { damp: [0.0, 0.0, 3.0], damp_auth: 0.3, gear_q: 15000.0, ..crate::aero::Fcs::NONE },
+    ..crate::aero::Rig::BASE
+};
+/// Paint schemes for the aircraft picker (`aircraft::liveries`), drawn by
+/// plane.wgsl `livery747` in the style `colours[0][3]` names. All are
+/// FICTIONAL airlines (no real carrier's name, colours or emblem):
+/// - 0 "Classic": the original scheme, a navy cheat line with a red
+///   pinstripe, a navy fin with a ringed emblem, grey belly and wings.
+///   Colours: navy, red, belly, wing grey.
+/// - 1 "Orivante": white overall, the fin in its colour with a sweeping arc of
+///   the second colour, the fin's colour wrapping down over the tail cone,
+///   the nacelles painted, big titles ahead of the wing.
+///   Colours: fin, arc, nacelle lip, wing grey.
+/// - 2 "Kestralis": a deep coloured belly rising in a curve to fill the tail,
+///   a pinstripe along its edge, a chevron on the fin, titles above the windows.
+///   Colours: belly and fin, pinstripe and chevron, nacelles, wing grey.
+/// Orivante and Kestralis fly the G650 too (`g650::LIVERIES`).
+pub const LIVERIES: &[Livery] = &[
+    Livery { name: "Classic", colours: [[0.012, 0.03, 0.095, 0.0], [0.42, 0.025, 0.02, 0.0], [0.46, 0.48, 0.51, 0.0], [0.34, 0.36, 0.39, 0.0]], title: "", paint: None, swatch: [[0.012, 0.03, 0.095], [0.42, 0.025, 0.02]], still: include_bytes!("../../../assets/aircraft/liveries/b747_classic.png") },
+    Livery { name: "Orivante", colours: [ORIVANTE[0], ORIVANTE[1], ORIVANTE[2], [0.40, 0.42, 0.45, 0.0]], title: "ORIVANTE", paint: None, swatch: [[0.004, 0.10, 0.11], [0.80, 0.24, 0.10]], still: include_bytes!("../../../assets/aircraft/liveries/b747_orivante.png") },
+    Livery { name: "Kestralis", colours: [KESTRALIS[0], KESTRALIS[1], KESTRALIS[2], [0.38, 0.40, 0.43, 0.0]], title: "KESTRALIS", paint: None, swatch: [[0.006, 0.02, 0.10], [0.85, 0.36, 0.02]], still: include_bytes!("../../../assets/aircraft/liveries/b747_kestralis.png") },
+];
+/// The two made-up airlines' colours (style in w), shared with the G650.
+pub const ORIVANTE: [[f32; 4]; 3] = [[0.004, 0.10, 0.11, 1.0], [0.80, 0.24, 0.10, 0.0], [0.70, 0.71, 0.72, 0.0]];
+pub const KESTRALIS: [[f32; 4]; 3] = [[0.006, 0.02, 0.10, 2.0], [0.85, 0.36, 0.02, 0.0], [0.006, 0.02, 0.10, 0.0]];
 
 pub static SPEC: Spec = Spec {
     id: 1,
@@ -1540,15 +1600,13 @@ pub static SPEC: Spec = Spec {
             nf_max: 4.0e6,
             steer: 1.0,
             brakes: false,
-            side_k: 3.0e5,
-            side_mu: 0.8,
-            roll_k: 1.0e4,
+            mu: 0.8,
             roll_mu: 0.015,
-            brake_k: 0.0,
             brake_mu: 0.0,
             fold_vn: 3.8,
             fold_kick: DVec3::new(-0.4, 0.0, 0.0),
             name: "NOSE GEAR",
+            tyre: Tyre { wheels: 2, pressure: 1380.0, caster: 0.0, oleo: true, antiskid: true },
         },
         main_leg(-5.5, 0.22, "LEFT WING GEAR", 0.3),
         main_leg(5.5, 0.22, "RIGHT WING GEAR", -0.3),
@@ -1592,6 +1650,7 @@ pub static SPEC: Spec = Spec {
     slats_at: 1,
     lever: None,
     gear_rate: 1.0 / 16.0,
+    electric_actuators: false,
     // VMO 365 kt, MMO 0.92.
     vne: 365.0 * KT,
     mmo: 0.92,
@@ -1630,11 +1689,13 @@ pub static SPEC: Spec = Spec {
         stall_drop: 0.5,
         stall_yaw: 0.8,
     },
-    rig: None,
+    rig: Some(&RIG),
     cruise: 128.6,
     approach: (80.0, 6),
     cam_dist: 85.0,
     shadow_r: 38.0,
+    rotor: None,
+    floats: false,
     sound: Sound::Jet,
 };
 

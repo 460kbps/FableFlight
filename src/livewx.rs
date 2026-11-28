@@ -60,6 +60,11 @@ pub struct Target {
     pub freezing: Option<f64>,
     /// snow blown up off the ground (METAR BLSN 1, DRSN 0.5), 0..1
     pub blowing: f32,
+    /// surface relative humidity (0..1) from temperature and dew point when reported
+    pub humidity: Option<f32>,
+    /// the surface temperature brought down to sea level at the standard
+    /// lapse rate, off the standard 15 c (k; None: not reported)
+    pub isa_dev: Option<f64>,
     /// what it came from, for the weather panel: "EBBR" or "Open-Meteo",
     /// and the report itself (the raw METAR)
     pub station: String,
@@ -115,8 +120,10 @@ impl LiveWx {
             }
             // Hand-set weather: the standard atmosphere.
             wx.qnh = 1013.25;
+            wx.isa_dev = 0.0;
             wx.freezing = None;
             wx.blowing = 0.0;
+            wx.humidity = None;
             return;
         }
         let (got, radar) = {
@@ -184,25 +191,21 @@ impl LiveWx {
         self.owns_rain = true;
         // The winds aloft eased in like the rest (a new report must not jolt
         // the aircraft), level by level in components.
-        if !t.aloft.is_empty() {
-            if wx.aloft.len() == t.aloft.len() {
-                for (a, b) in wx.aloft.iter_mut().zip(&t.aloft) {
-                    let v = |l: &crate::weather::Aloft| glam::DVec2::from_angle(l.from.to_radians()) * l.speed;
-                    let w = v(a) + (v(b) - v(a)) * k;
-                    a.alt += (b.alt - a.alt) * k;
-                    a.speed = w.length();
-                    a.from = w.to_angle().to_degrees().rem_euclid(360.0);
-                }
-            } else {
-                wx.aloft.clone_from(&t.aloft);
-            }
-        }
+        let lat = at.map_or(0.0, |(la, _)| la.to_radians());
+        ease_aloft(wx, &t.aloft, lat, k);
         wx.wind += (t.wind - wx.wind) * k;
         wx.gusts += (t.gusts - wx.gusts) * k;
         if let Some(q) = t.qnh {
             wx.qnh += (q - wx.qnh) * k;
         }
         wx.blowing = t.blowing;
+        if let Some(d) = t.isa_dev {
+            wx.isa_dev += (d - wx.isa_dev) * k;
+        }
+        wx.humidity = match (wx.humidity, t.humidity) {
+            (Some(a), Some(b)) => Some(a + (b - a) * k as f32),
+            (_, b) => b,
+        };
         wx.freezing = match (wx.freezing, t.freezing) {
             (Some(a), Some(b)) => Some(a + (b - a) * k),
             (_, b) => b,
@@ -568,6 +571,8 @@ fn from_metar(m: &serde_json::Value) -> Option<Target> {
         qnh: m["altim"].as_f64().filter(|q| (850.0..1100.0).contains(q)),
         freezing: freezing_for(m["temp"].as_f64().filter(|t| (-80.0..60.0).contains(t)).map(|t| crate::snow::freezing_level(t, elev)), elev, p.snow),
         blowing: p.blowing,
+        humidity: rh_from_td(m["temp"].as_f64(), m["dewp"].as_f64()),
+        isa_dev: isa_dev(m["temp"].as_f64(), elev),
         station,
         raw,
     })
@@ -586,6 +591,21 @@ struct Precip {
     snow: Option<f32>,
     /// snow blown up off the ground: BLSN 1, DRSN (drifting, low) 0.5
     blowing: f32,
+}
+
+/// a surface temperature (c) at `elev` (m) as the sea-level temperature off standard (k).
+fn isa_dev(temp_c: Option<f64>, elev: f64) -> Option<f64> {
+    temp_c.filter(|t| (-80.0..60.0).contains(t)).map(|t| t + crate::snow::LAPSE * elev - 15.0)
+}
+
+/// Surface relative humidity (0..1) from temperature and dew point (°C) via Magnus-Tetens.
+fn rh_from_td(temp_c: Option<f64>, dew_c: Option<f64>) -> Option<f32> {
+    let (t, d) = (temp_c?, dew_c?);
+    if !((-80.0..60.0).contains(&t) && (-90.0..60.0).contains(&d)) {
+        return None;
+    }
+    let es = |c: f64| (17.625 * c / (243.04 + c)).exp();
+    Some((es(d) / es(t)).clamp(0.05, 1.0) as f32)
 }
 
 /// The freezing level (m) moved, if need be, so that what the report says is
@@ -687,6 +707,47 @@ fn haze(vis_km: Option<f64>, foggy: bool) -> f32 {
             let h = (3.912 / (v.max(0.1) * 1000.0) - 13.558e-6) / 8.396e-6;
             h.clamp(6.0, 40.0) as f32
         }
+    }
+}
+
+/// Ease the weather's winds aloft towards the report's `target` levels by
+/// `k` (0..1). A report with a different set of levels first has the wind
+/// now sampled at its heights, so nothing jumps; a report with none (the
+/// model did not answer) eases towards the made-up profile and then drops
+/// the old levels, rather than keeping winds from wherever they were read.
+fn ease_aloft(wx: &mut Weather, target: &[crate::weather::Aloft], lat: f64, k: f64) {
+    use crate::weather::Aloft;
+    // (The levels are a kilometre and more up: the ground is taken at sea level.)
+    let sample = |wx: &Weather, alt: f64| {
+        let (speed, from) = wx.profile(lat, alt, alt);
+        Aloft { alt, speed, from }
+    };
+    let goal: Vec<Aloft> = if target.is_empty() {
+        if wx.aloft.is_empty() {
+            return;
+        }
+        let saved = std::mem::take(&mut wx.aloft);
+        let made_up = saved.iter().map(|l| sample(wx, l.alt)).collect();
+        wx.aloft = saved;
+        made_up
+    } else {
+        target.to_vec()
+    };
+    if wx.aloft.len() != goal.len() {
+        let now: Vec<Aloft> = goal.iter().map(|l| sample(wx, l.alt)).collect();
+        wx.aloft = now;
+    }
+    let v = |l: &Aloft| glam::DVec2::from_angle(l.from.to_radians()) * l.speed;
+    let mut off = 0.0f64;
+    for (a, b) in wx.aloft.iter_mut().zip(&goal) {
+        let w = v(a) + (v(b) - v(a)) * k;
+        a.alt += (b.alt - a.alt) * k;
+        a.speed = w.length();
+        a.from = w.to_angle().to_degrees().rem_euclid(360.0);
+        off = off.max((v(b) - w).length());
+    }
+    if target.is_empty() && off < 0.3 {
+        wx.aloft.clear();
     }
 }
 
@@ -802,6 +863,8 @@ fn from_open_meteo(j: &serde_json::Value) -> Option<Target> {
         qnh: f("pressure_msl").filter(|q| (850.0..1100.0).contains(q)),
         freezing: freezing_for(f("temperature_2m").filter(|t| (-80.0..60.0).contains(t)).map(|t| crate::snow::freezing_level(t, elev)), elev, snow),
         blowing: 0.0,
+        humidity: rh_from_td(f("temperature_2m"), f("dew_point_2m")),
+        isa_dev: isa_dev(f("temperature_2m"), elev),
         station: "Open-Meteo".into(),
         raw: String::new(),
     })
@@ -810,6 +873,32 @@ fn from_open_meteo(j: &serde_json::Value) -> Option<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn winds_aloft_ease_in_and_out_without_jumps() {
+        use crate::weather::Aloft;
+        let lat = 50f64.to_radians();
+        let mut wx = Weather::new(0.1);
+        (wx.wind, wx.wind_from) = (6.0, 240.0);
+        let report = vec![Aloft { alt: 1500.0, speed: 12.0, from: 250.0 }, Aloft { alt: 5500.0, speed: 30.0, from: 290.0 }, Aloft { alt: 9300.0, speed: 50.0, from: 300.0 }];
+        let probe = |wx: &Weather| wx.profile(lat, 7000.0, 7000.0).0;
+        // A first report, then a step of it: only a little of the way.
+        let before = probe(&wx);
+        ease_aloft(&mut wx, &report, lat, 0.05);
+        assert_eq!(wx.aloft.len(), 3);
+        assert!((probe(&wx) - before).abs() < 0.1 * (39.0 - before).abs() + 0.5, "{before} -> {}", probe(&wx));
+        ease_aloft(&mut wx, &report, lat, 1.0);
+        assert!(wx.aloft.iter().zip(&report).all(|(a, b)| (a.alt - b.alt).abs() < 1e-9 && (a.speed - b.speed).abs() < 1e-9 && (a.from - b.from).abs() < 1e-9));
+        // The model stops answering: it eases back to the made-up profile, then lets go.
+        let mut last = probe(&wx);
+        for _ in 0..300 {
+            ease_aloft(&mut wx, &[], lat, 0.05);
+            let p = probe(&wx);
+            assert!((p - last).abs() < 2.0, "{last} -> {p}");
+            last = p;
+        }
+        assert!(wx.aloft.is_empty());
+    }
 
     #[test]
     fn winds_aloft_from_open_meteo() {

@@ -5,10 +5,35 @@
 pub mod cabin;
 
 use crate::aero::{Ctrl, Foil2d, Fuse, Planform, Rig};
-use crate::aircraft::{Engine, Handling, Hole, Hull, Leg, Part, Piston, Sound, Spec, Tail};
+use crate::aircraft::{Engine, Governor, Handling, Hole, Hull, Leg, Livery, Part, Piston, Sound, Spec, Tail, Tyre};
 use crate::airframe::*;
 use glam::{DVec3, Mat4, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+/// Paint schemes offered by the aircraft picker (`aircraft::liveries`): main
+/// colour (`colours[0]`, its w 1 for painted) and trim (`colours[1]`), linear
+/// RGB. plane.wgsl (`livery`, its Cessna branch) paints them over the
+/// white airframe: the main colour on the cheat line, the top of the fin, the
+/// wing and stabiliser tips, the spinner and the registration; the trim on the
+/// pinstripes. `None` is no paint at all: bare aluminium, registration in black.
+/// All of them are fictional, period-inspired schemes, not factory liveries:
+/// period photographs of 1981 172RG Cutlasses show white-and-blue cheat lines,
+/// but no single factory paint recipe is established.
+/// References: https://blueskyaviation.cz/wp-content/uploads/2023/12/Cessna_172RG_C172RG_Cutlass_1981_POH.pdf
+/// and https://www.planesales.com.au/details/Listing/Single-Engine-Propeller/7574/1981-Cessna-172RG-Cutlass-Aircraft
+pub const LIVERIES: &[Livery] = &[
+    Livery { name: "None", colours: [[0.0; 4]; 4], title: "", paint: None, swatch: [[0.62, 0.63, 0.65], [0.40, 0.41, 0.43]], still: include_bytes!("../../../assets/aircraft/liveries/c172_none.png") },
+    painted("Navy & red", [0.010, 0.024, 0.075], [0.34, 0.018, 0.012], include_bytes!("../../../assets/aircraft/liveries/c172_navy.png")),
+    painted("Royal blue", [0.025, 0.12, 0.48], [0.20, 0.45, 0.80], include_bytes!("../../../assets/aircraft/liveries/c172_royal.png")),
+    painted("Forest green", [0.035, 0.22, 0.12], [0.86, 0.68, 0.12], include_bytes!("../../../assets/aircraft/liveries/c172_green.png")),
+    painted("Burgundy", [0.30, 0.025, 0.075], [0.88, 0.72, 0.48], include_bytes!("../../../assets/aircraft/liveries/c172_burgundy.png")),
+];
+const fn painted(name: &'static str, m: [f32; 3], t: [f32; 3], still: &'static [u8]) -> Livery {
+    Livery { name, colours: [[m[0], m[1], m[2], 1.0], [t[0], t[1], t[2], 0.0], [0.0; 4], [0.0; 4]], title: "", paint: None, swatch: [m, t], still }
+}
+
+/// The scheme a new session starts with (the long-standing navy and red).
+pub const DEFAULT_LIVERY: usize = 1;
 
 pub fn build() -> Model {
     let mut b = Builder::default();
@@ -25,8 +50,15 @@ pub fn build() -> Model {
 const KT: f64 = 1.0 / 1.94384;
 const V_NONE: f64 = 1e9;
 
+/// The 172RG's tyres: a 5.00-5 on the nose's oleo strut, 6.00-6 mains on
+/// sprung tubular steel legs. Pressures are estimates (about 50 psi nose,
+/// 42 psi mains; the POH section 8 figures were not to hand).
+const fn tyre(steer: f64) -> Tyre {
+    Tyre { wheels: 1, pressure: if steer != 0.0 { 345.0 } else { 290.0 }, caster: 0.0, oleo: steer != 0.0, antiskid: false }
+}
+
 const fn leg(at: DVec3, r: f32, travel: f64, steer: f64, fold_vn: f64, fold_kick: DVec3, name: &'static str) -> Leg {
-    Leg { at, wheel_r: r as f64, travel, k: 70_000.0, c: 7_000.0, nf_max: 120_000.0, steer, brakes: at.x != 0.0, side_k: 5000.0, side_mu: 0.9, roll_k: 80.0, roll_mu: 0.025, brake_k: 2500.0, brake_mu: 0.55, fold_vn, fold_kick, name }
+    Leg { at, wheel_r: r as f64, travel, k: 70_000.0, c: 7_000.0, nf_max: 120_000.0, steer, brakes: at.x != 0.0, mu: 0.9, roll_mu: 0.025, brake_mu: 0.55, fold_vn, fold_kick, name, tyre: tyre(steer) }
 }
 
 /// The surface-element rig (aero.rs). Geometry is this model's own (the wing
@@ -61,11 +93,15 @@ pub static RIG: Rig = Rig {
     fin: Planform { root: DVec3::new(0.0, 0.27, 3.415), tip: DVec3::new(0.0, 1.80, 4.14), chord: [1.66, 0.64], incidence: [0.0, 0.0] },
     fin_foil: Foil2d::SYMMETRIC,
     rudder: Ctrl { span: [0.0, 1.53], chord: 0.28, travel: [0.2827, 0.2827] },
-    fuse: Fuse { cm_a: 0.35, cn_b: -0.04, cl_b: -0.05, cy_b: -0.2 },
+    fuse: Fuse { cm_a: 0.35, cn_b: -0.08, cl_b: -0.05, cy_b: -0.2, cl_a: 0.0 },
     downwash: 1.0,
     eta_tail: 0.9,
     prop_hub: DVec3::new(0.0, -0.03, -3.30),
     swirl: 0.25,
+    // The model's origin sits 0.6 m behind where the real CG would be on its
+    // wing (at 59% of the root chord): the CG is put on the wing's chord.
+    cg_from_mac: true,
+    ..Rig::BASE
 };
 
 pub static SPEC: Spec = Spec {
@@ -176,6 +212,7 @@ pub static SPEC: Spec = Spec {
     slats_at: 0,
     lever: None,
     gear_rate: 1.0 / 6.0,
+    electric_actuators: true,
     // 163 kt indicated; flutter sets in past 185.
     vne: 83.9,
     mmo: 0.0,
@@ -202,6 +239,9 @@ pub static SPEC: Spec = Spec {
         fric0: 15.0,
         fric1: 35.0,
         blade_break_y: PROP_HUB.y + 0.42,
+        // The propeller lever coarsens the blades below full forward,
+        // holding 1800 to 2700 rpm; fully forward it is the fixed fine pitch.
+        governor: Some(Governor { rpm: [1800.0, 2700.0], at_full: false, coarse_max: 2.0, ct: 0.3, cp: 1.0, j: 0.2, rate: 0.08 }),
     }),
     handling: Handling {
         q_ref: 2200.0,
@@ -232,6 +272,8 @@ pub static SPEC: Spec = Spec {
     approach: (36.0, 2),
     cam_dist: 16.0,
     shadow_r: 6.2,
+    rotor: None,
+    floats: false,
     sound: Sound::Piston,
 };
 

@@ -54,7 +54,7 @@ const INSET: f32 = 0.045;
 /// stations; two side windows each side, between these angles.
 const WS_A: f32 = FRAC_PI_4;
 const WS_Z: [f32; 2] = [-25.3, -23.7];
-const SW_A: [f32; 2] = [0.3927, 0.8836];
+const SW_A: [f32; 2] = [std::f32::consts::FRAC_PI_8, 0.8836];
 const SW_Z: [[f32; 2]; 2] = [[-23.45, -23.02], [-22.94, -22.5]];
 
 /// A point `inset` inside the skin at station z, at angle a round the section
@@ -717,6 +717,15 @@ fn controls(b: &mut Builder, f: &Face) {
             b.pieces[piece].hotspot = Some(Hotspot::hold(pc - pv, 0.038, if dx < 0.0 { "brake_left" } else { "brake_right" }));
         }
     }
+
+    // the parking brake lever on the pedestal's aft step, between the seats: lying aft when off, up when set.
+    let pb = Vec3::new(-0.09, PED_Y1, -22.95);
+    let mut pl = Mesh::default();
+    pl.lathe(&BLK, pb, Vec3::Y, &[[0.018, 0.0], [0.018, 0.006], [0.0, 0.008]], 12, false);
+    pl.tube(&STEEL, &[pb, pb + Vec3::Y * 0.06], &|_| 0.0045, 8, false);
+    pl.rbox(&RED_LENS, pb + Vec3::Y * 0.07, Vec3::new(0.016, 0.012, 0.012), 0.004, Quat::IDENTITY);
+    let piece = b.add("parking brake lever", G_ENGINE, pl, Anim::hinge(Drive::new(Input::ParkingBrake, -0.8).offset(0.8)), pb, Vec3::X, None);
+    b.pieces[piece].hotspot = Some(Hotspot::click(Vec3::Y * 0.07, 0.02, "parking_brake"));
 
     // The landing gear lever: a wheel-shaped knob on an arm, up and down its slot.
     let w = f.sub(GEAR_U, GEAR_V, 0.0);
