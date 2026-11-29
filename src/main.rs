@@ -1,5 +1,7 @@
 // release builds are a windowed app: no console window of their own on windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
+mod aero;
 mod airframe;
 mod atc;
 mod checklist;
@@ -12,6 +14,7 @@ mod audio;
 mod autopilot;
 mod balloons;
 mod turbines;
+mod power;
 mod birds;
 mod buildings;
 mod aircraft;
@@ -64,6 +67,7 @@ mod settings_ui;
 mod systems;
 mod gamemode;
 mod gauges;
+mod gear;
 mod gmaps;
 mod graphics;
 mod ground;
@@ -359,6 +363,10 @@ struct Args {
     balloons: Option<graphics::Level>,
     /// --turbines off|low|medium|high: wind turbines for this run (turbines.rs)
     turbines: Option<graphics::Level>,
+    /// --power-lines off|low|medium|high: power lines for this run (power.rs)
+    power_lines: Option<graphics::Level>,
+    /// --power-data DIR_OR_URL: where the power line bundles come from
+    power_data: Option<String>,
     /// --balloons-at KM,BEARING[,N[,AGL]]: a group of balloons up there now
     balloons_at: Option<(f64, f64, u32, Option<f64>)>,
     /// --balloon-view YAW,PITCH,DIST,HEIGHT: the outside camera on the
@@ -507,7 +515,7 @@ struct Args {
     mcp_port: u16,
 }
 
-const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--balloons off|low|medium|high] [--balloons-at KM,BEARING[,N[,AGL_M]]] [--balloon-view YAW,PITCH,DIST,HEIGHT] [--turbines off|low|medium|high] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures|logbook[@SECONDS]] [--settings general|graphics|sound|camera|controls|map] [--airport CODE [--runway 28L] [--approach]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--simbrief USER_OR_ID] [--challenge first|crosswind|night|mountain|rain|short|jumbo|paro] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--atc-install] [--framegen-install] [--full-map] [--no-scenery] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
+const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--balloons off|low|medium|high] [--balloons-at KM,BEARING[,N[,AGL_M]]] [--balloon-view YAW,PITCH,DIST,HEIGHT] [--turbines off|low|medium|high] [--power-lines off|low|medium|high] [--power-data DIR_OR_URL] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures|logbook[@SECONDS]] [--settings general|graphics|sound|camera|controls|map] [--airport CODE [--runway 28L] [--approach]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--simbrief USER_OR_ID] [--challenge first|crosswind|night|mountain|rain|short|jumbo|paro] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--atc-install] [--framegen-install] [--full-map] [--no-scenery] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
 
 fn parse_args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
@@ -545,6 +553,8 @@ fn parse_args_from(v: &[String]) -> Result<Args, String> {
         balloons: None,
         balloons_at: None,
         turbines: None,
+        power_lines: None,
+        power_data: None,
         balloon_view: None,
         squall_at: Vec::new(),
         rain_at: None,
@@ -771,6 +781,15 @@ fn parse_args_from(v: &[String]) -> Result<Args, String> {
             "--balloons" => {
                 let s = req(flag, i)?;
                 a.balloons = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--power-lines" => {
+                let s = req(flag, i)?;
+                a.power_lines = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--power-data" => {
+                let s = req(flag, i)?;
+                // (A folder: as an absolute path, a URL: ending with a slash.)
+                a.power_data = Some(if s.starts_with("http") { if s.ends_with('/') { s.to_string() } else { format!("{s}/") } } else { std::fs::canonicalize(s).map(|p| p.display().to_string()).unwrap_or_else(|_| s.to_string()) });
             }
             "--turbines" => {
                 let s = req(flag, i)?;
@@ -1306,6 +1325,9 @@ const LOADING_TIPS: &[&str] = &[
     "F1 lists every key; joysticks and pedals are set up in Settings, Bindings.",
 ];
 
+/// The A350 EFIS range selector's detents (NM; `Plane::nd_range`; ZOOM drawn as 5).
+const ND_RANGES: [f32; 8] = [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0];
+
 struct Game {
     window: Arc<Window>,
     r: Renderer,
@@ -1474,6 +1496,8 @@ struct Game {
     atc_voices: bool,
     /// the microphone push to talk records (empty: the system's default).
     atc_mic: String,
+    /// the auto-trim assist (settings.rs)
+    auto_trim: bool,
     goto_open: bool,
     goto_text: String,
     goto_rx: Option<std::sync::mpsc::Receiver<Option<(f64, f64, f64, String)>>>,
@@ -1533,9 +1557,11 @@ struct Game {
     rec_audio: Vec<[f32; 2]>,
     rec_n: u32,
     rec_t0: Instant,
-    /// sound on (U), and its volume (0..1)
+    /// sound on (U), and its volume (0..1): overall, then the game's sounds' and the menu music's
     sound_on: bool,
     volume: f32,
+    effects_volume: f32,
+    music_volume: f32,
     /// snow lying on the ground (snow.rs, the Graphics settings)
     snow: snow::Mode,
     /// the flight panel (Tab), beside the running game, and the page it shows
@@ -1601,6 +1627,11 @@ struct Game {
     /// (pull up, too low, sink rate, gear) so they do not flicker
     warn: audio::Warn,
     warn_t: [f64; 4],
+    /// the A350's displays: when it last left the ground (s of `time`; -1
+    /// standing on the ground), and the fuel aboard when its engines
+    /// were last started (for FUEL USED)
+    flt_t0: std::cell::Cell<f64>,
+    fu_ref: std::cell::Cell<f64>,
     /// for the sound: slow-following load factor (jolts stand out from it),
     /// when the last jolt was, last frame's ground contact, vertical speed,
     /// gear and flaps, and metal scraping along the ground this frame
@@ -1662,6 +1693,11 @@ struct Game {
     balloons: balloons::Balloons,
     turbines: turbines::Turbines,
     turbines_level: Option<graphics::Level>,
+    /// power lines near the camera (power.rs), and the setting for this run if given
+    power: power::Power,
+    power_level: Option<graphics::Level>,
+    /// the supports and spans of wire drawn last frame
+    power_drawn: (usize, usize),
     /// the turbines' pieces drawn last frame
     turbine_insts: usize,
     balloons_level: Option<graphics::Level>,
@@ -1971,6 +2007,8 @@ impl Game {
         solids.extend(balloons::models().meshes.iter().cloned());
         debug_assert_eq!(solids.len() as u32, turbines::BASE);
         solids.extend(turbines::models().meshes.iter().cloned());
+        debug_assert_eq!(solids.len() as u32, power::BASE);
+        solids.extend(power::models().meshes.iter().cloned());
         r.set_inst_meshes(&solids);
         r.set_scenery(scenery::packs());
         r.set_people(scenery::people());
@@ -2091,14 +2129,14 @@ impl Game {
             minimap: minimap::Minimap::new(&prefs),
             cam_yaw: cy.to_radians(), cam_pitch: cp, cam_dist: cd, cam_mode: args.start_view.unwrap_or(prefs.cam_mode), view_before_tail: 0, cam_pos, cam_dir: -plane.forward(), cam_look: plane.pos, orbit: 0.0, cam_rise: 0.0, cam_clear_t: 0.0, cam_ang: None, cam_hold: 0.0,
             utc: (args.hour - lon / 15.0).rem_euclid(24.0), doy: args.day.unwrap_or(doy), wx, time: 0.0, real: 0.0, last: Instant::now(), acc: 0.0, wave_off: DVec2::ZERO, shore: shore::Shore::default(), ocean_off: DVec2::ZERO, prev_cam: cam_pos, prev_vp: [[0.0; 4]; 4], gfx, gfx_applied: None, shown_at: 0, dyn_k: 1.0, dyn_ms: 0.0, dyn_seen: 0, dyn_skip: 0, dyn_t: 0.0, gfx_eff: gfx, dynq: dynamic::Dynamic::default(), storms_seen: false, topple_buildings: prefs.topple_buildings, atc_voices: prefs.atc_voices, atc_mic: prefs.atc_mic.clone(), casc_keep: [([[0.0; 4]; 4], DVec3::ZERO); 2], casc_ok: 0, casc_res: 0, dyn_cli: args.dynamic.is_some(), prev_plane: Mat4::IDENTITY, plane_box, lamps,
-            frame: 0, fps: 60.0, fps_log: (args.fps_log, Instant::now(), 0, 0.0), paused: false, show_help: false, show_hud: !args.no_hud && prefs.show_hud, hud_cockpit: prefs.hud_cockpit, path_marker: prefs.path_marker, fullscreen: prefs.fullscreen, plan: flightplan::Plan::new(), mouse_yoke: false, yoke: (0.0, 0.0), yoke_thr: 0.0, planner: Default::default(), ap_bar_on: false, warp: 1, ap_alt_seen: (0.0, 0.0), ils_auto: None, prefs_simbrief: prefs.simbrief.clone(), profile: profile::Profile::load(), toasts: Vec::new(), pilot_tab: 0, activity_tab: 0, arcade: args.arcade || prefs.arcade, goto_open: false, goto_text: String::new(), goto_rx: None,
+            frame: 0, fps: 60.0, fps_log: (args.fps_log, Instant::now(), 0, 0.0), paused: false, show_help: false, show_hud: !args.no_hud && prefs.show_hud, hud_cockpit: prefs.hud_cockpit, path_marker: prefs.path_marker, fullscreen: prefs.fullscreen, plan: flightplan::Plan::new(), mouse_yoke: false, yoke: (0.0, 0.0), yoke_thr: 0.0, planner: Default::default(), ap_bar_on: false, warp: 1, ap_alt_seen: (0.0, 0.0), ils_auto: None, prefs_simbrief: prefs.simbrief.clone(), profile: profile::Profile::load(), toasts: Vec::new(), pilot_tab: 0, activity_tab: 0, arcade: args.arcade || prefs.arcade, auto_trim: prefs.auto_trim, goto_open: false, goto_text: String::new(), goto_rx: None,
             status, status_until: 8.0, shots: args.shots.clone(), crash_at: args.crash_at, boost_at: args.boost_at, stage_at: args.stage_at, engines: args.engines, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_step: None, pad_skip: None, pad_rep: None, pad_home: false, pad_home_age: 0, vcursor: false, vcursor_hold: None, pad_script: pad_script_from_env(), pad_y: false, pad_y_combo: false, pad_held: Vec::new(), pad_note: (String::new(), 0.0), pad_aim: false, pad_live: None, ap: autopilot::Autopilot::default(), ap_off_t: -100.0, ap_script: args.ap_script.clone(), cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
             audio: if args.record.is_some() { Some(audio::Audio::offline()) } else if args.mute { None } else { audio::Audio::new() },
-            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: prefs.sound_on, volume: prefs.volume, snow: args.snow.unwrap_or(prefs.snow), info_open: args.weather_panel, radial: Default::default(), info_page: if args.weather_panel { menu::Page::Weather } else { menu::Page::Flight }, pause_open: false, pause_page: menu::Page::Game, flight: None, logbook: flightlog::Logbook::load(), challenge: None, challenge_records: challenge::Records::load(), pending_challenge: args.challenge.as_deref().and_then(challenge::by_id), pending_mission: args.mission.as_deref().and_then(missions::by_id), logbook_saves: !std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench"), pause_at: args.pause_menu, radial_at: args.flight_menu, settings_sec: args.settings.unwrap_or(settings_ui::Section::General), settings_find: String::new(), look_sens: prefs.look_sens, invert_look_cockpit: prefs.invert_look_cockpit, invert_look_outside_x: prefs.invert_look_outside_x, invert_look_outside_y: prefs.invert_look_outside_y, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(prefs.cockpit_fov).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
+            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: prefs.sound_on, volume: prefs.volume, effects_volume: prefs.effects_volume, music_volume: prefs.music_volume, snow: args.snow.unwrap_or(prefs.snow), info_open: args.weather_panel, radial: Default::default(), info_page: if args.weather_panel { menu::Page::Weather } else { menu::Page::Flight }, pause_open: false, pause_page: menu::Page::Game, flight: None, logbook: flightlog::Logbook::load(), challenge: None, challenge_records: challenge::Records::load(), pending_challenge: args.challenge.as_deref().and_then(challenge::by_id), pending_mission: args.mission.as_deref().and_then(missions::by_id), logbook_saves: !std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench"), pause_at: args.pause_menu, radial_at: args.flight_menu, settings_sec: args.settings.unwrap_or(settings_ui::Section::General), settings_find: String::new(), look_sens: prefs.look_sens, invert_look_cockpit: prefs.invert_look_cockpit, invert_look_outside_x: prefs.invert_look_outside_x, invert_look_outside_y: prefs.invert_look_outside_y, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(prefs.cockpit_fov).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4], flt_t0: std::cell::Cell::new(-1.0), fu_ref: std::cell::Cell::new(-1.0),
             quit_why: "", g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
             mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), weapon_flash: None, kills: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
-            start_rx: None, loading: None, name_rx: None, last_click: -10.0, n_cars: 0, n_scenery: 0, skyglow: Default::default(), snowmap: Default::default(), snowtrack: Default::default(), birds: birds::Birds::with_flocks(args.flocks.clone()), birds_level: args.birds, contrails: contrails::Contrails::new(), contrail_draw: contrails::DrawData::default(), bird_insts: 0, balloons: balloons::Balloons::with_forced(args.balloons_at), turbines: Default::default(), turbines_level: args.turbines, turbine_insts: 0, balloons_level: args.balloons, balloon_view: args.balloon_view, bird_shape: ("", birds::Shape::default()), gauges: gauges::Gauges::new(&plane, secs.to_bits()), glass, lightning, rain_field: storm::RainField::default(), cam_rain: 0.0, cam_hail: 0.0, snow_field: storm::RainField::default(), cam_snow: start_snow, cam_blow: 0.0, fresh: snow::Fresh::default(), fresh_line: 0.0, storm_adapt: 0.0, city_adapt: 0.0, city_probe: None, plane, weapons,
+            start_rx: None, loading: None, name_rx: None, last_click: -10.0, n_cars: 0, n_scenery: 0, skyglow: Default::default(), snowmap: Default::default(), snowtrack: Default::default(), birds: birds::Birds::with_flocks(args.flocks.clone()), birds_level: args.birds, contrails: contrails::Contrails::new(), contrail_draw: contrails::DrawData::default(), bird_insts: 0, balloons: balloons::Balloons::with_forced(args.balloons_at), turbines: Default::default(), turbines_level: args.turbines, turbine_insts: 0, power: power::Power::new(args.power_data.clone(), args.offline), power_level: args.power_lines, power_drawn: (0, 0), balloons_level: args.balloons, balloon_view: args.balloon_view, bird_shape: ("", birds::Shape::default()), gauges: gauges::Gauges::new(&plane, secs.to_bits()), glass, lightning, rain_field: storm::RainField::default(), cam_rain: 0.0, cam_hail: 0.0, snow_field: storm::RainField::default(), cam_snow: start_snow, cam_blow: 0.0, fresh: snow::Fresh::default(), fresh_line: 0.0, storm_adapt: 0.0, city_adapt: 0.0, city_probe: None, plane, weapons,
             airport_rx: None, hold_spot: None, bench: args.bench.map(Bench::new), checks: Default::default(), atc: atc::Atc::with_auto(prefs.atc_auto), ptt: Default::default(), ice_note_t: 0.0, rec: Default::default(), replay: None, save_name: String::new(), mission: None, ground: Default::default(), stand_start: false, import_path: String::new(), import_note: String::new(), career: career::Career::load(), career_flight: None, discord_on: prefs.discord, discord: None, discord_since: 0, discord_t: -10.0, ai: Default::default(),
             prefs_lang: args.lang.or(prefs.lang),
             prefs_t: 0.0,
@@ -2405,8 +2443,8 @@ impl Game {
         // (The navigation lights, beacon and strobes run off the bus.)
         let (lit, pw) = if p.sys.powered() { (1000.0, 1.0) } else { (0.0, 0.0) };
         g[0][1] += self.radios.alt_error_ft(self.wx.qnh) as f32;
-        if p.spec.id == 9 && p.sys.powered() {
-            // The G650's attitude and heading come from its inertial reference
+        if matches!(p.spec.id, 9 | 12) && p.sys.powered() {
+            // The G650's (and the A350's) attitude and heading come from its inertial reference
             // units, not the vacuum gyro and DG the gauges model: the aircraft's
             // own, as soon as the bus is powered (the IRS alignment is not simulated).
             let (e, n, u) = geo::enu(p.pos);
@@ -2429,8 +2467,10 @@ impl Game {
             // Concorde's Olympus 593 turbojets: about 350 C idling, 750 C flat out.
             // The Blackbird's J58s: about 400 C idling, 795 C at military power and in afterburner.
             // The G650's BR725s show ITT: taken as about 440 C idling and 870 C at take-off
-            // power, an estimate (no published figures found).)
-            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), _ => (440.0, 200.0) };
+            // power, an estimate (no published figures found).
+            // The A350's Trent XWB-84s: taken as about 420 C idling and 850 C
+            // at take-off power, an estimate (the EWD shows EGT without a scale).)
+            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), 12 => (420.0, 430.0), _ => (440.0, 200.0) };
             let egt = oat + (idle_t - oat + rise * x.powf(1.4)) * running;
             // (The C-130's T56s show turbine inlet temperature: taken as about 560 C at
             // low-speed ground idle rising to about 1,010 C at take-off power, the
@@ -2945,9 +2985,9 @@ impl Game {
         if pw {
             flags |= mp_proto::F_NAV | mp_proto::F_STROBE | mp_proto::F_BEACON;
         }
-        // (The G650's and the C-130's landing lights follow their switches alone, as
-        // their own exteriors show them.)
-        if pw && (if matches!(p.spec.id, 9 | 10) { p.landing_lights } else { p.gear_down }) {
+        // (The G650's, the C-130's and the A350's landing lights follow their switches
+        // alone, as their own exteriors show them.)
+        if pw && (if matches!(p.spec.id, 9 | 11 | 12) { p.landing_lights } else { p.gear_down }) {
             flags |= mp_proto::F_LANDING;
         }
         if p.on_ground {
@@ -3238,7 +3278,10 @@ impl Game {
                 (self.cursor, self.script_cursor) = (Some(p), Some(p));
             }
             if e.ev >= 50.0 {
-                self.hot_wheel(e.ev - 100.0);
+                // (as the mouse's wheel: off the controls, it zooms the cockpit view)
+                if !self.hot_wheel(e.ev - 100.0) && self.cam_mode == 1 {
+                    self.head.zoom_by(e.ev - 100.0);
+                }
             } else {
                 self.hot_click(e.ev > 0.5);
             }
@@ -3287,6 +3330,14 @@ impl Game {
                 } else { on_off(on).into() }
             }
             "starter" => if p.starter_on || p.cranking { "START" } else if p.running { "RUNNING" } else { "OFF" }.into(),
+            // (The A350's ENG MASTER levers, BAT pushbuttons and ENG MODE selector.)
+            "eng_master_1" | "eng_master_2" => {
+                let on = p.pair_on(0, id.ends_with('2') as usize);
+                format!("{}{}", on_off(on), if on && (p.starter_on || p.cranking) { " · START" } else { "" })
+            }
+            "bat_1" | "bat_2" => if p.pair_on(1, id.ends_with('2') as usize) { "AUTO" } else { "OFF" }.into(),
+            "eng_mode" => if p.starter_on || p.cranking { "IGN START" } else { "NORM" }.into(),
+            "nd_range_up" => if p.nd_range == 0 { "ZOOM".into() } else { format!("{:.0} NM", ND_RANGES[p.nd_range.min(7) as usize]) },
             "speedbrake" if self.spec.chute.is_none() => if p.speedbrake > 0.0 { t!("game.extended") } else { t!("game.retracted") }.into(),
             "ap" => on_off(self.ap.on).into(),
             "ap_hdg" | "ap_hdg_right" => format!("HDG {:03.0}°", self.ap.hdg.rem_euclid(360.0)),
@@ -3301,10 +3352,12 @@ impl Game {
             "mixture_rich" => format!("{:.0} %", p.mixture * 100.0),
             "throttle_up" if p.reheat > 0.0 => format!("{} {:.0} %", t!("game.reheat"), p.reheat * 100.0),
             "throttle_up" => format!("{:.0} %", p.throttle * 100.0),
+            // (The A350's lever: CONF 0, 1, 1+F, 2, 3, FULL.)
+            "flaps_up" if p.airbus_conf().is_some() => format!("CONF {}", p.airbus_conf()?),
             "flaps_up" if self.spec.lever.is_some() => self.spec.lever.as_ref()?.notch(p.flap_set).into(),
             "speedbrake" if self.spec.chute.is_some() => if p.chute_spent { "JETTISONED" } else if p.speedbrake > 0.0 { "DEPLOYED" } else { "PACKED" }.into(),
             "flaps_up" => format!("{:.0}°", self.spec.flaps.get(p.flap_set as usize).copied().unwrap_or(0.0)),
-            "trim_down" => format!("{:+.1}°", p.trim.to_degrees()),
+            "trim_down" => format!("{:+.1}°", p.trim_deg()),
             "obs_right" => format!("OBS {:03.0}°", self.radios.obs),
             "gear" => if p.gear_down { t!("game.down") } else { t!("game.up") }.into(),
             "prop_up" => format!("{:.0} RPM", 1800.0 + 900.0 * p.propeller),
@@ -3474,7 +3527,7 @@ impl Game {
         }
         let trim = ax(k(KeyCode::Numpad1), k(KeyCode::Numpad7));
         if trim != 0.0 && self.mode == Mode::Fly && !self.pause_open && !self.crashed {
-            self.plane.trim = (self.plane.trim + trim * 0.035 * dt).clamp(-0.05, 0.24);
+            self.plane.trim_by(trim * dt);
         }
         self.mouse_stick(&mut c);
         self.gamepad(dt, &mut c);
@@ -4105,6 +4158,9 @@ impl Game {
                 "alt" => self.ap_vert(autopilot::Vert::Alt),
                 "vs" => self.ap_vert(autopilot::Vert::Vs),
                 "at" => self.ap.at = !self.ap.at,
+                // (targets: vs=FT_PER_MIN, alt=FT)
+                m if m.starts_with("vs=") => self.ap.vs = m[3..].parse::<f64>().unwrap_or(0.0) / 196.85,
+                m if m.starts_with("alt=") => self.ap.alt = m[4..].parse::<f64>().unwrap_or(0.0) / 3.28084,
                 _ => {}
             }
         }
@@ -4738,20 +4794,20 @@ impl Game {
         self.radios.baro = baro;
     }
 
-    fn cockpit_globals(&self, agl: f64) -> [[f32; 4]; 12] {
+    fn cockpit_globals(&self, agl: f64) -> [[f32; 4]; 22] {
         let p = &self.plane;
         let (lat, lon, h) = geo::pos_to_lla(p.pos);
         let (east, north, up) = geo::enu(p.pos);
         let gs = (p.vel - up * p.vel.dot(up)).length() * 1.94384;
         let hdg = p.forward().dot(east).atan2(p.forward().dot(north));
-        let mut data = [[0.0; 4]; 12];
+        let mut data = [[0.0; 4]; 22];
         data[0] = [(self.radios.setting(self.wx.qnh) * 0.029529983 * 100.0) as f32,
             (plane::pressure_alt(h) * 3.28084 / 100.0) as f32,
             gs as f32, (p.spec.fuel_kg / 0.72 / 3.785 / 2.0) as f32];
         let adf = self.radios.adf.as_ref().and_then(|s| nav::adf_bearing(s, p.pos, hdg.to_degrees())).filter(|_| p.sys.powered());
         data[1] = [self.radios.nav.as_ref().map(|s| s.freq_khz as f32 / 1000.0).unwrap_or(0.0),
             self.radios.adf.as_ref().map(|s| s.freq_khz as f32).unwrap_or(0.0), adf.unwrap_or(0.0) as f32, if adf.is_some() { 1.0 } else { 0.0 }];
-        data[2] = [self.gauges.cylinder_head_f(), ((p.trim + 0.05) / 0.29) as f32, if p.sys.powered() { 1.0 } else { 0.0 }, p.engine_hours as f32];
+        data[2] = [self.gauges.cylinder_head_f(), p.trim_gauge() as f32, if p.sys.powered() { 1.0 } else { 0.0 }, p.engine_hours as f32];
         let plot = |pos: DVec3| { let v = pos - p.pos; [v.dot(east) as f32 / 18520.0, v.dot(north) as f32 / 18520.0, 1.0, 0.0] };
         if let Some(st) = &self.radios.nav { data[3] = plot(st.pos()); }
         // (row 3's last slot: the fuel flow in US gal/h, for the Bonanza's gauge)
@@ -4785,7 +4841,133 @@ impl Game {
             let trend = if air.length() > 1.0 { acc.dot(air.normalize()) * 6.0 * 1.943_84 } else { 0.0 };
             data[11] = [p.sys.elec.volts as f32, p.sys.elec.amps as f32, cabin as f32, trend as f32];
         }
+        if p.spec.id == 12 {
+            self.a350_globals(&mut data, agl);
+        }
         data
+    }
+
+    /// Rows 12-21 of the cockpit globals: what the A350's displays show
+    /// past the other glass cockpits (deck350.wgsl's header lists them).
+    /// Speeds in knots indicated, angles in degrees.
+    fn a350_globals(&self, data: &mut [[f32; 4]; 22], agl: f64) {
+        use autopilot::{Lat, Vert};
+        let p = &self.plane;
+        let s = p.spec;
+        let kt = 1.943_84;
+        let (_, _, h) = geo::pos_to_lla(p.pos);
+        let (east, north, up) = geo::enu(p.pos);
+        let ias = p.ias();
+        let mach = p.mach().max(0.01);
+        // The speed scale's bands (Airbus: VLS 1.23 VS1g; α-prot and α-max
+        // where the normal law has them, a350::LAW v_prot, v_max; VMAX the
+        // lowest of VMO, MMO, VFE and, gear not up, VLE 250 kt). At 1 g: the
+        // real ones come from the angle of attack and rise in a turn.
+        let vs1g = p.stall_ias_at(p.flaps);
+        let law = s.law();
+        let (kp, km) = law.map(|l| (l.v_prot, l.v_max)).unwrap_or((1.12, 1.04));
+        let mut vmax = s.vne.min(if s.mmo > 0.0 { ias * s.mmo / mach } else { 1e9 });
+        if p.flaps > 0.01 || p.slats > 0.01 {
+            vmax = vmax.min(p.vfe());
+        }
+        if p.gear > 0.01 {
+            vmax = vmax.min(250.0 / kt);
+        }
+        data[12] = [(1.23 * vs1g * kt) as f32, (kp * vs1g * kt) as f32, (km * vs1g * kt) as f32, (vmax * kt) as f32];
+        // The flap configuration (0, 1, 1+F, 2, 3, FULL as 0-5; 10 more while
+        // the surfaces run), its characteristic speed (estimates: green dot
+        // 1.42 VS1g clean, S 1.22 VS1g clean, F 1.20 VS1g in 1+F) and the
+        // next configuration's VFE.
+        let conf = match p.airbus_conf() { Some("1") => 1, Some("1+F") => 2, Some("2") => 3, Some("3") => 4, Some("FULL") => 5, _ => 0 };
+        let moving = (p.flaps - p.flap_target()).abs() > 0.01 || (p.slats - if p.flap_set > 0 { 1.0 } else { 0.0 }).abs() > 0.01;
+        let one_f = law.and_then(|l| l.auto_flap.as_ref()).map(|a| a.flaps).unwrap_or(0.4);
+        let (cs, ck) = match conf {
+            0 => (1.42 * p.stall_ias_at(0.0), 1.0),
+            1 | 2 => (1.22 * p.stall_ias_at(0.0), 2.0),
+            3 | 4 => (1.20 * p.stall_ias_at(one_f), 3.0),
+            _ => (0.0, 0.0),
+        };
+        let vfe_next = s.vfe.get(p.flap_set as usize + 1).copied().filter(|v| *v < 1e8).unwrap_or(0.0);
+        let air = p.airspeed();
+        let tas = air.length();
+        let fpa = if tas > 5.0 { (p.vel.dot(up) / p.vel.length().max(1.0)).clamp(-1.0, 1.0).asin().to_degrees() } else { 0.0 };
+        data[13] = [(cs * kt) as f32, ck, (vfe_next * kt) as f32, fpa as f32];
+        // The flight director: what the autopilot asks for, less what it has.
+        let st = autopilot::State::of(p);
+        let fd_on = self.ap.on && (self.ap.lat != Lat::Roll || self.ap.vert != Vert::Pitch);
+        data[14] = [(self.ap.fd[0] - st.pitch).to_degrees() as f32, (self.ap.fd[1] - st.bank).to_degrees() as f32, if fd_on { 1.0 } else { 0.0 }, (tas * kt) as f32];
+        // The wind (from, degrees true; knots), NAV 1's DME (NM; -1 none),
+        // the flight time (s since lift-off; -1 not yet flown).
+        let w = p.wind - up * p.wind.dot(up);
+        let wind_from = (-w.dot(east)).atan2(-w.dot(north)).to_degrees().rem_euclid(360.0);
+        let navst = self.radios.nav.as_ref().filter(|_| p.sys.powered());
+        let dme = navst.map(|st| (st.pos() - p.pos).length() / 1852.0).unwrap_or(-1.0);
+        if !p.on_ground && ias * kt > 60.0 && self.flt_t0.get() < 0.0 {
+            self.flt_t0.set(self.time);
+        } else if p.on_ground && ias * kt < 30.0 {
+            self.flt_t0.set(-1.0);
+        }
+        let flt = if self.flt_t0.get() < 0.0 { -1.0 } else { self.time - self.flt_t0.get() };
+        data[15] = [wind_from as f32, (w.length() * kt) as f32, dme as f32, flt as f32];
+        // Thrust: THR, the thrust as a percentage of what TOGA gives here
+        // (the sim's one engine state for both); the thrust limit (TOGA on
+        // the ground and with the levers forward, else CLB, taken as 89 %:
+        // an estimate, no FADEC rating model).
+        let thr = match &s.engine {
+            aircraft::Engine::Fan(fe) => {
+                let full = plane::Plane::fan_thrust(fe, 1.0, tas, h).max(1.0);
+                plane::Plane::fan_thrust(fe, p.n1, tas, h) / full
+            }
+            _ => p.throttle,
+        };
+        let toga = p.on_ground || p.throttle > 0.97;
+        let utc = (self.utc * 3600.0).rem_euclid(86400.0);
+        data[16] = [utc as f32, (thr * 100.0) as f32, if toga { 100.0 } else { 89.0 }, if toga { 1.0 } else { 2.0 }];
+        // The SD's page, chosen by the flight phase as the ECAM does (the ECP
+        // keys are decorative): 0 DOOR, 1 ENG, 2 WHEEL, 3 F/CTL, 4 CRUISE.
+        let stick = p.stick;
+        let page = if p.on_ground {
+            if !p.running && !p.starter_on {
+                0.0
+            } else if p.starter_on || !p.running || p.throttle > 0.7 {
+                1.0
+            } else if stick.x.abs().max(stick.z.abs()) > 0.3 {
+                3.0
+            } else {
+                2.0
+            }
+        } else if p.gear > 0.01 {
+            2.0
+        } else if p.flaps > 0.01 || p.slats > 0.01 || agl * 3.28084 < 1500.0 {
+            1.0
+        } else {
+            4.0
+        };
+        data[17] = [page, conf as f32 + if moving { 10.0 } else { 0.0 }, p.slats as f32, p.flaps as f32];
+        // Fuel used since the engines were started.
+        if !p.running || self.fu_ref.get() < 0.0 {
+            self.fu_ref.set(p.fuel);
+        }
+        data[18] = [p.mass() as f32, (p.cg() * 100.0) as f32, (self.fu_ref.get() - p.fuel).max(0.0) as f32, p.canopy as f32];
+        let trk = if st.gs > 5.0 { st.trk } else { st.hdg };
+        data[19] = [stick.x as f32, stick.z as f32, stick.y as f32, trk as f32];
+        // NAV 1: an ILS's course (-1 for a VOR), its frequency (MHz; 0 for a
+        // runway's ILS, tuned by name); the ND's range (NM, from the EFIS
+        // range selector; ZOOM drawn as 5 NM, the airport map not being modelled).
+        let (course, freq) = navst.map(|st| (if st.kind == nav::Kind::Ils { st.course } else { -1.0 }, st.freq_khz as f64 / 1000.0)).unwrap_or((-1.0, 0.0));
+        data[20] = [course as f32, freq as f32, if navst.is_some() { 1.0 } else { 0.0 }, ND_RANGES[p.nd_range.min(7) as usize]];
+        // N2 and N3 (the Trent XWB is a three-spool engine): not simulated,
+        // taken from N1 (an estimate: about 55 % and 66 % at idle, 95 % and
+        // 98 % at take-off thrust, spooling with N1 in a start).
+        let (n2, n3) = match &s.engine {
+            aircraft::Engine::Fan(fe) => {
+                let x = ((p.n1 - fe.idle) / (1.0 - fe.idle)).clamp(0.0, 1.1);
+                let sp = (p.n1 / fe.idle.max(0.05)).min(1.0);
+                ((0.55 + 0.40 * x) * sp, (0.66 + 0.32 * x) * sp)
+            }
+            _ => (0.0, 0.0),
+        };
+        data[21] = [(p.throttle * 100.0) as f32, (n2 * 100.0) as f32, (n3 * 100.0) as f32, 0.0];
     }
 
     /// (-1, -1) where Settings › Camera turns looking around the other way in this view.
@@ -4869,6 +5051,24 @@ impl Game {
             "ap_vs_up" | "ap_vs_down" => self.ap_vs_step(id == "ap_vs_up"),
             "ap_spd_up" | "ap_spd_down" => self.ap_spd_step(id == "ap_spd_up"),
             "fuel_control_l" | "fuel_control_r" | "battery_l" | "battery_r" => self.pair_switch(id),
+            // The A350's ENG MASTER 1/2 and BAT 1/2: the same pairs.
+            "eng_master_1" => self.pair_switch("fuel_control_l"),
+            "eng_master_2" => self.pair_switch("fuel_control_r"),
+            "bat_1" => self.pair_switch("battery_l"),
+            // The A350's EFIS range selector, a detent a notch.
+            "nd_range_up" => self.plane.nd_range = (self.plane.nd_range + 1).min(7),
+            "nd_range_down" => self.plane.nd_range = self.plane.nd_range.saturating_sub(1),
+            "bat_2" => self.pair_switch("battery_r"),
+            // The A350's ENG MODE selector: to IGN START the starter (the
+            // sim's one for both engines, latched until they idle); back to
+            // NORM before light-off stops the crank.
+            "eng_mode" => {
+                if self.plane.starter_on && !self.plane.running {
+                    self.plane.starter_on = false;
+                } else if let Some(k) = Self::action_key("starter") {
+                    self.key(k);
+                }
+            }
             "fuel_valve" | "fuel_next" | "fuel_prev" => {
                 self.plane.fuel_selector = self.plane.fuel_selector.turn(id != "fuel_prev");
                 // (The Bonanza's selector has LEFT, RIGHT and OFF: no BOTH.)
@@ -5950,6 +6150,8 @@ impl Game {
         let world = &self.world;
         let ground = |lat: f64, lon: f64| world.ground(lat, lon).map(|g| (g.h, g.water));
         self.turbines.step(dt, self.prev_cam, self.turbines_level.unwrap_or(self.gfx_eff.turbines), &ground);
+        let ground_h = |lat: f64, lon: f64| world.ground(lat, lon).map(|g| g.h);
+        self.power.step(dt, self.prev_cam, self.power_level.unwrap_or(self.gfx_eff.power), &ground_h);
     }
 
     /// The wind the turbines turn in: at 100 m over the camera.
@@ -6516,7 +6718,8 @@ impl Game {
         let sk = if jet { 0.45 } else { 1.0 };
         let params = audio::Params {
             live: if live { 1.0 } else { 0.0 },
-            master: if self.sound_on { self.volume } else { 0.0 },
+            master: if self.sound_on { self.volume * self.effects_volume } else { 0.0 },
+            music: if self.sound_on && in_menu { self.volume * self.music_volume } else { 0.0 },
             rpm: (p.prop_rate * 60.0 / std::f64::consts::TAU) as f32,
             power: p.power as f32,
             throttle: p.throttle as f32,
@@ -6563,7 +6766,7 @@ impl Game {
 
     /// The settings worth keeping, as they are now.
     fn live_settings(&self) -> settings::Settings {
-        settings::Settings { lang: self.prefs_lang, sound_on: self.sound_on, volume: self.volume, cam_mode: self.cam_mode, cockpit_fov: self.cockpit_fov, look_sens: self.look_sens, invert_look_cockpit: self.invert_look_cockpit, invert_look_outside_x: self.invert_look_outside_x, invert_look_outside_y: self.invert_look_outside_y, show_hud: self.show_hud, hud_cockpit: self.hud_cockpit, path_marker: self.path_marker, minimap: self.minimap.visible, landing_guidance: self.minimap.landing_guidance, arcade: self.arcade, minimap_plan: self.minimap.plan, minimap_heading_up: self.minimap.heading_up, minimap_zoom: self.minimap.zoom, minimap_size: self.minimap.size.x, minimap_height: self.minimap.size.y, map_airports: self.minimap.layers.airports, map_navaids: self.minimap.layers.navaids, taa: self.gfx.taa, fullscreen: self.fullscreen, live_traffic: self.live.enabled(), live_weather: self.challenge.as_ref().map_or(self.wx.live, |a| a.kept.0), real_time: self.challenge.as_ref().map_or(self.wx.real_time, |a| a.kept.1), snow: self.snow, last: self.last_start.clone(), multiplayer: self.mp_on || self.mp_held, mp_server: self.mp_server.clone(), mp_name: self.mp_name.clone(), topple_buildings: self.topple_buildings, atc_voices: self.atc_voices, atc_mic: self.atc_mic.clone(), atc_auto: self.atc.auto, discord: self.discord_on, simbrief: self.prefs_simbrief.clone() }
+        settings::Settings { lang: self.prefs_lang, sound_on: self.sound_on, volume: self.volume, effects_volume: self.effects_volume, music_volume: self.music_volume, cam_mode: self.cam_mode, cockpit_fov: self.cockpit_fov, look_sens: self.look_sens, invert_look_cockpit: self.invert_look_cockpit, invert_look_outside_x: self.invert_look_outside_x, invert_look_outside_y: self.invert_look_outside_y, show_hud: self.show_hud, hud_cockpit: self.hud_cockpit, path_marker: self.path_marker, minimap: self.minimap.visible, landing_guidance: self.minimap.landing_guidance, arcade: self.arcade, auto_trim: self.auto_trim, minimap_plan: self.minimap.plan, minimap_heading_up: self.minimap.heading_up, minimap_zoom: self.minimap.zoom, minimap_size: self.minimap.size.x, minimap_height: self.minimap.size.y, map_airports: self.minimap.layers.airports, map_navaids: self.minimap.layers.navaids, taa: self.gfx.taa, fullscreen: self.fullscreen, live_traffic: self.live.enabled(), live_weather: self.challenge.as_ref().map_or(self.wx.live, |a| a.kept.0), real_time: self.challenge.as_ref().map_or(self.wx.real_time, |a| a.kept.1), snow: self.snow, last: self.last_start.clone(), multiplayer: self.mp_on || self.mp_held, mp_server: self.mp_server.clone(), mp_name: self.mp_name.clone(), topple_buildings: self.topple_buildings, atc_voices: self.atc_voices, atc_mic: self.atc_mic.clone(), atc_auto: self.atc.auto, discord: self.discord_on, simbrief: self.prefs_simbrief.clone() }
     }
 
     /// Saves the settings when they have changed (looked at once a second,
@@ -6844,7 +7047,25 @@ impl Game {
             }
             air.draft += oro.w;
             self.plane.air = air;
+            self.plane.auto_trim = self.auto_trim;
             self.plane.wind = self.wx.at(self.plane.pos, agl, self.time) + self.plane.pos.normalize() * air.draft + air.gust;
+            // The ground under it: rain (above the freezing level it falls as
+            // snow, which lies rather than wets) and lying snow, for the tyres.
+            if gh.is_some() && agl < 300.0 {
+                let gp = self.plane.pos - self.plane.pos.normalize() * agl;
+                let fz = match (self.snow, self.wx.freezing) {
+                    (snow::Mode::Always, _) | (_, None) => snow::freezing_guess(self.snow, la.to_degrees(), self.doy),
+                    (_, Some(f)) => f,
+                };
+                let falling = self.wx.rain_at(gp, 0.0, self.time);
+                let lying = if self.snowy_at(gp) { 1.0 } else { 0.0 };
+                let snowing = if self.snow == snow::Mode::Off { 0.0 } else { snow::snow_share(gh.unwrap_or(0.0), fz) };
+                self.plane.ground_wx = gear::Cond { rain: falling * (1.0 - snowing), snow: lying };
+                if self.plane.t < 0.5 {
+                    // (starting out in the rain, the runway is already wet)
+                    self.plane.water = gear::water_eq(self.plane.ground_wx.rain);
+                }
+            }
             // The rain on the windows: only under (or in) a cloud that rains, the
             // rain deck the slider sets or a storm cell.
             self.wx.step_deck(dt, self.plane.pos, gh);
@@ -6948,11 +7169,13 @@ impl Game {
                 };
                 // Into a wind turbine's tower or through its rotor: a crash,
                 // as into a building.
-                if imp.is_none() && self.mode == Mode::Fly && !self.crashed && self.turbines.count() > 0 {
+                if imp.is_none() && self.mode == Mode::Fly && !self.crashed && (self.turbines.count() > 0 || self.power.counts().1 > 0) {
                     let p = self.plane.pos;
                     let wind = self.turbine_wind(p);
-                    if let Some(at) = self.turbines.hit(p - self.plane.vel * h, p, (self.spec.span as f64 * 0.4).max(3.0), &wind) {
-                        log::info!("flew into a wind turbine");
+                    let from = p - self.plane.vel * h;
+                    let r = (self.spec.span as f64 * 0.4).max(3.0);
+                    if let Some(at) = self.turbines.hit(from, p, r, &wind).or_else(|| self.power.hit(from, p, r)) {
+                        log::info!("flew into a wind turbine or a power line");
                         imp = Some(plane::Impact { pos: at, vel: self.plane.vel, water: false, ground_h: geo::pos_to_lla(at).2, building: None });
                     }
                 }
@@ -7034,6 +7257,18 @@ impl Game {
                             let vel = v.as_vec3() * r.range(0.6, 1.2) + r.dir() * (1.0 + speed * 0.15) + up * r.range(0.5, 2.5);
                             let kind = if snowy && (!big || r.f() < 0.7) { crash::MIST } else { crash::DUST };
                             femit.push((p, render::Particle { vel: vel.into(), life: r.range(1.5, 4.0) * if big { 1.5 } else { 1.0 }, size0: r.range(0.3, 0.7), size1: r.range(2.0, 4.0) * if big { 1.6 } else { 1.0 }, kind, drag: 1.4, buoy: 0.15, seed: r.f(), alpha: r.range(0.45, 0.75), ..Default::default() }));
+                        }
+                    }
+                }
+                if !self.plane.smoke.is_empty() {
+                    // Rubber smoke off sliding tyres, spray off a wet runway.
+                    self.anchor_fx(self.plane.pos);
+                    let up = self.plane.pos.normalize().as_vec3();
+                    for (p, v, amt) in self.plane.smoke.drain(..) {
+                        let r = &mut self.rng;
+                        if r.f() < amt * 0.35 {
+                            let vel = v.as_vec3() + r.dir() * 0.8 + up * r.range(0.2, 1.0);
+                            femit.push((p, render::Particle { vel: vel.into(), life: r.range(1.2, 3.0), size0: r.range(0.2, 0.5), size1: r.range(1.5, 3.5), kind: crash::MIST, drag: 1.6, buoy: 0.1, seed: r.f(), alpha: r.range(0.3, 0.6), ..Default::default() }));
                         }
                     }
                 }
@@ -8068,6 +8303,7 @@ impl Game {
         let mut insts = Vec::new();
         let mut scenery = Vec::new();
         let mut people = Vec::new();
+        let mut wires = Vec::new();
         let mut fall = Vec::new();
         let mut air_lights = if no_aircraft() { Vec::new() } else { own_lights };
         if !in_menu {
@@ -8090,6 +8326,9 @@ impl Game {
             let before = insts.len();
             self.turbines.instances(cam, self.time, self.turbines_level.unwrap_or(self.gfx_eff.turbines), &wind, sun_up < -0.04, &|rel, r| world.in_view(rel, r), &mut insts, &mut air_lights);
             self.turbine_insts = insts.len() - before;
+            let before = insts.len();
+            self.power.instances(cam, self.power_level.unwrap_or(self.gfx_eff.power), &|rel, r| world.in_view(rel, r), &mut insts, &mut wires);
+            self.power_drawn = (insts.len() - before, wires.len());
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -8185,6 +8424,10 @@ impl Game {
                 if self.balloons.count() > 0 {
                     log::info!("balloons {} (nearest {:.0} m, {} burners lit near)", self.balloons.count(), self.balloons.nearest(self.prev_cam), self.balloons.jets(self.prev_cam).len());
                 }
+                if self.power.counts().0 > 0 {
+                    let (w, s, st) = self.power.counts();
+                    log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
+                }
                 if self.turbines.count() > 0 {
                     let (d, h) = self.turbines.nearest(self.prev_cam);
                     log::info!("wind turbines {} near ({} standing, {} pieces drawn, nearest {:.0} m, its foot at {:.0} m)", self.turbines.count(), self.turbines.standing(), self.turbine_insts, d, h);
@@ -8244,7 +8487,7 @@ impl Game {
         crate::gputime::cpu("sim.contrails");
         let rain_drops = if in_menu || (self.cam_rain < 0.002 && self.cam_blow < 0.01) { 0 } else { render::RAIN_DROPS };
         crate::gputime::cpu("shore+fields+misc");
-        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads });
+        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads });
         self.finish_mcp_shots();
         if (had_shots && std::env::args().any(|a| a == "--shot") && self.record.is_none()) || rec_done {
             self.quit_why = "shots or recording done";

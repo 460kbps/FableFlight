@@ -507,6 +507,9 @@ impl Game {
             row(ui, t!("settings.topple_buildings"), t!("settings.a_building_you_crash_into"), |ui| {
                 menu::switch(ui, &mut self.topple_buildings);
             });
+            row(ui, t!("settings.auto_trim"), t!("settings.winds_the_trim_for_you"), |ui| {
+                menu::switch(ui, &mut self.auto_trim);
+            });
         });
         card(ui, t!("settings.air_traffic"), |ui| {
             row(ui, t!("settings.live_air_traffic"), t!("settings.real_aircraft_around_you_from"), |ui| {
@@ -554,6 +557,12 @@ impl Game {
             });
             row(ui, t!("settings.volume"), "", |ui| {
                 ui.add_enabled(self.sound_on, egui::Slider::new(&mut self.volume, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            });
+            row(ui, t!("settings.effects_volume"), t!("settings.effects_volume_hint"), |ui| {
+                ui.add_enabled(self.sound_on, egui::Slider::new(&mut self.effects_volume, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            });
+            row(ui, t!("settings.music_volume"), t!("settings.music_volume_hint"), |ui| {
+                ui.add_enabled(self.sound_on, egui::Slider::new(&mut self.music_volume, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
             });
         });
         // the controllers heard on the radio, with the voice pack downloaded on request (atc/install.rs).
