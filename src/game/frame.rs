@@ -14,6 +14,7 @@ impl Game {
         }
         if self.r.is_device_lost() {
             eprintln!("GPU device lost; exiting cleanly.");
+            self.quit_why = "gpu device lost";
             self.quit = true;
             return;
         }
@@ -29,7 +30,22 @@ impl Game {
             if el >= 1.0 {
                 let n = l.2 as f64;
                 let st = std::mem::take(&mut self.r.stats);
-                log::info!("{:.1} fps avg ({:.1} ms), slowest frame {:.1} ms | game {:.1}  wait-gpu {:.1}  encode {:.1}  submit {:.1} ms", n / el, el / n * 1000.0, l.3 * 1000.0, st[0] / n * 1000.0, st[1] / n * 1000.0, st[2] / n * 1000.0, st[3] / n * 1000.0);
+                // frames shown, generated ones too, while frame generation runs.
+                let shown = self.r.fg.as_ref().map(|f| f.presents()).map(|p| {
+                    let d = p.saturating_sub(self.shown_at);
+                    self.shown_at = p;
+                    format!(" | shown {:.1} fps", d as f64 / el)
+                });
+                let gpu = self.r.frame_gpu_ms().unwrap_or(0.0);
+                let (rw, rh) = self.r.render_size();
+                let vram = self.r.vram().map(|(u, b)| format!(" | vram {} / {} MB", u >> 20, b >> 20)).unwrap_or_default();
+                log::info!("{:.1} fps avg ({:.1} ms), slowest frame {:.1} ms | game {:.1}  wait-gpu {:.1}  encode {:.1}  submit {:.1} ms | gpu {gpu:.1} ms at {rw}x{rh}{}{vram}", n / el, el / n * 1000.0, l.3 * 1000.0, st[0] / n * 1000.0, st[1] / n * 1000.0, st[2] / n * 1000.0, st[3] / n * 1000.0, shown.unwrap_or_default());
+                static VRAM_REPORT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("FABLE_VRAM_REPORT").is_ok_and(|v| v == "1"));
+                if *VRAM_REPORT {
+                    if let Some(r) = self.r.vram_report() {
+                        log::info!("vram: {r}");
+                    }
+                }
                 (l.1, l.2, l.3) = (now, 0, 0.0);
                 // GPU memory in use (cargo build --features mem-stats).
                 #[cfg(feature = "mem-stats")]
@@ -51,6 +67,7 @@ impl Game {
         if self.frame > 1 && let Some(b) = &mut self.bench {
             let size = (self.r.config.width, self.r.config.height);
             if b.frame(raw_dt, &self.r.gpu.name, size, &self.gfx) {
+                self.quit_why = "graphics test done";
                 self.quit = true;
             }
         }
@@ -64,6 +81,8 @@ impl Game {
             let target = dynamic::target_ms(&self.gfx, if self.gfx.vsync || self.gfx.dyn_fps == 0 { hz } else { None });
             // (vsync or a frame limit at the target holds frames back, hiding any room)
             let paced = self.gfx.vsync || (self.gfx.fps_cap > 0 && (1000.0 / self.gfx.fps_cap as f32 - target).abs() < 0.01);
+            // frame generation shows each drawn frame twice, so half as many are drawn.
+            let target = if self.r.fg.is_some() { target * 2.0 } else { target };
             self.dynq.update(raw_dt as f32, self.r.frame_gpu_ms(), target, paced);
         }
 
@@ -119,6 +138,12 @@ impl Game {
         if let Some((idx, rw, appr)) = self.pending_airport.take() {
             self.start_airport(idx, rw, appr, false);
         }
+        if let Some(i) = self.pending_challenge.take() {
+            self.start_challenge(i);
+        }
+        if let Some(m) = self.pending_mission.take() {
+            self.start_mission(m);
+        }
         // Released once the ground under the wheels is there in full detail.
         if let Some((lat, lon, until)) = self.hold_spot {
             let fine = self.world.ground_zoom(lat, lon).is_some_and(|z| z >= self.world.max_zoom.min(16));
@@ -134,7 +159,10 @@ impl Game {
         }
         if let Some(t) = self.menu_go {
             if self.real > t && self.mode == Mode::Menu && !self.menu.starting {
-                self.pick(self.menu.lat, self.menu.lon);
+                // a start already chosen, by --airport or --planner, is kept.
+                if self.menu.pick.is_none() {
+                    self.pick(self.menu.lat, self.menu.lon);
+                }
                 self.begin();
                 self.menu_go = None;
             }
@@ -164,8 +192,25 @@ impl Game {
         }
         let loading = self.loading.as_ref().is_some_and(|l| l.done.is_none());
         let scale = if self.paused || in_menu || self.pause_open || self.real < self.hold || loading { 0.0 } else { 1.0 };
-        let dt = dt_real * scale;
+        // time acceleration under the autopilot: the whole sim moves on faster, the physics in the same steps.
+        let rate = self.sim_rate();
+        let dt = dt_real * scale * rate;
         self.time += dt;
+        if !in_menu && dt > 0.0 && self.replay.is_none() {
+            self.mission_step(dt);
+            self.career_step(dt);
+            let (la, lo, _) = geo::pos_to_lla(self.plane.pos);
+            self.ai.step(dt, (la.to_degrees(), lo.to_degrees()), &mut self.live);
+            if !self.crashed {
+                self.ground_step(dt);
+            }
+        }
+        if !in_menu && !self.crashed && dt > 0.0 && self.replay.is_none() {
+            self.rec.push(self.time, &self.plane);
+            self.pilot_tick();
+            self.atc_step(dt);
+            self.ice_notes();
+        }
         let mut glass_rain = 0.0f32;
         if !in_menu {
             // The clock runs at the panel's rate; past midnight the date turns over.
@@ -199,12 +244,31 @@ impl Game {
             }
             air.draft += oro.w;
             self.plane.air = air;
+            self.plane.auto_trim = self.auto_trim;
             self.plane.wind = self.wx.at(self.plane.pos, agl, self.time) + self.plane.pos.normalize() * air.draft + air.gust;
+            // The ground under it: rain (above the freezing level it falls as
+            // snow, which lies rather than wets) and lying snow, for the tyres.
+            if gh.is_some() && agl < 300.0 {
+                let gp = self.plane.pos - self.plane.pos.normalize() * agl;
+                let fz = match (self.snow, self.wx.freezing) {
+                    (snow::Mode::Always, _) | (_, None) => snow::freezing_guess(self.snow, la.to_degrees(), self.doy),
+                    (_, Some(f)) => f,
+                };
+                let falling = self.wx.rain_at(gp, 0.0, self.time);
+                let lying = if self.snowy_at(gp) { 1.0 } else { 0.0 };
+                let snowing = if self.snow == snow::Mode::Off { 0.0 } else { snow::snow_share(gh.unwrap_or(0.0), fz) };
+                self.plane.ground_wx = gear::Cond { rain: falling * (1.0 - snowing), snow: lying };
+                if self.plane.t < 0.5 {
+                    // (starting out in the rain, the runway is already wet)
+                    self.plane.water = gear::water_eq(self.plane.ground_wx.rain);
+                }
+            }
             // The rain on the windows: only under (or in) a cloud that rains, the
             // rain deck the slider sets or a storm cell.
             self.wx.step_deck(dt, self.plane.pos, gh);
             self.wx.rain = self.wx.rain_at(self.plane.pos, agl, self.time) as f32;
             self.wx.advance(dt, self.plane.pos);
+            plane::set_air(self.wx.qnh, self.wx.isa_dev);
             // The wakes of the other aircraft about: airport traffic, live traffic and other players.
             if dt > 0.0 {
                 let mut targets = self.live.targets();
@@ -241,22 +305,36 @@ impl Game {
                 (_, Some(f)) => f,
             };
             glass_rain = self.wx.rain * (1.0 - snow::snow_share(h, fz) as f32);
+            // the air as icing goes: in the cloud layer, in rain, and how cold.
+            let (base, top) = (self.wx.cloud_base as f64, (self.wx.cloud_base + self.wx.cloud_depth) as f64);
+            let layer = smoothstep(base - 120.0, base + 60.0, h) * (1.0 - smoothstep(top - 60.0, top + 120.0, h));
+            let wet = (layer * (self.wx.clouds as f64).powf(1.5) + self.wx.rain as f64).min(1.0);
+            self.plane.ice_env = icing::Env { oat_c: icing::oat_at(h, fz), wet, humidity: self.wx.humidity.map(f64::from).unwrap_or(0.45 + 0.5 * wet) };
             self.glass.step(dt, glass_rain, self.plane.ias() * 1.94384);
         }
 
         crate::gputime::cpu("sim.weather+controls");
-        // Physics at a fixed step.
+        // Physics at a fixed step (none while the replay plays: it poses the aircraft instead).
+        if self.replay.is_some() && !in_menu && !self.pause_open {
+            self.replay_step(dt_real);
+        }
         let c = self.controls(dt_real);
         let mut emit = Vec::new();
         let mut femit: Vec<(DVec3, render::Particle)> = Vec::new();
         let (mut scrape_n, mut steps) = (0usize, 0usize);
-        if !self.crashed && !in_menu {
+        if !self.crashed && !in_menu && self.replay.is_none() {
             // A flight starts with the first step of a new aircraft, and ends parked after landing.
             if self.flight.as_ref().is_some_and(|f| f.parked()) {
                 self.end_flight(false);
             }
             if self.flight.is_none() {
                 self.flight = Some(flightlog::Tracker::new(self.spec.name));
+            }
+            if let Some(a) = self.challenge.as_mut().filter(|a| !a.briefed && !self.menu.starting && self.airport_rx.is_none()) {
+                a.briefed = true;
+                let c = &challenge::ALL[a.idx];
+                self.status = t!("challenge.brief", c.name(), c.airport, c.runway, c.conditions());
+                self.status_until = self.real + 12.0;
             }
             let weapon_targets = if !self.missiles_ok() {
                 Vec::new()
@@ -266,11 +344,38 @@ impl Game {
                 t
             };
             let h = 1.0 / 180.0;
-            const MAX_SUBSTEPS: usize = 45;
-            self.acc = (self.acc + dt).min(h * MAX_SUBSTEPS as f64);
-            while self.acc >= h && steps < MAX_SUBSTEPS {
+            // (more steps a frame when time runs faster, never a longer step)
+            let max_substeps = 45 * rate as usize;
+            self.acc = (self.acc + dt).min(h * max_substeps as f64);
+            // faster than real time the autopilot flies as it does at 1x: once every 60th of a second of
+            // sim time, its controls held between, so it is as steady at 16x as at 1x.
+            const AP_DT: f64 = 1.0 / 60.0;
+            let (mut cs, mut ap_due) = (c, 0.0f64);
+            while self.acc >= h && steps < max_substeps {
                 self.acc -= h;
-                let imp = self.plane.step(h, &c, &self.world);
+                let mut imp = if rate > 1.0 {
+                    ap_due -= h;
+                    if ap_due <= 0.0 {
+                        cs = c;
+                        self.ap_drive(AP_DT, &mut cs);
+                        ap_due += AP_DT;
+                    }
+                    self.plane.step(h, &cs, &self.world)
+                } else {
+                    self.plane.step(h, &c, &self.world)
+                };
+                // Into a wind turbine's tower or through its rotor: a crash,
+                // as into a building.
+                if imp.is_none() && self.mode == Mode::Fly && !self.crashed && (self.turbines.count() > 0 || self.power.counts().1 > 0) {
+                    let p = self.plane.pos;
+                    let wind = self.turbine_wind(p);
+                    let from = p - self.plane.vel * h;
+                    let r = (self.spec.span as f64 * 0.4).max(3.0);
+                    if let Some(at) = self.turbines.hit(from, p, r, &wind).or_else(|| self.power.hit(from, p, r)) {
+                        log::info!("flew into a wind turbine or a power line");
+                        imp = Some(plane::Impact { pos: at, vel: self.plane.vel, water: false, ground_h: geo::pos_to_lla(at).2, building: None });
+                    }
+                }
                 if self.flight.is_some() {
                     let s = self.log_sample();
                     let events = self.flight.as_mut().map(|f| f.step(s, h)).unwrap_or_default();
@@ -349,6 +454,18 @@ impl Game {
                             let vel = v.as_vec3() * r.range(0.6, 1.2) + r.dir() * (1.0 + speed * 0.15) + up * r.range(0.5, 2.5);
                             let kind = if snowy && (!big || r.f() < 0.7) { crash::MIST } else { crash::DUST };
                             femit.push((p, render::Particle { vel: vel.into(), life: r.range(1.5, 4.0) * if big { 1.5 } else { 1.0 }, size0: r.range(0.3, 0.7), size1: r.range(2.0, 4.0) * if big { 1.6 } else { 1.0 }, kind, drag: 1.4, buoy: 0.15, seed: r.f(), alpha: r.range(0.45, 0.75), ..Default::default() }));
+                        }
+                    }
+                }
+                if !self.plane.smoke.is_empty() {
+                    // Rubber smoke off sliding tyres, spray off a wet runway.
+                    self.anchor_fx(self.plane.pos);
+                    let up = self.plane.pos.normalize().as_vec3();
+                    for (p, v, amt) in self.plane.smoke.drain(..) {
+                        let r = &mut self.rng;
+                        if r.f() < amt * 0.35 {
+                            let vel = v.as_vec3() + r.dir() * 0.8 + up * r.range(0.2, 1.0);
+                            femit.push((p, render::Particle { vel: vel.into(), life: r.range(1.2, 3.0), size0: r.range(0.2, 0.5), size1: r.range(1.5, 3.5), kind: crash::MIST, drag: 1.6, buoy: 0.1, seed: r.f(), alpha: r.range(0.3, 0.6), ..Default::default() }));
                         }
                     }
                 }
@@ -493,6 +610,8 @@ impl Game {
                 for s in self.step_birds(dt) {
                     self.bird_strike(s, &mut femit);
                 }
+                self.step_balloons(dt);
+                self.step_turbines(dt);
             }
         }
         crate::gputime::cpu("sim.destruction+birds");
@@ -649,12 +768,13 @@ impl Game {
 
         // ---- camera
         self.apply_graphics();
+        self.dyn_res();
         let size = self.window.inner_size();
         let (w, h) = (size.width.max(1) as f32, size.height.max(1) as f32);
         // the size the scene is drawn at (graphics settings: render resolution)
         let (rw, rh) = { let (a, b) = self.r.render_size(); (a as f32, b as f32) };
         let mut fov = 60f32.to_radians();
-        let (cam, dir, upv);
+        let (mut cam, mut dir, mut upv);
         if !(self.cam_mode == 1 && !self.crashed && !in_menu) {
             self.head_live = false;
         }
@@ -783,7 +903,11 @@ impl Game {
             }
             let up = self.plane.pos.normalize();
             let day = ((up.dot(self.sun_dir()) as f32 + 0.2) / 0.4).clamp(0.0, 1.0);
-            let view = self.head.update(self.spec, dt_real, (self.cam_yaw, self.cam_pitch), self.cockpit_fov, self.plane.head, self.plane.rot, up, w / h, day);
+            // a head tracker turns and moves the head on top of the look (headtrack.rs).
+            let tr = headtrack::pose().unwrap_or_default();
+            self.head.track = DVec3::new(tr.x.clamp(-0.3, 0.3), tr.y.clamp(-0.2, 0.2), tr.z.clamp(-0.3, 0.3));
+            self.head.track_roll = tr.roll.clamp(-0.6, 0.6);
+            let view = self.head.update(self.spec, dt_real, (self.cam_yaw + tr.yaw, (self.cam_pitch - tr.pitch).clamp(-1.4, 1.4)), self.cockpit_fov, self.plane.head, self.plane.rot, up, w / h, day);
             fov = view.fov.to_radians();
             // A rough engine or damage shakes the whole cabin.
             let vibe = self.plane.dmg.vibe.min(2.0) as f64;
@@ -830,6 +954,17 @@ impl Game {
                 cam = at + d * dist + u * (1.5 * sz) + (self.plane.right() * self.rng.range(-1.0, 1.0) as f64 + u * self.rng.range(-1.0, 1.0) as f64) * (vibe * 0.03);
                 dir = if rocket { (at - cam).normalize() } else { (self.plane.pos + u * (1.2 * sz) + self.plane.forward() * (6.0 * sz) - cam).normalize() };
                 upv = if rocket { u } else { (u + self.plane.up() * 0.25).normalize() };
+            }
+            // (--balloon-view: looking at the nearest balloon instead.)
+            if let Some([yaw, pitch, dist, h]) = self.balloon_view {
+                if let Some(b) = self.balloons.list.iter().min_by(|a, b| a.p.distance(self.plane.pos).total_cmp(&b.p.distance(self.plane.pos))) {
+                    let (e, n, u) = geo::enu(b.p);
+                    let (y, p) = (yaw.to_radians(), pitch.to_radians());
+                    let at = b.p + u * h;
+                    cam = at + (e * y.sin() * p.cos() + n * y.cos() * p.cos() + u * p.sin()) * dist;
+                    dir = (at - cam).normalize();
+                    upv = u;
+                }
             }
             self.cam_pos = cam;
             self.cam_look = self.plane.pos;
@@ -1087,7 +1222,10 @@ impl Game {
             cut: [[0.0; 4]; 3 * tiles3d::MAX_CUTS],
             cut_v: [[0.0; 4]; tiles3d::MAX_CUT_V / 2],
             cs: [[0.0; 4]; 2 * render::CS_MAP],
-            alto: [if in_menu { 0.0 } else { self.wx.alto }, 4800f32.max(self.wx.base() + 0.4 * self.wx.depth() + 800.0), 0.0, 0.0],
+            alto: {
+                let (turn, dorm) = if in_menu { (0.0, 0.0) } else { season::at(geo::pos_to_lla(self.cam_pos).0.to_degrees(), self.doy) };
+                [if in_menu { 0.0 } else { self.wx.alto }, 4800f32.max(self.wx.base() + 0.4 * self.wx.depth() + 800.0), turn, dorm]
+            },
             ocean: self.world.ocean.globals(),
             shore_vp: [[0.0; 4]; 4],
             shore: [0.0; 4],
@@ -1262,8 +1400,12 @@ impl Game {
             }
             // from far outside the cabin interior cannot be seen, skip its vertices.
             let far_out = self.cam_mode != 1 && (cam - self.plane.model_pos()).length() > 40.0;
-            for (i, p) in self.model.pieces.iter().enumerate() {
-                if far_out && self.piece_inner[i] {
+            // occluders first so hidden pixels are never shaded, the cockpit from the seat, the skin from outside.
+            let seat = self.cam_mode == 1;
+            let n = self.model.pieces.len();
+            let order: Vec<usize> = (0..n).filter(|&i| self.piece_inner[i] == seat).chain((0..n).filter(|&i| self.piece_inner[i] != seat)).collect();
+            for (i, p) in order.into_iter().map(|i| (i, &self.model.pieces[i])) {
+                if (far_out && self.piece_inner[i]) || no_aircraft() {
                     continue;
                 }
                 let hide = match p.vis {
@@ -1357,8 +1499,10 @@ impl Game {
         crate::gputime::cpu("frame_constants+aircraft_objects");
         let mut insts = Vec::new();
         let mut scenery = Vec::new();
+        let mut people = Vec::new();
+        let mut wires = Vec::new();
         let mut fall = Vec::new();
-        let mut air_lights = own_lights;
+        let mut air_lights = if no_aircraft() { Vec::new() } else { own_lights };
         if !in_menu {
             let local = (self.utc + clon.to_degrees() / 15.0).rem_euclid(24.0);
             let sun_up = geo::enu(cam).2.dot(self.sun_dir());
@@ -1367,11 +1511,21 @@ impl Game {
             self.destr.instances(cam, &mut insts, &mut fall);
             self.destr.skin_frame(cam);
             self.destr.upload_skins(&self.r);
+            self.world.hide_bridge = self.ground.gate.filter(|_| self.ground.bridge > 0.0);
             self.world.airport_instances(cam, (self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32), self.time, &mut insts, &mut scenery, &mut air_lights);
+            self.ground_instances(cam, &mut insts);
             let world = &self.world;
             let before = insts.len();
             self.birds.instances(cam, 2.0 * (fov as f64 * 0.5).tan() / h as f64, &|rel, r| world.in_view(rel, r), &mut insts);
             self.bird_insts = insts.len() - before;
+            self.balloons.instances(cam, self.time, &|rel, r| world.in_view(rel, r), &mut insts, &mut people);
+            let wind = self.turbine_wind(cam);
+            let before = insts.len();
+            self.turbines.instances(cam, self.time, self.turbines_level.unwrap_or(self.gfx_eff.turbines), &wind, sun_up < -0.04, &|rel, r| world.in_view(rel, r), &mut insts, &mut air_lights);
+            self.turbine_insts = insts.len() - before;
+            let before = insts.len();
+            self.power.instances(cam, self.power_level.unwrap_or(self.gfx_eff.power), &|rel, r| world.in_view(rel, r), &mut insts, &mut wires);
+            self.power_drawn = (insts.len() - before, wires.len());
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1464,6 +1618,17 @@ impl Game {
             Some((t, _, _)) if self.real >= *t => {
                 // Logged with each scripted shot, for comparing builds.
                 log::info!("fps {:.1}  rain {:.2} (glass {:.2}, wet {:.2}, hail {:.2})  sigma {:.2} draft {:.1}  birds {} in {} flocks ({} drawn, nearest {:.0} m)  scenery {}", self.fps, self.cam_rain, self.wx.rain, self.glass.wet, self.cam_hail, self.plane.air.sigma_w, self.plane.air.draft, self.birds.count(), self.birds.flocks.len(), self.bird_insts, self.birds.nearest(self.prev_cam), scenery.len());
+                if self.balloons.count() > 0 {
+                    log::info!("balloons {} (nearest {:.0} m, {} burners lit near)", self.balloons.count(), self.balloons.nearest(self.prev_cam), self.balloons.jets(self.prev_cam).len());
+                }
+                if self.power.counts().0 > 0 {
+                    let (w, s, st) = self.power.counts();
+                    log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
+                }
+                if self.turbines.count() > 0 {
+                    let (d, h) = self.turbines.nearest(self.prev_cam);
+                    log::info!("wind turbines {} near ({} standing, {} pieces drawn, nearest {:.0} m, its foot at {:.0} m)", self.turbines.count(), self.turbines.standing(), self.turbine_insts, d, h);
+                }
                 Some(self.shots.remove(0).1)
             }
             _ => None,
@@ -1519,9 +1684,10 @@ impl Game {
         crate::gputime::cpu("sim.contrails");
         let rain_drops = if in_menu || (self.cam_rain < 0.002 && self.cam_blow < 0.01) { 0 } else { render::RAIN_DROPS };
         crate::gputime::cpu("shore+fields+misc");
-        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads });
+        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads });
         self.finish_mcp_shots();
         if (had_shots && std::env::args().any(|a| a == "--shot") && self.record.is_none()) || rec_done {
+            self.quit_why = "shots or recording done";
             self.quit = true;
         }
     }

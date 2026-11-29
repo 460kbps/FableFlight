@@ -1,4 +1,4 @@
-//! A flight's course: starting at an airport or a place, loading, respawning, the start and end of a flight and its log, and going back to the globe.
+//! A flight's course: starting at an airport or a place, loading, respawning, the start and end of a flight and its log, going back to the globe, and the Discord status.
 
 use crate::*;
 
@@ -28,6 +28,9 @@ impl Game {
 
     pub(crate) fn respawn_at(&mut self, lat: f64, lon: f64, alt: f64, heading: f64, speed: f64) {
         self.end_flight(false);
+        self.rec.clear();
+        self.replay = None;
+        self.ground = Default::default();
         self.cancel_cockpit_input();
         self.ap.disengage();
         self.hold_spot = None;
@@ -152,6 +155,22 @@ impl Game {
             self.status = t!("game.no_runway_layout_on_the", a.code(), a.name);
             return;
         };
+        // parked at a stand that takes the aircraft, its nose at the stop line.
+        if std::mem::take(&mut self.stand_start) && !approach {
+            let need = match self.spec.mass { m if m < 3_000.0 => 0, m if m < 50_000.0 => 1, m if m < 100_000.0 => 3, _ => 4 };
+            let mut fits: Vec<&airports::Stand> = g.stands.iter().filter(|s| s.size >= need).collect();
+            fits.sort_by_key(|s| s.size);
+            let pick = fits.iter().take(8).nth((self.real * 7.0) as usize % fits.len().clamp(1, 8)).copied();
+            if let Some(st) = pick {
+                let nose = -self.spec.hard[0].z as f32;
+                let at = st.pos - st.dir * nose;
+                let (lat, lon) = g.lla(at);
+                let heading = (st.dir.x as f64).atan2(st.dir.y as f64);
+                self.respawn_ground(lat, lon, g.h(at) as f64, heading, 0.0);
+                self.plane.parking_brake = true;
+                return;
+            }
+        }
         let want = runway.as_deref().map(airports::norm_ident);
         let pick = want.as_ref().and_then(|w| g.runways.iter().enumerate().find_map(|(ri, r)| (0..2).find(|e| airports::norm_ident(&r.ident[*e]) == *w).map(|e| (ri, e))));
         let (ri, e) = pick.or_else(|| g.active(self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32)).unwrap_or((0, 0));
@@ -168,7 +187,6 @@ impl Game {
             let (v, notch) = self.spec.approach;
             self.respawn_at(lat, lon, alt, heading, v);
             self.plane.configure(notch, true, v * 3f64.to_radians().sin());
-            self.status = t!("game.final_approach_runway_nm", a.code(), a.name, r.ident[e], d / 1852.0);
             // NAV 1 on the runway's ILS, as a crew would have it set up.
             let (la, lo, _) = geo::pos_to_lla(self.plane.pos);
             if let Some((st, _)) = nav::near(la.to_degrees(), lo.to_degrees(), 20_000.0, nav::Kind::Ils).into_iter().find(|(s, _)| s.name == a.ident && s.ident == r.ident[e]) {
@@ -180,7 +198,58 @@ impl Game {
             // On a sloping runway it stands nose up (or down) with the slope.
             let pitch = ((g.h(start + dir * 3.0) - g.h(start - dir * 3.0)) / 6.0).atan() as f64;
             self.respawn_ground(lat, lon, g.h(start) as f64, heading, pitch);
-            self.status = t!("game.runway_m_m", a.code(), a.name, r.ident[e], r.len, r.width);
+        }
+    }
+
+    /// the airport within a few km of a point, or the point itself.
+    pub(crate) fn place_code(lat: f64, lon: f64) -> String {
+        let db = airports::Db::get();
+        match db.near(lat, lon, 6_000.0).into_iter().min_by(|a, b| a.1.total_cmp(&b.1)) {
+            Some((i, _)) => db.apts[i as usize].ident.clone(),
+            None => format!("{lat:.2},{lon:.2}"),
+        }
+    }
+
+    /// flights kept in profile.json by older versions move to the flight log, once.
+    pub(crate) fn migrate_logbook(&mut self) {
+        let old = self.profile.take_legacy();
+        if old.is_empty() {
+            return;
+        }
+        log::info!("logbook: {} older flights moved to the flight log", old.len());
+        self.logbook.flights.splice(0..0, old);
+        self.logbook.flights.sort_by_key(|f| f.date);
+        if self.logbook_saves {
+            self.logbook.save();
+            self.profile.save();
+        }
+    }
+
+    /// discord's status, every few seconds: "flying a" the aircraft, or only
+    /// the game in the menus; discord adds the name and the time played since
+    /// the game started (discord.rs). scripted runs leave it alone.
+    pub(crate) fn discord_tick(&mut self) {
+        if self.real - self.discord_t < 3.0 {
+            return;
+        }
+        self.discord_t = self.real;
+        let scripted = std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench");
+        if !self.discord_on || scripted {
+            if let Some(p) = self.discord.as_mut() {
+                p.set(None);
+            }
+            return;
+        }
+        if self.discord.is_none() {
+            self.discord = discord::Presence::start();
+        }
+        if self.discord_since == 0 {
+            self.discord_since = discord::now();
+        }
+        let details = if self.mode == Mode::Menu { String::new() } else { discord::flying(self.spec.name) };
+        let since = self.discord_since;
+        if let Some(p) = self.discord.as_mut() {
+            p.set(Some(discord::Status { details, since }));
         }
     }
 
@@ -189,10 +258,13 @@ impl Game {
     pub(crate) fn menu_back(&mut self) {
         use menu::Screen;
         match self.menu.screen {
+            Screen::Main if self.menu.fly_pick => self.menu.fly_pick = false,
             Screen::Main => return,
             Screen::Aircraft => self.aircraft_back(),
+            Screen::Fly if self.planner.open => self.planner.open = false,
             Screen::Fly => self.menu.screen = Screen::Main,
             Screen::Settings => self.menu.screen = self.menu.set_back,
+            Screen::Logbook | Screen::Career | Screen::Activities => self.menu.screen = Screen::Main,
         }
         self.pad_home = true;
         self.egui_ctx.memory_mut(|m| {
@@ -225,6 +297,8 @@ impl Game {
     /// Back to the globe, looking at where we were.
     pub(crate) fn to_globe(&mut self) {
         self.end_flight(false);
+        self.end_mission();
+        self.career_flight = None;
         self.set_pause_menu(false);
         self.info_open = false;
         let (lat, lon, _) = geo::pos_to_lla(self.plane.pos);
@@ -244,6 +318,14 @@ impl Game {
 
     /// What the flight log saw: a graded touchdown shows on the status line.
     pub(crate) fn flight_event(&mut self, ev: flightlog::Event) {
+        if let flightlog::Event::Landed(l) = &ev {
+            self.challenge_landed(l);
+            self.career_landed(l);
+            self.pilot_landed(l);
+        }
+        if let flightlog::Event::TakeOff { .. } = &ev {
+            self.pilot_takeoff();
+        }
         if let flightlog::Event::Landed(l) = ev {
             let place = match (&l.airport, &l.on_runway) {
                 (Some(a), Some(r)) => format!("{a} {}", r.runway),
@@ -257,7 +339,13 @@ impl Game {
 
     /// The flight under way is over: into the logbook with it.
     pub(crate) fn end_flight(&mut self, crashed: bool) {
+        if crashed {
+            if let Some(a) = self.challenge.as_mut().filter(|a| a.briefed && a.result.is_none()) {
+                a.result = Some(challenge::crashed());
+            }
+        }
         if let Some(f) = self.flight.take().and_then(|t| t.finish(crashed)) {
+            self.pilot_flight_done(&f);
             self.logbook.add(f);
             if self.logbook_saves {
                 self.logbook.save();
@@ -340,6 +428,7 @@ impl Game {
                 menu::Start::Runway => "runway",
                 menu::Start::Approach => "approach",
                 menu::Start::Overhead => "overhead",
+                menu::Start::Stand => "stand",
             }
             .into(),
             runway: self.menu.runway.clone(),
@@ -347,7 +436,13 @@ impl Game {
         });
         self.keep_settings(true);
         self.plan.begin((lat, lon));
+        self.contrails.clear();
+        self.atc.reset();
+        self.checks.reset(checklist::lists(aircraft::nth(self.menu.aircraft)));
+        self.end_mission();
+        self.career_flight = None;
         if let Some(i) = self.menu.airport.filter(|_| self.menu.start != menu::Start::Overhead) {
+            self.stand_start = self.menu.start == menu::Start::Stand;
             self.start_airport(i, self.menu.runway.clone(), self.menu.start == menu::Start::Approach, false);
             return;
         }

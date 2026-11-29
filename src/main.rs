@@ -1,26 +1,46 @@
+// release builds are a windowed app: no console window of their own on windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
+mod aero;
 mod airframe;
+mod atc;
+mod checklist;
 mod airfield;
 mod airmodels;
 mod airports;
+mod aitraffic;
 mod approach;
 mod audio;
 mod autopilot;
+mod balloons;
+mod turbines;
+mod power;
 mod birds;
 mod buildings;
 mod aircraft;
 mod cockpit;
 mod copilot;
+mod career;
+mod career_ui;
+mod activities;
+mod pilot;
+mod widgets;
 mod cars;
 mod crash;
 mod damage;
 mod destruct;
 mod fetch;
+mod crashlog;
+mod custom;
 mod flightlog;
+mod challenge;
 mod frame_pacer;
+mod framegen;
 mod fsr3;
 mod fsr4;
 mod fgmodel;
 mod flightplan;
+mod flightsave;
 mod navdata;
 mod fluid;
 mod dynamic;
@@ -31,7 +51,10 @@ mod gust;
 mod hangar;
 mod hangar_ui;
 mod bind;
+mod discord;
+mod headtrack;
 mod i18n;
+mod icing;
 mod jsbsim;
 mod live;
 mod radar;
@@ -44,8 +67,10 @@ mod settings_ui;
 mod systems;
 mod gamemode;
 mod gauges;
+mod gear;
 mod gmaps;
 mod graphics;
+mod ground;
 mod graphics_core;
 mod progress;
 mod tiles3d;
@@ -55,12 +80,14 @@ mod flightui;
 mod mainmenu;
 mod menu;
 mod minimap;
+mod missions;
 mod vfrmap;
 mod padmap;
 mod padui;
 mod pave;
 mod photonight;
 mod relight;
+mod replay;
 mod rain;
 mod storm;
 mod wake;
@@ -68,12 +95,18 @@ mod contrails;
 mod weather;
 mod weapons;
 mod mvt;
+mod logbook;
+mod apbar;
 mod plane;
+mod planner;
+mod profile;
 mod render;
 mod single_sample;
 mod stroke_font;
 mod roads;
+mod route;
 mod scenery;
+mod season;
 mod skin;
 mod sources;
 mod traffic;
@@ -82,6 +115,7 @@ mod upscale;
 mod ocean;
 mod orographic;
 mod shore;
+mod simbrief;
 mod skyglow;
 mod snow;
 mod snowmap;
@@ -112,8 +146,20 @@ enum Nav {
     Panel,
 }
 
+/// what the gamepad's buttons work: the menus, the pause menu, an open flight panel, or none.
+fn nav_of(mode: Mode, paused: bool, panel: bool) -> Nav {
+    match mode {
+        Mode::Menu => Nav::Globe,
+        _ if paused => Nav::Pause,
+        _ if panel => Nav::Panel,
+        _ => Nav::Off,
+    }
+}
+
 /// the fewest points of height the ui is laid out for.
 pub const UI_MIN_H: f32 = 860.0;
+/// where the military detent sits on a throttle axis (fraction of its travel): beyond it, reheat.
+const AB_GATE: f64 = 0.92;
 /// how long a damage or failure flash stays at full strength, then how long it fades (s).
 const FLASH_HOLD: f64 = 1.2;
 const FLASH_FADE: f64 = 0.8;
@@ -129,6 +175,8 @@ enum PauseAct {
     Airport(u32, bool),
     Globe,
     Quit,
+    /// fly a landing challenge (challenge::ALL)
+    Challenge(usize),
 }
 
 use crash::Crash;
@@ -371,6 +419,14 @@ fn draw_prep(p: &egui::Painter, top: egui::Pos2, w: f32, prep: render::AircraftP
     p.galley(egui::pos2(top.x, y_note), note, egui::Color32::WHITE);
 }
 
+/// how much of the data credits to show.
+#[derive(Clone, Copy, PartialEq)]
+enum Credits {
+    Full,
+    Label,
+    Logo,
+}
+
 /// Shown on the loading screen, one at a time (translated in i18n.rs).
 const LOADING_TIPS: &[&str] = &[
     "C switches between the chase view and the cockpit; drag the mouse to look around.",
@@ -383,6 +439,9 @@ const LOADING_TIPS: &[&str] = &[
     "The weather and the traffic are real: METAR at the airports, live aircraft around you.",
     "F1 lists every key; joysticks and pedals are set up in Settings, Bindings.",
 ];
+
+/// The A350 EFIS range selector's detents (NM; `Plane::nd_range`; ZOOM drawn as 5).
+const ND_RANGES: [f32; 8] = [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0];
 
 struct Game {
     window: Arc<Window>,
@@ -433,6 +492,10 @@ struct Game {
     script_cursor: Option<(f64, f64)>,
     /// scripted mouse events (--click, --wheel)
     script_clicks: Vec<MouseScript>,
+    /// `FABLE_UI_CLICKS="x,y@sec;..."`: clicks on the ui at window points, for headless pictures.
+    ui_clicks: Vec<(f64, egui::Pos2)>,
+    /// a scripted ui click held down, let go next pass.
+    ui_release: Option<egui::Pos2>,
     /// a cockpit hotspot the left button went down on: which, when, and
     /// whether its `hold` action has taken over (the key turned to START)
     hot_press: Option<(usize, f64, bool)>,
@@ -491,6 +554,14 @@ struct Game {
     casc_res: u32,
     /// dynamic quality asked for on the command line (so it runs in --bench too)
     dyn_cli: bool,
+    /// dynamic resolution: share of the set resolution, smoothed gpu ms, frames seen, frames to skip, last change.
+    /// amd's present count at the last fps log line.
+    shown_at: u64,
+    dyn_k: f32,
+    dyn_ms: f64,
+    dyn_seen: u64,
+    dyn_skip: u32,
+    dyn_t: f64,
     /// where the aircraft was drawn last frame, relative to that frame's camera
     prev_plane: Mat4,
     /// centre and half size of the aircraft in its body frame
@@ -516,13 +587,32 @@ struct Game {
     mouse_yoke: bool,
     yoke: (f64, f64),
     yoke_thr: f64,
-    plan_text: String,
-    plan_msg: String,
-    plan_pick: bool,
+    /// the flight planner on the start screen (planner.rs).
+    planner: planner::Planner,
+    /// the autopilot strip on screen (apbar.rs), the altitude last set on its knob and when,
+    /// and the ils tuned for the plan's approach.
+    ap_bar_on: bool,
+    /// time acceleration picked on the autopilot panel (1, 2, 4, 8, 16); it only runs while the autopilot flies.
+    warp: u8,
+    ap_alt_seen: (f64, f64),
+    ils_auto: Option<String>,
+    /// simbrief username as saved in the settings.
+    prefs_simbrief: String,
+    /// the pilot's logbook, and the flight being logged (profile.rs).
+    profile: profile::Profile,
+    /// experience, levels and achievements shown at the top (pilot.rs), and the tabs of the pilot and activities pages.
+    toasts: Vec<(pilot::Toast, f64)>,
+    pilot_tab: usize,
+    activity_tab: usize,
     /// arcade mode (settings.rs): the fun features on
     arcade: bool,
     /// a building crashed into always comes down whole (settings.rs)
     topple_buildings: bool,
+    atc_voices: bool,
+    /// the microphone push to talk records (empty: the system's default).
+    atc_mic: String,
+    /// the auto-trim assist (settings.rs)
+    auto_trim: bool,
     goto_open: bool,
     goto_text: String,
     goto_rx: Option<std::sync::mpsc::Receiver<Option<(f64, f64, f64, String)>>>,
@@ -544,15 +634,23 @@ struct Game {
     ap: autopilot::Autopilot,
     ap_off_t: f64,
     ap_script: Vec<(f64, String)>,
-    /// gamepad input for the menus: key events for the next UI pass, a focus
-    /// move out of a text box, a d-pad direction held (and when it repeats),
+    /// gamepad input for the menus: key events for the next UI pass, a d-pad
+    /// move for the next pass, a d-pad direction held (and when it repeats),
     /// and a request to pick out the screen's first choice
     pad_events: Vec<egui::Event>,
-    pad_move: Option<egui::FocusDirection>,
+    pad_step: Option<padui::Dir>,
     /// moving on past text boxes: direction, passes since the last move, moves made
-    pad_skip: Option<(egui::FocusDirection, u8, u8)>,
+    pad_skip: Option<(padui::Dir, u8, u8)>,
     pad_rep: Option<(egui::Key, f64)>,
     pad_home: bool,
+    /// passes the request for a first choice has waited for a screen to take it.
+    pad_home_age: u8,
+    /// the pad's virtual cursor is on (R3): it moves `cursor` and A clicks there.
+    vcursor: bool,
+    /// A is down with the cursor: on the ui (true) or the world (false).
+    vcursor_hold: Option<bool>,
+    /// `FABLE_PAD="Down@2;A@2.5"`: gamepad buttons at seconds, for scripted shots of the menus.
+    pad_script: Option<Vec<(f64, String)>>,
     /// Y (North) held on the gamepad, and whether it has been used with
     /// another button since: a Y chord arms or locks; Y alone fires.
     pad_y: bool,
@@ -574,9 +672,11 @@ struct Game {
     rec_audio: Vec<[f32; 2]>,
     rec_n: u32,
     rec_t0: Instant,
-    /// sound on (U), and its volume (0..1)
+    /// sound on (U), and its volume (0..1): overall, then the game's sounds' and the menu music's
     sound_on: bool,
     volume: f32,
+    effects_volume: f32,
+    music_volume: f32,
     /// snow lying on the ground (snow.rs, the Graphics settings)
     snow: snow::Mode,
     /// the flight panel (Tab), beside the running game, and the page it shows
@@ -591,11 +691,18 @@ struct Game {
     flight: Option<flightlog::Tracker>,
     logbook: flightlog::Logbook,
     logbook_saves: bool,
+    /// the landing challenge being flown, the best scores, and one to start when the world is up
+    challenge: Option<challenge::Active>,
+    challenge_records: challenge::Records,
+    pending_challenge: Option<usize>,
+    pending_mission: Option<&'static missions::Mission>,
     pause_at: Option<(menu::Page, Option<settings_ui::Section>, f64)>,
     /// when to open the flight menu, for scripted screenshots.
     radial_at: Option<f64>,
     /// the section the settings screen shows (settings_ui.rs)
     settings_sec: settings_ui::Section,
+    /// the settings screen's search.
+    settings_find: String,
     /// mouse-look speed (1 = default)
     look_sens: f64,
     /// Settings › Camera: looking around turns the other way in the cockpit, outside (horizontal / vertical).
@@ -635,6 +742,11 @@ struct Game {
     /// (pull up, too low, sink rate, gear) so they do not flicker
     warn: audio::Warn,
     warn_t: [f64; 4],
+    /// the A350's displays: when it last left the ground (s of `time`; -1
+    /// standing on the ground), and the fuel aboard when its engines
+    /// were last started (for FUEL USED)
+    flt_t0: std::cell::Cell<f64>,
+    fu_ref: std::cell::Cell<f64>,
     /// for the sound: slow-following load factor (jolts stand out from it),
     /// when the last jolt was, last frame's ground contact, vertical speed,
     /// gear and flaps, and metal scraping along the ground this frame
@@ -645,6 +757,8 @@ struct Game {
     prev_gear: f64,
     prev_flaps: f64,
     quit: bool,
+    /// why the game is quitting, for the log.
+    quit_why: &'static str,
     mode: Mode,
     menu: menu::Menu,
     menu_go: Option<f64>,
@@ -658,8 +772,6 @@ struct Game {
     smoke_acc: f32,
     /// things that just broke, to flash on the HUD: text, when
     flash: Vec<(String, f64)>,
-    /// the airport notice and when it last changed.
-    airport_note: (String, f64),
     /// a weapon's fireball for the renderer's light: position, power, when
     weapon_flash: Option<(DVec3, f32, f64)>,
     /// aircraft shot down and still falling: they burn on the way down and
@@ -692,6 +804,19 @@ struct Game {
     contrail_draw: contrails::DrawData,
     /// bird instances drawn last frame (the fps log)
     bird_insts: usize,
+    /// hot-air balloons near the camera (balloons.rs), and the setting for this run if given
+    balloons: balloons::Balloons,
+    turbines: turbines::Turbines,
+    turbines_level: Option<graphics::Level>,
+    /// power lines near the camera (power.rs), and the setting for this run if given
+    power: power::Power,
+    power_level: Option<graphics::Level>,
+    /// the supports and spans of wire drawn last frame
+    power_drawn: (usize, usize),
+    /// the turbines' pieces drawn last frame
+    turbine_insts: usize,
+    balloons_level: Option<graphics::Level>,
+    balloon_view: Option<[f64; 4]>,
     /// the flown aircraft's shape for bird strikes, and which type it is of
     bird_shape: (&'static str, birds::Shape),
     /// an airport start being prepared: (airport, the airfield if it could be put together, runway, on approach, keep the local time)
@@ -727,7 +852,6 @@ struct Game {
     /// the network's servers (started when first wanted: settings, or "auto")
     mp_dir: Option<mp::Directory>,
     /// the server is typed in (not picked from the list)
-    mp_custom: bool,
     /// where the server list is read from, in turn (--mp-list first)
     mp_list: Vec<String>,
     /// the near ones' stand-in aircraft, for posing their models (by player id)
@@ -768,6 +892,35 @@ struct Game {
     throttle_axis: Option<f64>,
     /// --bench: the frame times being gathered for the launcher's graphics test
     bench: Option<Bench>,
+    /// the checklists' ticks (checklist.rs), and the controllers (atc.rs)
+    checks: checklist::Checklists,
+    atc: atc::Atc,
+    ptt: atc::Ptt,
+    /// when the next word on the ice may go out (icing.rs)
+    ice_note_t: f64,
+    /// the flight as recorded, the replay being watched (replay.rs), and the name a save is to get
+    rec: replay::Recorder,
+    replay: Option<replay::Playback>,
+    save_name: String,
+    /// the tutorial, challenge or mission being flown (missions.rs)
+    mission: Option<missions::Run>,
+    /// pushback, jet bridge, fuel and boarding (ground.rs)
+    ground: ground::Ground,
+    /// the next airport start is at a stand, not on the runway
+    stand_start: bool,
+    /// a folder of FlightGear aircraft to import, and how the last import went (hangar.rs)
+    import_path: String,
+    import_note: String,
+    /// the career (career.rs), and the job being flown
+    career: career::Career,
+    career_flight: Option<career::Flight>,
+    /// discord's status (discord.rs): switched on, the link, since when the game runs, and when it was last looked at.
+    discord_on: bool,
+    discord: Option<discord::Presence>,
+    discord_since: i64,
+    discord_t: f64,
+    /// game-managed air traffic (aitraffic.rs)
+    ai: aitraffic::AiTraffic,
 }
 
 /// The launcher's graphics test (`--bench SECONDS`): after a settling time
@@ -834,7 +987,6 @@ impl Bench {
     }
 }
 
-
 /// Right-handed view matrix looking along `dir`.
 fn look_to(eye: Vec3, dir: Vec3, up: Vec3) -> Mat4 {
     let f = dir.normalize();
@@ -859,13 +1011,31 @@ fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
     Mat4::from_cols_array(&[2.0 / (r - l), 0.0, 0.0, 0.0, 0.0, 2.0 / (t - b), 0.0, 0.0, 0.0, 0.0, -1.0 / (f - n), 0.0, -(r + l) / (r - l), -(t + b) / (t - b), -n / (f - n), 1.0])
 }
 
+/// a windowed build started from a terminal writes to that terminal, unless its output already goes somewhere (the launcher's pipe).
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_console() {
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> isize;
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    // std_output_handle, attach_parent_process.
+    unsafe {
+        let out = GetStdHandle(-11i32 as u32);
+        if out == 0 || out == -1 {
+            AttachConsole(u32::MAX);
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(windows, not(debug_assertions)))]
+    attach_console();
     if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
         println!("fablegame {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     progress::step("boot");
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,fablegame=info")).init();
+    crashlog::init();
     // A JSBSim aircraft compared with one of ours (see jsbsim.rs), and out.
     let argv: Vec<String> = std::env::args().collect();
     if let Some(i) = argv.iter().position(|a| a == "--jsbsim-compare") {
@@ -899,11 +1069,51 @@ fn main() -> anyhow::Result<()> {
         }
         std::process::exit(0);
     }
+    if argv.iter().any(|a| a == "--atc-install") {
+        // The ATC voice pack (Kokoro and ONNX Runtime), as atc/install.rs fetches it.
+        let last = std::cell::Cell::new(0u64);
+        let r = atc::install::download(&|done, total| {
+            if done >= last.get() + (8 << 20) || done == total {
+                last.set(done);
+                eprint!("\rATC voices: {} / {}", bytes(done), bytes(total));
+            }
+        });
+        eprintln!();
+        match r {
+            Ok(()) => println!("installed in {}", atc::install::dir().unwrap_or_default().display()),
+            Err(e) => {
+                eprintln!("failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        std::process::exit(0);
+    }
+    if argv.iter().any(|a| a == "--framegen-install") {
+        // amd's frame generation runtime, as the graphics settings' button fetches it (framegen.rs).
+        let r = framegen::dir().ok_or_else(|| "no data folder".to_string()).and_then(|d| {
+            let note = "AMD FSR frame generation runtime, downloaded at the player's request.\n";
+            let last = std::cell::Cell::new(0u64);
+            fsr4::fetch(&framegen::FILES, d, note, &|done, total| if done >= last.get() + (4 << 20) || done == total {
+                last.set(done);
+                eprint!("\rframe generation runtime: {} / {}", bytes(done), bytes(total));
+            })
+        });
+        eprintln!();
+        match r.and_then(|_| framegen::verify()) {
+            Ok(dir) => println!("installed and verified in {}", dir.display()),
+            Err(e) => {
+                eprintln!("failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        std::process::exit(0);
+    }
     if let Some(i) = argv.iter().position(|a| a == "--fg-install") {
         std::process::exit(hangar::install_report(&argv[i + 1..]));
     }
     // Downloaded JSBSim aircraft join the list before `--aircraft` is read.
     hangar::load_installed();
+    custom::load_all();
     let args = parse_args();
     if args.find_storms {
         let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame");
@@ -928,7 +1138,6 @@ fn main() -> anyhow::Result<()> {
     el.run_app(&mut App { args, game: None, frame_pacer: frame_pacer::FramePacer::default() })?;
     Ok(())
 }
-
 
 const REC_FPS: f64 = 30.0;
 /// Airborne starts: 107 kt, about a 172's cruise down low.
@@ -1015,39 +1224,6 @@ fn open_gamepads() -> Option<gilrs::Gilrs> {
         log::info!("gamepad: {} mapping {:?}", p.os_name(), p.mapping_source());
     }
     Some(g)
-}
-
-/// A button that steps once when pressed, then repeats while held
-/// (after 0.4 s, ten steps a second, speeding to twenty-five after 2 s).
-fn hold_repeat(r: &egui::Response) -> bool {
-    let id = r.id.with("hold_repeat");
-    // Keep holding while the primary button stays down over the button —
-    // egui's own press tracking drops out after a long press.
-    let held_on = r.ctx.input(|i| {
-        i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|p| r.rect.contains(p))
-    });
-    let started = r.ctx.data(|d| d.get_temp::<(f64, u32)>(id).is_some());
-    if !(r.is_pointer_button_down_on() || (started && held_on)) {
-        r.ctx.data_mut(|d| d.remove::<(f64, u32)>(id));
-        return false;
-    }
-    r.ctx.request_repaint();
-    let t = r.ctx.input(|i| i.time);
-    let (start, fired) = r.ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || (t, 0u32)));
-    let held = t - start;
-    let due = if held < 0.4 {
-        1
-    } else if held < 2.0 {
-        1 + ((held - 0.4) / 0.1) as u32
-    } else {
-        17 + ((held - 2.0) / 0.04) as u32
-    };
-    if due > fired {
-        r.ctx.data_mut(|d| d.insert_temp(id, (start, fired + 1)));
-        true
-    } else {
-        false
-    }
 }
 
 /// An aircraft shot down, on its way to the ground.

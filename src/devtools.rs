@@ -50,6 +50,7 @@ pub(crate) fn our_roll_rate(spec: &'static aircraft::Spec) -> Option<f64> {
 /// speed) and a power-off slow-down to the stall. For checking a fit (hangar.rs).
 pub(crate) fn fly_check(key: Option<&String>) -> i32 {
     hangar::load_installed();
+    custom::load_all();
     let Some(spec) = key.and_then(|k| aircraft::by_key(k)) else {
         eprintln!("--fly-check KEY: one of {}", aircraft::list().iter().map(|s| s.keys[0]).collect::<Vec<_>>().join(", "));
         return 1;
@@ -61,6 +62,15 @@ pub(crate) fn fly_check(key: Option<&String>) -> i32 {
     let dt = 1.0 / 120.0;
     let kt = |v: f64| v * 1.943_84;
     println!("{}: mass {:.0} kg, cruise {:.0} kt, approach {:.0} kt, vne {:.0} kt", spec.name, spec.mass, kt(spec.cruise), kt(spec.approach.0), kt(spec.vne));
+    // the day's air: `--oat C` (at sea level) and `--qnh HPA`, standard without them.
+    let argv: Vec<String> = std::env::args().collect();
+    let num = |flag: &str| argv.iter().position(|a| a == flag).and_then(|i| argv.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
+    let (oat, qnh) = (num("--oat"), num("--qnh"));
+    if oat.is_some() || qnh.is_some() {
+        let (qnh, dev) = (qnh.unwrap_or(1013.25), oat.map_or(0.0, |t| t - 15.0));
+        plane::set_air(qnh, dev);
+        println!("  air: qnh {qnh:.0} hpa, {dev:+.0} c from standard");
+    }
     let (lat, lon) = (37.6f64, -122.37f64);
     // wings held level; pitch to an attitude (degrees), gently
     let level = |p: &Plane| (p.right().dot(p.pos.normalize()) * 3.0 + p.omega.z * 0.5).clamp(-1.0, 1.0);

@@ -1,93 +1,29 @@
-//! The pause and flight menus' pages: flight, places, radio, autopilot, route and procedures, logbook, failures, credits.
+//! The pause and flight menus' pages: flight, places, radio, autopilot, route, failures, credits.
 
 use crate::*;
 
 impl Game {
-    /// The pause menu's logbook: the totals, the hours on each aircraft, and
-    /// the flights, newest first.
-    pub(crate) fn logbook_page(&mut self, ui: &mut egui::Ui) {
-        use egui::RichText;
-        use flightlog::{hours_text, Outcome};
-        use menu::{ACCENT, DIM, TEXT};
-        let book = &self.logbook;
-        let t = book.totals();
-        let stat = |ui: &mut egui::Ui, value: String, what: &str| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(value).font(menu::item_title()).color(TEXT));
-                ui.label(RichText::new(what).font(menu::caption()).color(DIM));
-            });
-        };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 28.0;
-            stat(ui, t.flights.to_string(), t!("log.flights"));
-            stat(ui, hours_text(t.hours * 3600.0), t!("log.hours_in_the_air"));
-            stat(ui, t.landings.to_string(), t!("log.landings"));
-            stat(ui, t.best.map_or("–".into(), |b| format!("{b}/100")), t!("log.best_landing"));
-        });
-        ui.add_space(10.0);
-        if t.flights == 0 {
-            ui.label(RichText::new(t!("log.empty")).font(menu::body()).color(DIM));
-        } else {
-            menu::heading(ui, t!("log.by_aircraft"));
-            for (name, h) in book.hours_by_aircraft().into_iter().take(6) {
-                ui.label(RichText::new(format!("{}  {}", hours_text(h * 3600.0), i18n::tr_en_owned(&name))).font(menu::data()).color(TEXT));
-            }
-            ui.add_space(8.0);
-            menu::heading(ui, t!("log.flights"));
-            egui::Grid::new("logbook").striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
-                for h in [t!("log.date"), t!("log.aircraft"), t!("log.route"), t!("log.time"), t!("log.landings"), t!("log.best"), t!("log.outcome")] {
-                    ui.label(RichText::new(h).font(menu::caption()).color(DIM));
-                }
-                ui.end_row();
-                for f in book.flights.iter().rev().take(300) {
-                    let place = |p: &Option<String>| p.clone().unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(flightlog::date_text(f.date)).font(menu::data()).color(DIM));
-                    ui.label(RichText::new(i18n::tr_en_owned(&f.aircraft)).color(TEXT));
-                    ui.label(RichText::new(format!("{} → {}", place(&f.from), place(&f.to))).font(menu::data()).color(TEXT));
-                    ui.label(RichText::new(hours_text(f.air_time)).font(menu::data()).color(TEXT));
-                    ui.label(RichText::new(f.landings.len().to_string()).font(menu::data()).color(TEXT));
-                    match f.best_landing() {
-                        Some(l) => ui.label(RichText::new(format!("{} {}", l.grade.text(), l.score)).color(TEXT)).on_hover_text(l.summary()),
-                        None => ui.label(RichText::new("—").color(DIM)),
-                    };
-                    let (text, color) = match f.outcome {
-                        Outcome::Landed => (t!("log.landed"), TEXT),
-                        Outcome::Crashed => (t!("log.crashed"), ACCENT),
-                        Outcome::Unfinished => (t!("log.unfinished"), DIM),
-                    };
-                    ui.label(RichText::new(text).color(color));
-                    ui.end_row();
-                }
-            });
-        }
-    }
-
     /// The pause menu's failures: each one by hand, or one now and then at random.
     pub(crate) fn failures_page(&mut self, ui: &mut egui::Ui) {
-        use egui::RichText;
-        use menu::{DIM, TEXT};
+        // the same switches and slider as the settings, a repair only when something is broken.
         menu::heading(ui, t!("game.failures"));
-        ui.label(RichText::new(t!("game.they_act_as_the_real")).font(menu::caption()).color(DIM));
         for i in 0..systems::Failures::N {
             let mut on = self.plane.sys.fail.get(i);
-            if ui.checkbox(&mut on, RichText::new(systems::Failures::label(i)).color(TEXT)).changed() {
+            if menu::toggle_row(ui, systems::Failures::label(i), "", &mut on).changed() {
                 self.plane.sys.fail.set(i, on);
             }
         }
-        if ui.button(t!("game.repair_everything")).clicked() {
+        if self.plane.sys.fail.any() && menu::button(ui, t!("game.repair_everything")).clicked() {
             self.plane.sys.fail = systems::Failures::default();
         }
-        ui.add_space(6.0);
+        ui.add_space(16.0);
         menu::heading(ui, t!("game.at_random"));
-        if ui.checkbox(&mut self.fail_random, t!("game.a_failure_now_and_then")).changed() {
+        if menu::toggle_row(ui, t!("game.a_failure_now_and_then"), "", &mut self.fail_random).changed() {
             self.fail_next = None;
         }
-        ui.add_enabled_ui(self.fail_random, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(t!("game.about_every"));
-                ui.add(egui::Slider::new(&mut self.fail_mean, 5.0..=120.0).logarithmic(true).custom_formatter(|v, _| format!("{v:.0} min")));
-            });
-        });
+        if self.fail_random {
+            menu::slider(ui, t!("game.about_every"), "", &mut self.fail_mean, menu::Scale::new(5.0, 120.0).log().step(1.0), |v| format!("{v:.0} min"));
+        }
     }
 
     /// Random failures: one at a time, at intervals drawn around the mean.
@@ -113,375 +49,70 @@ impl Game {
         self.flash.push((t!("game.failure", systems::Failures::label(i).to_uppercase()), self.real));
     }
 
-    /// flight plan section on the start screen.
+    /// the flight plan on the start screen: what it is, and the planner.
     pub(crate) fn plan_section(&mut self, ui: &mut egui::Ui) {
         use egui::{Color32, RichText};
-        use menu::{DIM, TEXT};
+        use menu::TEXT;
         let dep = self.menu.pick;
-        let summary = match self.plan.wps.last() {
-            None => t!("game.direct_2").to_string(),
-            Some(last) => format!("{}  ·  {:.0} nm", last.ident, self.plan.total(dep) / 1852.0),
-        };
-        menu::section(ui, "flightplan", t!("game.flight_plan"), &summary, true, |ui| {
-            // typed waypoints.
-            let mut add: Option<String> = None;
-            ui.horizontal(|ui| {
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.plan_text).desired_width(ui.available_width() - 56.0).hint_text(t!("game.klax_a_vor_37_5_122")).margin(egui::vec2(8.0, 6.0)));
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.add(egui::Button::new(RichText::new(t!("game.add")).font(menu::body())).min_size(egui::vec2(48.0, 28.0))).clicked() || enter) && !self.plan_text.trim().is_empty() {
-                    add = Some(self.plan_text.trim().to_string());
-                }
-            });
-            // suggestions.
-            let word = self.plan_text.trim().to_string();
-            if word.len() >= 2 && !word.contains(char::is_whitespace) {
-                let up = word.to_ascii_uppercase();
-                let db = airports::Db::get();
-                let near = self.plan.wps.last().map(|w| w.at()).or(dep);
-                let mut stations: Vec<&nav::Station> = nav::db().iter().filter(|s| s.ident == up).collect();
-                if let Some(r) = near {
-                    stations.sort_by(|a, b| flightplan::dist(r, (a.lat, a.lon)).total_cmp(&flightplan::dist(r, (b.lat, b.lon))));
-                }
-                let apts = db.search(&word, 3);
-                if !apts.is_empty() || !stations.is_empty() {
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                        for i in apts {
-                            let a = &db.apts[i as usize];
-                            if ui.add(egui::Button::new(RichText::new(format!("{}  {}", a.ident, a.name.chars().take(24).collect::<String>())).font(menu::caption()))).clicked() {
-                                self.plan.push(flightplan::Waypoint::airport(i));
-                                self.plan_text.clear();
-                            }
-                        }
-                        for st in stations.into_iter().take(3) {
-                            let w = flightplan::Waypoint::station(st);
-                            if ui.add(egui::Button::new(RichText::new(format!("{} {}  {}", w.kind.tag(), w.ident, w.name.chars().take(18).collect::<String>())).font(menu::caption()))).clicked() {
-                                self.plan.push(w);
-                                self.plan_text.clear();
-                            }
-                        }
-                    });
-                }
-            }
-            if let Some(text) = add {
-                let bad = self.plan.add_route(&text, dep);
-                self.plan_msg = if bad.is_empty() { String::new() } else { t!("game.not_found", bad.join(", ")) };
-                self.plan_text = bad.join(" ");
-            }
-            if !self.plan_msg.is_empty() {
-                ui.label(RichText::new(&self.plan_msg).font(menu::caption()).color(Color32::from_rgb(255, 130, 90)));
-            }
-            ui.add_space(4.0);
-            menu::toggle(ui, &mut self.plan_pick, t!("game.add_waypoints_on_the_globe"));
-            let how = if padui::active() {
-                t!("game.while_on_x_adds_the_airport")
-            } else {
-                t!("game.while_on_a_click_adds_the")
+        let db = airports::Db::get();
+        let from = self.menu.airport.map(|i| db.apts[i as usize].ident.clone());
+        // the plan is something to do, not a condition: a button above the list, and the route once there is one.
+        if !self.plan.is_empty() {
+            let summary = match (self.plan.destination(), &from) {
+                (Some(d), Some(f)) => format!("{f} → {}", d.ident),
+                (Some(d), None) => format!("→ {}", d.ident),
+                _ => format!("{} wpt", self.plan.wps.len()),
             };
-            ui.label(RichText::new(how).font(menu::caption()).color(DIM));
-            if self.plan.is_empty() {
-                return;
-            }
-            ui.add_space(8.0);
-            // route list.
-            let legs = self.plan.legs(dep);
-            let start = match dep {
-                Some(_) => self.menu.airport.map(|i| airports::Db::get().apts[i as usize].ident.clone()).unwrap_or_else(|| t!("game.start_point").to_string()),
-                None => t!("game.pick_a_start_point").to_string(),
-            };
-            ui.label(RichText::new(format!(" ●  {start}")).font(menu::data()).color(DIM));
-            let n = self.plan.wps.len();
-            let mut act: Option<(usize, i8)> = None;
-            for (i, wp) in self.plan.wps.iter().enumerate() {
-                // no start, no first leg.
-                let leg = if dep.is_some() { legs.get(i) } else { i.checked_sub(1).and_then(|k| legs.get(k)) };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new(format!("{:>2}", i + 1)).font(menu::data()).color(ROUTE_COLOUR));
-                    let tip = match &wp.phase {
-                        Some((ph, name)) => format!("{} {name}  ·  {}", ph.tag(), wp.name),
-                        None => format!("{}  ·  {}\n{}", wp.kind.tag(), wp.name, menu::latlon(wp.lat, wp.lon)),
-                    };
-                    let col = if wp.phase.is_some() { Color32::from_rgb(170, 220, 255) } else { Color32::WHITE };
-                    ui.label(RichText::new(&wp.ident).font(menu::data()).color(col)).on_hover_text(tip);
-                    match (wp.leg, leg) {
-                        (flightplan::Leg::Fix { .. }, Some(l)) => {
-                            ui.label(RichText::new(format!("{:03.0}°  {:.0} nm", l.3, l.2 / 1852.0)).font(menu::caption()).color(TEXT));
-                        }
-                        (flightplan::Leg::Climb { course, .. } | flightplan::Leg::Intercept { course } | flightplan::Leg::Vectors { course }, _) => {
-                            ui.label(RichText::new(format!("HDG {course:03.0}°")).font(menu::caption()).color(TEXT));
-                        }
-                        _ => {}
-                    }
-                    if let Some(a) = wp.alt {
-                        ui.label(RichText::new(a.text()).font(menu::caption()).color(menu::ACCENT));
-                    }
-                    if let Some(s) = wp.speed {
-                        ui.label(RichText::new(format!("{s:.0} kt")).font(menu::caption()).color(DIM));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let small = |ui: &mut egui::Ui, t: &str, en: bool| ui.add_enabled(en, egui::Button::new(RichText::new(t).font(menu::caption())).min_size(egui::vec2(22.0, 20.0)));
-                        if small(ui, "✕", true).on_hover_text(t!("game.remove")).clicked() {
-                            act = Some((i, 0));
-                        }
-                        if small(ui, "▼", i + 1 < n).clicked() {
-                            act = Some((i, 1));
-                        }
-                        if small(ui, "▲", i > 0).clicked() {
-                            act = Some((i, -1));
-                        }
-                    });
-                });
-            }
-            match act {
-                Some((i, 0)) => self.plan.remove(i),
-                Some((i, 1)) => self.plan.swap(i, i + 1),
-                Some((i, _)) => self.plan.swap(i, i - 1),
-                None => {}
-            }
-            self.proc_pickers(ui, dep);
-            ui.add_space(6.0);
-            let cruise = self.spec.cruise.max(20.0);
             let total = self.plan.total(dep);
-            ui.label(RichText::new(t!("game.total_0_nm_about_at_0", total / 1852.0, flightplan::hm(total / cruise), cruise * 1.943_84)).font(menu::caption()).color(TEXT));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t!("game.cruise")).font(menu::label()).color(TEXT));
-                ui.add(egui::Slider::new(&mut self.plan.cruise_ft, 1000.0..=45000.0).step_by(500.0).suffix(" ft"));
-            });
-            ui.horizontal(|ui| {
-                if ui.button(t!("game.reverse")).clicked() {
-                    self.plan.reverse();
-                }
-                if ui.button(t!("game.clear")).clicked() {
-                    self.plan.clear();
-                    self.plan_msg.clear();
-                }
-                if ui.button(t!("game.copy_route")).on_hover_text(self.plan.route_text()).clicked() {
-                    ui.ctx().copy_text(self.plan.route_text());
-                }
-            });
-            ui.label(RichText::new(t!("game.in_flight_gps_on_the_autopilot")).font(menu::caption()).color(DIM));
+            let gs = self.spec.cruise.max(20.0);
+            let fl = self.plan.cruise_ft;
+            let lvl = if fl >= 18_000.0 { format!("FL{:03.0}", fl / 100.0) } else { format!("{fl:.0} ft") };
+            ui.label(RichText::new(summary).font(menu::item_title()).color(Color32::WHITE));
+            ui.label(RichText::new(format!("{:.0} nm  ·  {}  ·  {lvl}", total / 1852.0, flightplan::hm(total / gs))).font(menu::label()).color(TEXT));
+            ui.add(egui::Label::new(RichText::new(self.plan.route_text()).font(menu::caption()).color(menu::DIM)).wrap());
+            ui.add_space(4.0);
+        }
+        let word = if self.plan.is_empty() { t!("plan.plan_a_flight") } else { t!("plan.open_planner") };
+        // (take off is the one yellow button on this screen)
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let cw = if self.plan.is_empty() { 0.0 } else { 84.0 };
+            if menu::choice(ui, word, false, ui.available_width() - if cw > 0.0 { cw + 8.0 } else { 0.0 }).clicked() {
+                self.open_planner();
+            }
+            if cw > 0.0 && menu::choice(ui, t!("game.clear"), false, cw).clicked() {
+                clear = true;
+            }
         });
-    }
-
-    /// sid, star and approach pickers for us airports with faa procedures.
-    pub(crate) fn proc_pickers(&mut self, ui: &mut egui::Ui, dep: Option<(f64, f64)>) {
-        use egui::RichText;
-        use flightplan::{Phase, Pick};
-        use menu::{DIM, TEXT};
-        let db = navdata::Db::get();
-        let dep_apt = self.menu.airport.map(|i| airports::Db::get().apts[i as usize].ident.clone());
-        let dest_apt = self.plan.destination().map(|w| w.ident.clone());
-        // the star's runway follows the approach when there is one.
-        let app_rwy = self.plan.app.as_ref().map(|p| navdata::approach_runway(&p.name));
-        let rows = [(Phase::Sid, dep_apt.clone(), self.menu.runway.clone()), (Phase::Star, dest_apt.clone(), app_rwy), (Phase::App, dest_apt.clone(), None)];
-        let mut change: Option<(Phase, Option<Pick>)> = None;
-        let mut any = false;
-        for (phase, apt, rwy_hint) in rows {
-            let Some(apt) = apt else { continue };
-            let kind = match phase {
-                Phase::Sid => 'D',
-                Phase::Star => 'E',
-                Phase::App => 'F',
-            };
-            let names = db.names(&apt, kind);
-            if names.is_empty() {
-                continue;
-            }
-            if !any {
-                ui.add_space(8.0);
-                ui.label(RichText::new(t!("game.procedures")).font(menu::label()).color(TEXT));
-                ui.label(RichText::new(t!("game.real_faa_data_at_us_airports")).font(menu::caption()).color(DIM));
-                any = true;
-            }
-            let cur = match phase {
-                Phase::Sid => self.plan.sid.clone(),
-                Phase::Star => self.plan.star.clone(),
-                Phase::App => self.plan.app.clone(),
-            };
-            let show = |n: &str| navdata::label(kind, n);
-            let title = match phase {
-                Phase::Sid => format!("SID {apt}"),
-                Phase::Star => format!("STAR {apt}"),
-                Phase::App => t!("game.approach_2", apt),
-            };
-            let none = t!("game.none");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&title).font(menu::caption()).color(DIM));
-                let sel = cur.as_ref().map(|p| show(&p.name)).unwrap_or_else(|| none.to_string());
-                egui::ComboBox::from_id_salt(("proc", phase.tag())).width(ui.available_width()).selected_text(sel).show_ui(ui, |ui| {
-                    if ui.selectable_label(cur.is_none(), none).clicked() {
-                        change = Some((phase, None));
-                    }
-                    for n in &names {
-                        if ui.selectable_label(cur.as_ref().is_some_and(|p| &p.name == n), show(n)).clicked() {
-                            let rws = db.runway_trans(&apt, kind, n);
-                            let rwy = rwy_hint.as_deref().and_then(|r| navdata::trans_for(&rws, r)).or_else(|| rws.first().cloned());
-                            change = Some((phase, Some(Pick { apt: apt.clone(), name: n.clone(), rwy, trans: None })));
-                        }
-                    }
-                });
-            });
-            let Some(p) = cur else { continue };
-            let rws = db.runway_trans(&apt, kind, &p.name);
-            let others = db.other_trans(&apt, kind, &p.name);
-            ui.horizontal(|ui| {
-                if !rws.is_empty() && phase != Phase::App {
-                    egui::ComboBox::from_id_salt(("proc_rw", phase.tag())).width(90.0).selected_text(p.rwy.clone().unwrap_or_default()).show_ui(ui, |ui| {
-                        for r in &rws {
-                            if ui.selectable_label(p.rwy.as_ref() == Some(r), r).clicked() {
-                                change = Some((phase, Some(Pick { rwy: Some(r.clone()), ..p.clone() })));
-                            }
-                        }
-                    });
-                }
-                if !others.is_empty() {
-                    let none = if phase == Phase::App { t!("game.vectors") } else { t!("game.no_transition") };
-                    egui::ComboBox::from_id_salt(("proc_tr", phase.tag())).width(ui.available_width()).selected_text(p.trans.clone().unwrap_or_else(|| none.to_string())).show_ui(ui, |ui| {
-                        if ui.selectable_label(p.trans.is_none(), none).clicked() {
-                            change = Some((phase, Some(Pick { trans: None, ..p.clone() })));
-                        }
-                        for t in &others {
-                            if ui.selectable_label(p.trans.as_ref() == Some(t), t).clicked() {
-                                change = Some((phase, Some(Pick { trans: Some(t.clone()), ..p.clone() })));
-                            }
-                        }
-                    });
-                }
-            });
+        if clear {
+            self.plan.clear();
+            self.planner.to = None;
+            self.planner.ofp = None;
         }
-        if let Some((phase, pick)) = change {
-            self.plan.set_proc(phase, pick, dep);
-            // a new approach moves the star onto its runway.
-            if phase == Phase::App {
-                if let (Some(star), Some(app)) = (self.plan.star.clone(), self.plan.app.clone()) {
-                    let rws = db.runway_trans(&star.apt, 'E', &star.name);
-                    if let Some(r) = navdata::trans_for(&rws, &navdata::approach_runway(&app.name)) {
-                        self.plan.set_proc(Phase::Star, Some(flightplan::Pick { rwy: Some(r), ..star }), dep);
-                    }
-                }
-            }
-        }
-        if any && dest_apt.is_none() {
-            ui.label(RichText::new(t!("game.add_a_destination_airport_last_for")).font(menu::caption()).color(DIM));
-        }
-        if any {
-            ui.label(RichText::new(t!("game.heading_legs_fly_a_heading_after")).font(menu::caption()).color(DIM));
-        }
+        ui.add_space(8.0);
     }
 
     /// the autopilot page: its modes as keys, then the four settings it flies to.
     pub(crate) fn autopilot_page(&mut self, ui: &mut egui::Ui) {
-        use autopilot::{Lat, Vert};
-        use egui::Color32;
-        use flightui::{big, cells, key, note, tag, wide_tile, GAP, LIT};
-        let s = autopilot::State::of(&self.plane);
+        use flightui::{inst_row, inst_rule, SOFT};
+        // what it flies and what waits, then the panel itself.
         let (on, armed) = self.ap.annunciation();
-        let mut lat = None;
-        let mut vert = None;
-        let mut toggle = false;
-        let mut at = false;
-        wide_tile(ui, |ui| {
-            ui.horizontal(|ui| {
-                tag(ui, t!("game.modes"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let line = if !self.ap.on {
-                        t!("game.off_f5_turns_it_on").to_string()
-                    } else if armed.is_empty() {
-                        on.join("  ")
-                    } else {
-                        t!("game.armed_2", on.join("  "), armed.join("  "))
-                    };
-                    ui.label(egui::RichText::new(line).font(menu::caption()).color(if self.ap.on { LIT } else { flightui::SOFT }));
-                });
-            });
-            ui.add_space(2.0);
-            let n = 8.0;
-            let w = (ui.available_width() - GAP * (n - 1.0)) / n;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                toggle = key(ui, "AP", self.ap.on, w, 40.0).on_hover_text("F5").clicked();
-                let gps_tip = t!("game.gps_follows_the_flight_plan");
-                for (m, name, k) in [(Lat::Hdg, "HDG", "7"), (Lat::Nav, "NAV", "8"), (Lat::Gps, "GPS", gps_tip), (Lat::Apr, "APR", "9")] {
-                    if key(ui, name, self.ap.on && self.ap.lat == m, w, 40.0).on_hover_text(k).clicked() {
-                        lat = Some(m);
-                    }
-                }
-                for (m, name, k) in [(Vert::Alt, "ALT", "0"), (Vert::Vs, "VS", "")] {
-                    let r = key(ui, name, self.ap.on && self.ap.vert == m, w, 40.0);
-                    if (if k.is_empty() { r } else { r.on_hover_text(k) }).clicked() {
-                        vert = Some(m);
-                    }
-                }
-                at = key(ui, "AT", self.ap.at, w, 40.0).on_hover_text(t!("game.autothrottle")).clicked();
-            });
-        });
-        if at {
-            self.ap_at_toggle();
+        let w = ui.available_width();
+        if self.ap.on {
+            inst_row(ui, w, tr_en("Flying"), &on.join("  ·  "), menu::OK, "", 0.0);
+            if !armed.is_empty() {
+                inst_row(ui, w, tr_en("Armed"), &armed.join("  ·  "), egui::Color32::WHITE, "", 0.0);
+            }
+        } else {
+            inst_row(ui, w, tr_en("Flying"), t!("game.off_3"), SOFT, "", 0.0);
         }
-        if toggle {
-            self.ap_toggle();
-        }
-        if let Some(m) = lat {
-            self.ap_lat(m);
-        }
-        if let Some(m) = vert {
-            self.ap_vert(m);
-        }
-        // the settings: a big figure, then less, sync to the aircraft's own, more.
-        let values = [
-            ("HDG", format!("{:03.0}", self.ap.hdg.rem_euclid(360.0)), "°"),
-            ("ALT", format!("{:.0}", self.ap.alt * 3.28084), "ft"),
-            ("VS", format!("{:+.0}", self.ap.vs * 196.85), "fpm"),
-            ("SPD", format!("{:.0}", self.ap.spd * 1.943_84), "kt"),
-        ];
-        let mut steps = [(false, false, false); 4];
-        cells(ui, 4, 112.0, |ui, i| {
-            let (name, v, unit) = &values[i];
-            tag(ui, name);
-            big(ui, v, unit, Color32::WHITE);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let side = 30.0;
-                let mid = ui.available_width() - 2.0 * side - 8.0;
-                steps[i].0 = hold_repeat(&key(ui, "−", false, side, 28.0));
-                steps[i].2 = key(ui, t!("game.sync"), false, mid, 28.0).on_hover_text(t!("game.set_to_what_the_aircraft")).clicked();
-                steps[i].1 = hold_repeat(&key(ui, "+", false, side, 28.0));
-            });
-        });
-        let sign = |(m, p, _): (bool, bool, bool)| if p { 1.0 } else if m { -1.0 } else { 0.0 };
-        let d = sign(steps[0]);
-        if d != 0.0 {
-            self.ap.hdg = (self.ap.hdg + 5.0 * d).rem_euclid(360.0);
-        }
-        if steps[0].2 {
-            self.ap.hdg = s.hdg.round();
-        }
-        let d = sign(steps[1]);
-        if d != 0.0 {
-            self.ap.alt = (((self.ap.alt * 3.28084 / 100.0).round() * 100.0 + 100.0 * d).max(0.0)) / 3.28084;
-        }
-        if steps[1].2 {
-            self.ap.alt = (s.alt * 3.28084 / 100.0).round() * 100.0 / 3.28084;
-        }
-        let d = sign(steps[2]);
-        if d != 0.0 {
-            self.ap_vs_step(d > 0.0);
-        }
-        if steps[2].2 {
-            self.ap.vs = (s.vs * 196.85 / 100.0).round() * 100.0 / 196.85;
-        }
-        let d = sign(steps[3]);
-        if d != 0.0 {
-            self.ap_spd_step(d > 0.0);
-        }
-        if steps[3].2 {
-            self.ap.spd = s.ias;
-        }
-        note(ui, t!("game.nav_and_apr_follow_nav"));
+        inst_rule(ui);
+        ui.add_space(4.0);
+        self.ap_page_panel(ui);
+        ui.add_space(4.0);
+        inst_rule(ui);
+        menu::toggle_row(ui, t!("ap.show_panel"), "", &mut self.ap_bar_on);
         self.route_tile(ui);
     }
 
@@ -560,7 +191,7 @@ impl Game {
         let mut adf_off = false;
         let mut obs_step = 0.0;
         let mut direct = false;
-        cells(ui, 2, 132.0, |ui, i| {
+        cells(ui, 2, 112.0, |ui, i| {
             let off = |ui: &mut egui::Ui| {
                 let mut hit = false;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -620,10 +251,7 @@ impl Game {
                             });
                         }
                     }
-                    _ => {
-                        big(ui, "---.--", "MHz", SOFT);
-                        note(ui, t!("game.pick_a_station_below"));
-                    }
+                    _ => big(ui, t!("game.off_6"), "", SOFT),
                 }
             } else {
                 let mut hit = false;
@@ -643,10 +271,7 @@ impl Game {
                             None => note(ui, t!("game.no_signal")),
                         }
                     }
-                    None => {
-                        big(ui, "---", "kHz", SOFT);
-                        note(ui, t!("game.pick_a_beacon_below"));
-                    }
+                    None => big(ui, t!("game.off_6"), "", SOFT),
                 }
             }
         });
@@ -763,7 +388,9 @@ impl Game {
     /// The bottom-right credits: Google's logo (its official outlined
     /// artwork, unaltered, 22 px with its outline, clear space round it) while
     /// their imagery or 3D tiles are on screen, then the data credits.
-    pub(crate) fn credits(&mut self, ctx: &egui::Context) {
+    /// the data credits: in full (the pause menu), behind a small label (the globe),
+    /// or only google's logo while its imagery shows (flying).
+    pub(crate) fn credits(&mut self, ctx: &egui::Context, how: Credits) {
         use egui::{Align2, Color32, RichText};
         // (Aircraft-picker stills show the aircraft alone.)
         if still_mode() { return; }
@@ -779,9 +406,23 @@ impl Game {
         let text = self.attribution();
         // The logo on a line of its own at the right, above the credits (which
         // can run long), so nothing else on screen comes near it.
-        egui::Area::new(egui::Id::unique("attr")).anchor(Align2::RIGHT_BOTTOM, [-10.0, -5.0]).show(ctx, |ui| {
+        if how == Credits::Logo && logo.is_none() {
+            return;
+        }
+        let order = if how == Credits::Full { egui::Order::Foreground } else { egui::Order::Middle };
+        egui::Area::new(egui::Id::unique("attr")).order(order).anchor(Align2::RIGHT_BOTTOM, [-12.0, -8.0]).show(ctx, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-                ui.label(RichText::new(text).size(10.0).color(Color32::from_rgba_unmultiplied(255, 255, 255, 110)));
+                let faint = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
+                match how {
+                    Credits::Full => {
+                        ui.set_max_width(ctx.content_rect().width() * 0.5);
+                        ui.add(egui::Label::new(RichText::new(text).size(11.0).color(faint)).wrap());
+                    }
+                    Credits::Label => {
+                        ui.label(RichText::new(tr_en("Map data")).size(11.5).color(faint)).on_hover_text(text);
+                    }
+                    Credits::Logo => {}
+                }
                 if let Some(t) = logo {
                     let s = t.size_vec2();
                     ui.add_space(4.0);
@@ -799,7 +440,7 @@ impl Game {
     /// The pause menu (Esc): full screen over the dimmed, stopped game. A
     /// column of big buttons on the left; the key list and the failures open
     /// in a panel beside it; Settings opens the settings screen (settings_ui.rs).
-    pub(crate) fn pause_menu(&mut self, ctx: &egui::Context, act: &mut Option<PauseAct>, lat: f64, lon: f64, local: f64) {
+    pub(crate) fn pause_menu(&mut self, ctx: &egui::Context, act: &mut Option<PauseAct>, local: f64) {
         use egui::{Align2, Color32, RichText};
         use menu::{Page, ACCENT, DIM, TEXT};
         if self.pause_page.is_info() {
@@ -846,7 +487,7 @@ impl Game {
                 self.pad_home_focus(&resume);
             }
             ui.add_space(8.0);
-            for (p, text) in [(Page::Settings, t!("game.settings")), (Page::Controls, t!("game.controls_reference")), (Page::Failures, t!("game.failures_2")), (Page::Logbook, t!("log.logbook"))] {
+            for (p, text) in [(Page::Settings, t!("game.settings")), (Page::Logbook, t!("log.logbook")), (Page::Flights, tr_en("Flights and replay")), (Page::Controls, t!("game.controls_reference")), (Page::Failures, t!("game.failures_2"))] {
                 let b = menu::big_button(ui, text, Hint::None, false, page == p);
                 if b.clicked() {
                     self.pause_page = if page == p && p != Page::Settings { Page::Game } else { p };
@@ -861,7 +502,7 @@ impl Game {
                 *act = Some(PauseAct::Respawn);
             }
             // Leaving: back to the globe for a new start (its Menu button goes on to the main menu).
-            if menu::big_button(ui, t!("game.end_flight"), Hint::Text(t!("game.pick_a_new_start")), false, false).clicked() {
+            if menu::big_button(ui, t!("game.end_flight"), Hint::None, false, false).clicked() {
                 *act = Some(PauseAct::Globe);
             }
             ui.add_space(14.0);
@@ -873,9 +514,6 @@ impl Game {
             ui.add_space(18.0);
             if pad {
                 padui::prompts(ui, &[("Dpad", tr_en("move")), ("A", tr_en("press")), ("B", tr_en("back"))], 20.0, 12.0, DIM);
-            } else {
-                let t = t!("game.while_you_fly_tab_opens");
-                ui.add(egui::Label::new(RichText::new(t).font(menu::caption()).color(DIM)).wrap());
             }
         });
 
@@ -884,13 +522,12 @@ impl Game {
             ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(RichText::new(self.spec.name).font(menu::item_title()).color(TEXT));
-                ui.label(RichText::new(menu::latlon(lat, lon)).font(menu::caption()).color(DIM));
                 ui.label(RichText::new(t!("game.local_2", menu::hhmm(local))).font(menu::caption()).color(DIM));
             });
         });
 
         // The key list or the failures, beside the buttons.
-        if matches!(self.pause_page, Page::Controls | Page::Failures | Page::Logbook) {
+        if matches!(self.pause_page, Page::Controls | Page::Failures | Page::Flights | Page::Logbook) {
             let x = margin + col_w + 48.0;
             let w = (screen.width() - x - margin).clamp(300.0, 820.0);
             let h = screen.height() - 2.0 * margin.max(64.0);
@@ -898,17 +535,21 @@ impl Game {
                 menu::panel().inner_margin(24.0).show(ui, |ui| {
                     ui.set_width(w - 48.0);
                     ui.set_max_height(h - 48.0);
-                    let title = match self.pause_page { Page::Controls => t!("game.controls_reference"), Page::Logbook => t!("log.logbook"), _ => t!("game.failures_2") };
+                    let title = match self.pause_page { Page::Controls => t!("game.controls_reference"), Page::Flights => tr_en("Flights and replay"), Page::Logbook => t!("log.logbook"), _ => t!("game.failures_2") };
                     ui.label(RichText::new(title).font(menu::page_title()).color(Color32::WHITE));
                     ui.add_space(10.0);
                     egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                        if self.pause_page == Page::Controls {
+                        if self.pause_page == Page::Flights {
+                            if self.flights_page(ui) {
+                                *act = Some(PauseAct::Resume);
+                            }
+                        } else if self.pause_page == Page::Controls {
                             if !self.binds.keys.is_empty() {
                                 ui.label(RichText::new(t!("game.some_keys_have_been_moved")).font(menu::caption()).color(ACCENT));
                             }
                             menu::controls_list(ui);
                         } else if self.pause_page == Page::Logbook {
-                            self.logbook_page(ui);
+                            self.logbook_compact(ui);
                         } else {
                             self.failures_page(ui);
                         }
@@ -929,12 +570,12 @@ impl Game {
             self.info_page = Page::Flight;
         }
         // in the middle, under the heading strip, clear of the alerts at the foot.
-        let y = if self.hud_on() { flightui::HEADING_TOP + flightui::HEADING_H + 34.0 } else { 24.0 };
+        let y = if self.hud_on() { flightui::HEADING_TOP + flightui::HEADING_H + 10.0 } else { 24.0 };
         let max_h = (ctx.content_rect().height() - y - 84.0 - 36.0 - 48.0).max(160.0);
         egui::Area::new(egui::Id::unique("info_panel")).anchor(Align2::CENTER_TOP, [0.0, y]).show(ctx, |ui| {
             // an area only offers last frame's height; a longer page needs the room up front.
             ui.set_max_height(max_h + 120.0);
-            flightui::panel(ui, flightui::glass().inner_margin(18.0), |ui| {
+            flightui::panel(ui, flightui::glass().inner_margin(16.0), |ui| {
                 ui.set_width(flightui::CARD_W);
                 let (to, close, x) = flightui::card_header(ui, self.info_page);
                 self.pad_home_focus(&x);
@@ -944,7 +585,7 @@ impl Game {
                 if close {
                     self.info_open = false;
                 }
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                     ui.set_width(flightui::CARD_W);
                     ui.spacing_mut().item_spacing.y = 4.0;
@@ -953,6 +594,9 @@ impl Game {
                         Page::Radio => self.radio_page(ui),
                         Page::Autopilot => self.autopilot_page(ui),
                         Page::Weather => self.wx.card(ui, &mut self.utc, &mut self.doy, lon),
+                        Page::Checklist => self.checklist_page(ui),
+                        Page::Atc => self.atc_page(ui),
+                        Page::Ground => self.ground_page(ui),
                         _ => self.flight_page(ui),
                     }
                     padui::follow_focus(ui);
@@ -961,88 +605,84 @@ impl Game {
         });
     }
 
-    /// the flight page: the engine, fuel and power, how the aircraft is set up, and what is wrong.
+    /// the flight page: an instrument list of the engine, fuel and power, how the aircraft is set up,
+    /// what is wrong, and who else is flying.
     pub(crate) fn flight_page(&mut self, ui: &mut egui::Ui) {
         use egui::{Color32, RichText};
-        use flightui::{big, cells, key, meter, note, tag, wide_tile, AMBER, LIT, SOFT};
+        use flightui::{inst_meter, inst_row, inst_rule, key, AMBER, LIT, SOFT};
         let bad = menu::BAD;
+        let white = Color32::WHITE;
         let mut engine_btn: Option<bool> = None;
         let p = &self.plane;
+        let w = ui.available_width();
         let rpm = p.prop_rate * 60.0 / std::f64::consts::TAU;
         let starting = p.starter_on || (p.prop_rate > 5.0 && !p.spec.is_jet() && p.ignition);
-        cells(ui, 3, 126.0, |ui, i| match i {
-            0 => {
-                tag(ui, t!("game.engine"));
-                let (state, col) = if p.running { (t!("game.running_2"), Color32::WHITE) } else if starting { (t!("game.starting_2"), AMBER) } else { (t!("game.off_3"), SOFT) };
-                big(ui, state, "", col);
-                let detail = if let Some((_, lit, n)) = p.engines() {
-                    t!("game.of_lit_0", lit, n, p.throttle * 100.0)
-                } else if p.spec.is_jet() {
-                    format!("N1 {:.0}%  ·  {} {:.0}%", p.n1 * 100.0, t!("game.thrust_2"), p.throttle * 100.0)
-                } else {
-                    format!("{rpm:.0} rpm  ·  {} {:.0}%", t!("game.throttle_2"), p.throttle * 100.0)
-                };
-                note(ui, &detail);
-                ui.add_space(2.0);
-                let on = p.running || p.starter_on;
-                if key(ui, if on { t!("game.shut_down") } else { t!("game.start") }, false, ui.available_width(), 28.0).on_hover_text("F4").clicked() {
-                    engine_btn = Some(!on);
-                }
-            }
-            1 => {
-                tag(ui, t!("game.fuel"));
-                let low = p.fuel_frac() < 0.1;
-                big(ui, &format!("{:.0}", p.fuel), "kg", if low { AMBER } else { Color32::WHITE });
-                ui.add_space(4.0);
-                meter(ui, p.fuel_frac() as f32, if low { AMBER } else { LIT });
-                ui.add_space(2.0);
-                let left = match p.endurance() {
-                    Some(e) => t!("game.0_kg_h_h_02", p.fuel_flow * 3600.0, (e / 3600.0) as u32, (e / 60.0) as u32 % 60),
-                    None => t!("game.0_full", p.fuel_frac() * 100.0),
-                };
-                note(ui, &left);
-            }
-            _ => {
-                tag(ui, t!("game.electrics"));
-                let el = &p.sys.elec;
-                if !el.master {
-                    big(ui, t!("game.off_4"), "", SOFT);
-                    note(ui, t!("game.ins_turns_the_master_on"));
-                } else {
-                    big(ui, &format!("{:.1}", el.volts), "V", if p.sys.powered() { Color32::WHITE } else { AMBER });
-                    ui.add_space(4.0);
-                    meter(ui, el.charge as f32, if el.charge < 0.2 { AMBER } else { LIT });
-                    ui.add_space(2.0);
-                    note(ui, &t!("game.battery_0_0_a", el.charge * 100.0, el.amps));
-                }
-            }
-        });
-        // how it is set up, one small tile each.
+        // the engine, with its start or shut down button at the right.
+        let (state, col) = if p.running { (t!("game.running_2"), white) } else if starting { (t!("game.starting_2"), AMBER) } else { (t!("game.off_3"), SOFT) };
+        let detail = if let Some((_, lit, n)) = p.engines() {
+            t!("game.of_lit_0", lit, n, p.throttle * 100.0)
+        } else if p.spec.is_jet() && p.reheat > 0.0 {
+            format!("N1 {:.0}%  ·  {} {:.0}%", p.n1 * 100.0, t!("game.reheat"), p.reheat * 100.0)
+        } else if p.spec.turboprop_shp().is_some() {
+            // (A turboprop: the propellers' speed, and the power levers.)
+            format!("{rpm:.0} rpm  ·  {} {:.0}%", t!("game.throttle_2"), p.throttle * 100.0)
+        } else if p.spec.is_jet() {
+            format!("N1 {:.0}%  ·  {} {:.0}%", p.n1 * 100.0, t!("game.thrust_2"), p.throttle * 100.0)
+        } else {
+            format!("{rpm:.0} rpm  ·  {} {:.0}%", t!("game.throttle_2"), p.throttle * 100.0)
+        };
+        let right = inst_row(ui, w, t!("game.engine"), state, col, &detail, 112.0);
+        let on = p.running || p.starter_on;
+        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(right.center(), egui::vec2(right.width(), 28.0))));
+        if key(&mut b, if on { t!("game.shut_down") } else { t!("game.start") }, false, right.width(), 28.0).on_hover_text("F4").clicked() {
+            engine_btn = Some(!on);
+        }
+        // fuel and power, each with a bar at the right.
+        let low = p.fuel_frac() < 0.1;
+        let left = match p.endurance() {
+            Some(e) => t!("game.0_kg_h_h_02", p.fuel_flow * 3600.0, (e / 3600.0) as u32, (e / 60.0) as u32 % 60),
+            None => t!("game.0_full", p.fuel_frac() * 100.0),
+        };
+        let right = inst_row(ui, w, t!("game.fuel"), &format!("{:.0} kg", p.fuel), if low { AMBER } else { white }, &left, 112.0);
+        inst_meter(ui.painter(), right, p.fuel_frac() as f32, if low { AMBER } else { LIT });
+        let el = &p.sys.elec;
+        if !el.master {
+            inst_row(ui, w, t!("game.electrics"), t!("game.off_4"), SOFT, t!("game.ins_turns_the_master_on"), 0.0);
+        } else {
+            let right = inst_row(ui, w, t!("game.electrics"), &format!("{:.1} V", el.volts), if p.sys.powered() { white } else { AMBER }, &t!("game.battery_0_0_a", el.charge * 100.0, el.amps), 112.0);
+            inst_meter(ui.painter(), right, el.charge as f32, if el.charge < 0.2 { AMBER } else { LIT });
+        }
+        inst_rule(ui);
+        // how it is set up, in two columns.
         let mut set: Vec<(&str, String, Color32)> = Vec::new();
         let gear = if p.gear >= 1.0 { t!("game.down_3") } else if p.gear <= 0.0 { t!("game.up_2") } else { t!("game.moving_2") };
-        set.push((t!("game.gear"), gear.into(), if p.gear > 0.0 && p.gear < 1.0 { AMBER } else { Color32::WHITE }));
+        set.push((t!("game.gear"), gear.into(), if p.gear > 0.0 && p.gear < 1.0 { AMBER } else { white }));
         match &p.spec.lever {
-            Some(l) => set.push((l.label(), l.notch(p.flap_set).to_string(), Color32::WHITE)),
-            None => set.push((t!("game.flaps"), format!("{:.0}°", p.flap_notch_deg()), Color32::WHITE)),
+            Some(l) => set.push((l.label(), l.notch(p.flap_set).to_string(), white)),
+            None => set.push((t!("game.flaps"), format!("{:.0}°", p.flap_notch_deg()), white)),
         }
         if p.spec.spoiler_cd > 0.0 {
             let sb = if p.spoilers > 0.6 { t!("game.ground") } else if p.speedbrake > 0.0 { t!("game.out_2") } else { t!("game.in") };
-            set.push((t!("game.speedbrake"), sb.into(), Color32::WHITE));
+            set.push((t!("game.speedbrake"), sb.into(), white));
         }
-        set.push((t!("game.brake"), if p.parking_brake { t!("game.set").into() } else { t!("game.off_5").into() }, if p.parking_brake { AMBER } else { Color32::WHITE }));
+        set.push((t!("game.brake"), if p.parking_brake { t!("game.set").into() } else { t!("game.off_5").into() }, if p.parking_brake { AMBER } else { white }));
         if !p.spec.is_jet() {
-            set.push((t!("game.mixture"), format!("{:.0}%", p.mixture * 100.0), Color32::WHITE));
+            set.push((t!("game.mixture"), format!("{:.0}%", p.mixture * 100.0), white));
         }
         if p.spec.chute.is_some() {
             let c = if p.spoilers > 0.0 { t!("game.out_3") } else if p.chute_spent { t!("game.gone_2") } else { t!("game.packed_2") };
-            set.push((t!("game.drag_chute_2"), c.into(), Color32::WHITE));
+            set.push((t!("game.drag_chute_2"), c.into(), white));
         }
-        set.push((t!("game.mass"), format!("{:.0} kg", p.mass()), if p.cg_excess() != 0.0 { bad } else { Color32::WHITE }));
-        cells(ui, set.len(), 58.0, |ui, i| {
-            let (k, v, col) = &set[i];
-            tag(ui, k);
-            ui.label(RichText::new(v).font(menu::semibold(17.0)).color(*col));
-        });
+        set.push((t!("game.mass"), format!("{:.0} kg", p.mass()), if p.cg_excess() != 0.0 { bad } else { white }));
+        let half = ((w - 24.0) * 0.5).floor();
+        for pair in set.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                for (k, v, col) in pair {
+                    inst_row(ui, half, k, v, *col, "", 0.0);
+                }
+            });
+        }
         // what is wrong, only when something is.
         let mut wrong: Vec<(String, Color32)> = Vec::new();
         if self.crashed {
@@ -1060,12 +700,15 @@ impl Game {
             wrong.push((t!("game.out_of_balance").into(), bad));
         }
         if !wrong.is_empty() {
-            wide_tile(ui, |ui| {
-                tag(ui, t!("game.needs_attention"));
+            inst_rule(ui);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(112.0, 28.0), egui::Sense::hover());
+                ui.painter().text(egui::pos2(r.left(), r.center().y), egui::Align2::LEFT_CENTER, t!("game.needs_attention"), menu::label(), menu::DIM);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
                     for (text, col) in &wrong {
-                        egui::Frame::new().fill(col.gamma_multiply(0.18)).corner_radius(flightui::R_IN).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+                        egui::Frame::new().fill(col.gamma_multiply(0.18)).corner_radius(flightui::R_IN).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                             ui.label(RichText::new(text).font(menu::medium(13.5)).color(*col));
                         });
                     }
@@ -1073,50 +716,27 @@ impl Game {
             });
         }
         // who else is flying.
+        inst_rule(ui);
         let me = p.pos;
-        let live_n = self.live.planes.len();
         let nearest_live = self.live.planes.iter().min_by(|a, b| (a.pos - me).length().total_cmp(&(b.pos - me).length()));
-        let mp_status = self.mp.as_ref().map(|m| m.status());
+        if !self.live.enabled() {
+            inst_row(ui, w, t!("game.live_traffic"), t!("game.off_6"), SOFT, t!("game.settings_general"), 0.0);
+        } else {
+            let near = match nearest_live {
+                Some(lp) => t!("game.nearest_1_km", lp.call, (lp.pos - me).length() / 1000.0),
+                None => t!("game.waiting_for_data").to_string(),
+            };
+            inst_row(ui, w, t!("game.live_traffic"), &format!("{} {}", self.live.planes.len(), t!("game.aircraft_3")), white, &near, 0.0);
+        }
         let server = self.mp.as_ref().map(|m| self.mp_server_name(&m.server)).unwrap_or_default();
-        cells(ui, 2, 92.0, |ui, i| {
-            if i == 0 {
-                tag(ui, t!("game.live_traffic"));
-                if !self.live.enabled() {
-                    big(ui, t!("game.off_6"), "", SOFT);
-                    note(ui, t!("game.settings_general"));
-                } else {
-                    big(ui, &live_n.to_string(), t!("game.aircraft_3"), Color32::WHITE);
-                    match nearest_live {
-                        Some(lp) => note(ui, &t!("game.nearest_1_km", lp.call, (lp.pos - me).length() / 1000.0)),
-                        None => note(ui, t!("game.waiting_for_data")),
-                    }
-                }
-            } else {
-                tag(ui, t!("game.multiplayer"));
-                match &mp_status {
-                    Some(mp::Status::Connected) => {
-                        big(ui, &self.mp_players.len().to_string(), t!("game.pilots_nearby"), Color32::WHITE);
-                        note(ui, &server);
-                    }
-                    Some(mp::Status::Connecting) => {
-                        big(ui, t!("game.connecting"), "", AMBER);
-                        note(ui, &server);
-                    }
-                    Some(mp::Status::Error(e)) => {
-                        big(ui, t!("game.no_connection_2"), "", bad);
-                        note(ui, e);
-                    }
-                    None if self.mp_on => {
-                        big(ui, t!("game.searching"), "", AMBER);
-                        note(ui, t!("game.for_the_fastest_server"));
-                    }
-                    None => {
-                        big(ui, t!("game.off_6"), "", SOFT);
-                        note(ui, t!("game.esc_settings_multiplayer"));
-                    }
-                }
-            }
-        });
+        let (v, col, d) = match self.mp.as_ref().map(|m| m.status()) {
+            Some(mp::Status::Connected) => (format!("{} {}", self.mp_players.len(), t!("game.pilots_nearby")), white, server),
+            Some(mp::Status::Connecting) => (t!("game.connecting").to_string(), AMBER, server),
+            Some(mp::Status::Error(e)) => (t!("game.no_connection_2").to_string(), bad, e),
+            None if self.mp_on => (t!("game.searching").to_string(), AMBER, t!("game.for_the_fastest_server").to_string()),
+            None => (t!("game.off_6").to_string(), SOFT, t!("game.esc_settings_multiplayer").to_string()),
+        };
+        inst_row(ui, w, t!("game.multiplayer"), &v, col, &d, 0.0);
         match engine_btn {
             Some(true) => self.plane.start_engine(),
             Some(false) => self.plane.stop_engine(),
@@ -1133,7 +753,7 @@ impl Game {
             if key(ui, t!("game.respawn_here"), false, w, 40.0).on_hover_text("R").clicked() {
                 *act = Some(PauseAct::Respawn);
             }
-            if key(ui, t!("game.search_a_place"), true, w, 40.0).on_hover_text("G").clicked() {
+            if key(ui, t!("game.search_a_place"), false, w, 40.0).on_hover_text("G").clicked() {
                 *act = Some(PauseAct::GoTo);
             }
         });

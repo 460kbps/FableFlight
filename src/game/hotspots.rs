@@ -143,7 +143,10 @@ impl Game {
                 (self.cursor, self.script_cursor) = (Some(p), Some(p));
             }
             if e.ev >= 50.0 {
-                self.hot_wheel(e.ev - 100.0);
+                // (as the mouse's wheel: off the controls, it zooms the cockpit view)
+                if !self.hot_wheel(e.ev - 100.0) && self.cam_mode == 1 {
+                    self.head.zoom_by(e.ev - 100.0);
+                }
             } else {
                 self.hot_click(e.ev > 0.5);
             }
@@ -177,6 +180,12 @@ impl Game {
         let on_off = |b: bool| if b { "ON" } else { "OFF" };
         Some(match id {
             "master" => on_off(p.sys.elec.master).into(),
+            // The C-130 (id 10): its condition levers are the one fuel control,
+            // its ramp switch works the cargo ramp and door, its flap lever and
+            // indicator read percent of full travel.
+            "ignition" if self.spec.id == 11 => format!("{}{}", if p.ignition { "RUN" } else { "GROUND STOP" }, if p.starter_on || p.cranking { " · START" } else { "" }),
+            "canopy" if self.spec.id == 11 => if p.canopy_open { "OPEN" } else { "CLOSED" }.into(),
+            "flaps_up" if self.spec.id == 11 => format!("{:.0} %", 100.0 * self.spec.flaps.get(p.flap_set as usize).copied().unwrap_or(0.0) / self.spec.flaps.last().copied().unwrap_or(1.0).max(1.0)),
             "ignition" if self.spec.is_jet() => format!("{}{}", if p.ignition { "RUN" } else { "CUTOFF" }, if p.starter_on || p.cranking { " · START" } else { "" }),
             "ignition" => format!("{}{}", on_off(p.ignition), if p.starter_on || p.cranking { " · START" } else { "" }),
             "fuel_control_l" | "fuel_control_r" | "battery_l" | "battery_r" => {
@@ -187,6 +196,14 @@ impl Game {
                 } else { on_off(on).into() }
             }
             "starter" => if p.starter_on || p.cranking { "START" } else if p.running { "RUNNING" } else { "OFF" }.into(),
+            // (The A350's ENG MASTER levers, BAT pushbuttons and ENG MODE selector.)
+            "eng_master_1" | "eng_master_2" => {
+                let on = p.pair_on(0, id.ends_with('2') as usize);
+                format!("{}{}", on_off(on), if on && (p.starter_on || p.cranking) { " · START" } else { "" })
+            }
+            "bat_1" | "bat_2" => if p.pair_on(1, id.ends_with('2') as usize) { "AUTO" } else { "OFF" }.into(),
+            "eng_mode" => if p.starter_on || p.cranking { "IGN START" } else { "NORM" }.into(),
+            "nd_range_up" => if p.nd_range == 0 { "ZOOM".into() } else { format!("{:.0} NM", ND_RANGES[p.nd_range.min(7) as usize]) },
             "speedbrake" if self.spec.chute.is_none() => if p.speedbrake > 0.0 { t!("game.extended") } else { t!("game.retracted") }.into(),
             "ap" => on_off(self.ap.on).into(),
             "ap_hdg" | "ap_hdg_right" => format!("HDG {:03.0}°", self.ap.hdg.rem_euclid(360.0)),
@@ -199,16 +216,22 @@ impl Game {
             "ap_at" | "ap_spd_up" => format!("A/T {} · {:.0} kt", on_off(self.ap.at), self.ap.spd * 1.943_84),
             "parking_brake" => on_off(p.parking_brake).into(),
             "mixture_rich" => format!("{:.0} %", p.mixture * 100.0),
+            "throttle_up" if p.reheat > 0.0 => format!("{} {:.0} %", t!("game.reheat"), p.reheat * 100.0),
             "throttle_up" => format!("{:.0} %", p.throttle * 100.0),
+            // (The A350's lever: CONF 0, 1, 1+F, 2, 3, FULL.)
+            "flaps_up" if p.airbus_conf().is_some() => format!("CONF {}", p.airbus_conf()?),
             "flaps_up" if self.spec.lever.is_some() => self.spec.lever.as_ref()?.notch(p.flap_set).into(),
             "speedbrake" if self.spec.chute.is_some() => if p.chute_spent { "JETTISONED" } else if p.speedbrake > 0.0 { "DEPLOYED" } else { "PACKED" }.into(),
             "flaps_up" => format!("{:.0}°", self.spec.flaps.get(p.flap_set as usize).copied().unwrap_or(0.0)),
-            "trim_down" => format!("{:+.1}°", p.trim.to_degrees()),
+            "trim_down" => format!("{:+.1}°", p.trim_deg()),
             "obs_right" => format!("OBS {:03.0}°", self.radios.obs),
             "gear" => if p.gear_down { t!("game.down") } else { t!("game.up") }.into(),
             "prop_up" => format!("{:.0} RPM", 1800.0 + 900.0 * p.propeller),
             "cowl_open" => format!("{:.0} %", p.cowl_flaps * 100.0),
             "landing_lights" => on_off(p.landing_lights).into(),
+            "carb_heat" => on_off(p.carb_heat).into(),
+            "pitot_heat" => on_off(p.pitot_heat).into(),
+            "anti_ice" => on_off(p.anti_ice).into(),
             "fuel_valve" | "fuel_next" => match p.fuel_selector {
                 plane::FuelSelector::Center if std::ptr::eq(self.spec, &aircraft::dr400::SPEC) => "MAIN",
                 plane::FuelSelector::Center => "BOTH",
@@ -274,22 +297,37 @@ impl Game {
             "flaps_up" if self.spec.lever.is_some() => t!("game.raise_nose_visor"),
             "flaps_down" if self.spec.lever.is_some() => t!("game.lower_nose_visor"),
             "speedbrake" if self.spec.chute.is_some() => t!("game.drag_chute"),
+            "ignition" if self.spec.id == 11 => t!("game.condition_levers"),
+            "canopy" if self.spec.id == 11 => t!("game.cargo_ramp_door"),
             _ => bind::ACTIONS.iter().find(|a| a.id == id).map(|a| a.label()).unwrap_or_else(|| aircraft::c172::cabin::action_label(id)),
         };
-        if aim.is_some() {
-            // The pad: each action with the buttons that do it (none: not on the pad).
+        if aim.is_some() || self.vcursor {
+            // The pad: each action with the buttons that do it (none: not on the pad);
+            // with the virtual cursor, A works it and the bumpers turn it.
+            let cur = self.vcursor;
             let mut rows: Vec<(String, String)> = Vec::new();
-            let mut add = |id: &'static str, extra: &str| rows.push((padmap::spec_of(id), format!("{}{extra}", label(id))));
-            if let Some(id) = h.click { add(id, ""); }
-            if let Some(id) = h.hold { add(id, &if h.click.is_none() { format!(" ({})", t!("game.hold")) } else { String::new() }); }
-            if let Some((up, down)) = h.wheel { add(up, ""); add(down, ""); }
+            let mut add = |id: &'static str, extra: &str, by_cursor: &str| rows.push((if cur { by_cursor.to_string() } else { padmap::spec_of(id) }, format!("{}{extra}", label(id))));
+            if let Some(id) = h.click { add(id, "", "A"); }
+            if let Some(id) = h.hold { add(id, &if h.click.is_none() || cur { format!(" ({})", t!("game.hold")) } else { String::new() }, "A"); }
+            if let Some((up, down)) = h.wheel {
+                if cur {
+                    rows.push(("LB / RB".to_string(), format!("{} / {}", label(down), label(up))));
+                } else {
+                    add(up, "", "");
+                    add(down, "", "");
+                }
+            }
             rows.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
             if let Some(st) = h.click.or(h.wheel.map(|w| w.0)).and_then(|id| self.hot_state(id)) {
                 rows.push((String::new(), st));
             }
             let p = ctx.layer_painter(egui::LayerId::background());
-            let x0 = screen.center().x + 18.0;
-            let y0 = screen.center().y + 16.0;
+            let at = match (cur, self.cursor) {
+                (true, Some((x, y))) => egui::pos2(x as f32 / ctx.pixels_per_point(), y as f32 / ctx.pixels_per_point()) + egui::vec2(6.0, 14.0),
+                _ => screen.center(),
+            };
+            let x0 = at.x + 18.0;
+            let y0 = at.y + 16.0;
             let gw = rows.iter().map(|r| if r.0.is_empty() { 0.0 } else { padui::spec_width(&p, &r.0, 18.0) + 6.0 }).fold(0.0, f32::max);
             for (k, (spec, text)) in rows.iter().enumerate() {
                 let y = y0 + 22.0 * k as f32;
@@ -398,6 +436,24 @@ impl Game {
             "ap_vs_up" | "ap_vs_down" => self.ap_vs_step(id == "ap_vs_up"),
             "ap_spd_up" | "ap_spd_down" => self.ap_spd_step(id == "ap_spd_up"),
             "fuel_control_l" | "fuel_control_r" | "battery_l" | "battery_r" => self.pair_switch(id),
+            // The A350's ENG MASTER 1/2 and BAT 1/2: the same pairs.
+            "eng_master_1" => self.pair_switch("fuel_control_l"),
+            "eng_master_2" => self.pair_switch("fuel_control_r"),
+            "bat_1" => self.pair_switch("battery_l"),
+            // The A350's EFIS range selector, a detent a notch.
+            "nd_range_up" => self.plane.nd_range = (self.plane.nd_range + 1).min(7),
+            "nd_range_down" => self.plane.nd_range = self.plane.nd_range.saturating_sub(1),
+            "bat_2" => self.pair_switch("battery_r"),
+            // The A350's ENG MODE selector: to IGN START the starter (the
+            // sim's one for both engines, latched until they idle); back to
+            // NORM before light-off stops the crank.
+            "eng_mode" => {
+                if self.plane.starter_on && !self.plane.running {
+                    self.plane.starter_on = false;
+                } else if let Some(k) = Self::action_key("starter") {
+                    self.key(k);
+                }
+            }
             "fuel_valve" | "fuel_next" | "fuel_prev" => {
                 self.plane.fuel_selector = self.plane.fuel_selector.turn(id != "fuel_prev");
                 // (The Bonanza's selector has LEFT, RIGHT and OFF: no BOTH.)

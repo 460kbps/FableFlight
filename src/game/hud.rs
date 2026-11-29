@@ -1,11 +1,13 @@
-//! The in-flight interface: the HUD and its panels, the airport panel, the loading screens.
+//! The in-flight interface: the HUD and its panels, the loading screens.
 
 use crate::*;
 
 impl Game {
-    /// the loading screen.
+    /// the loading screen, all centred: the aircraft, where the flight goes,
+    /// one line of facts, then the progress and a tip at the foot. nothing
+    /// moves but the progress and a slow fade.
     pub(crate) fn loading_overlay(&mut self, ctx: &egui::Context) {
-        use egui::{pos2, vec2, Align2, Color32, Rect, Stroke};
+        use egui::{pos2, vec2, Align2, Color32, Rect};
         use menu::{ACCENT, DIM, TEXT};
         let Some(l) = self.loading.clone() else { return };
         let prep = self.r.aircraft_prep();
@@ -14,181 +16,89 @@ impl Game {
             None => 1.0,
         };
         let t = (self.real - l.t0) as f32;
-        // ease in.
-        let rise = |delay: f32| {
-            let x = ((t - delay) / 0.5).clamp(0.0, 1.0);
-            1.0 - (1.0 - x).powi(3)
-        };
+        // a gentle fade in, no slides.
+        let shown = |delay: f32| ((t - delay) / 0.6).clamp(0.0, 1.0);
         let screen = ctx.content_rect();
         let spec = self.spec;
         let tex = self.still(ctx, spec);
         let fade = |c: Color32| c.gamma_multiply(a);
-        let k = (screen.width() / 1600.0).clamp(0.7, 1.4);
-        let margin = 56.0 * k;
+        let k = (screen.width() / 1600.0).clamp(0.75, 1.35);
+        let margin = 64.0 * k;
         let (lat, lon, _) = geo::pos_to_lla(self.plane.pos);
         let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
         let local = (self.utc + lon / 15.0).rem_euclid(24.0);
         let start = self.last_start.clone();
+        let dep = start.as_ref().and_then(|s| s.airport.clone());
+        let arr = self.plan.destination().map(|w| w.ident.clone());
         egui::Area::new(egui::Id::unique("loading")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             ui.set_min_size(screen.size());
             let p = ui.painter();
-            // backdrop.
-            mainmenu::gradient(p, screen, fade(Color32::from_rgb(14, 20, 31)), fade(Color32::from_rgb(5, 7, 11)));
-            let stage = Rect::from_min_max(pos2(screen.left() + screen.width() * 0.40, screen.top()), screen.max);
-            menu::glow(p, pos2(stage.center().x, stage.center().y + 70.0 * k), vec2(stage.width() * 0.55, stage.height() * 0.22), fade(Color32::from_white_alpha(16)));
-            // drifting lines.
-            let drift = (t * 18.0) % (90.0 * k);
-            let mut y = screen.top() - 90.0 * k + drift;
-            while y < screen.bottom() {
-                p.hline(screen.x_range(), y, Stroke::new(1.0, fade(Color32::from_white_alpha(6))));
-                y += 90.0 * k;
-            }
-            // aircraft.
-            let w = (stage.width() * 0.92).min(1100.0 * k);
+            let bg = Color32::from_rgb(7, 9, 13);
+            p.rect_filled(screen, 0.0, fade(bg));
+            let cx = screen.center().x;
+            // the aircraft, centred in the upper half on a pool of light.
+            let a0 = a * shown(0.0);
+            let w = (screen.width() * 0.5).min(900.0 * k);
             let h = w * 392.0 / 680.0;
-            let slide = (1.0 - rise(0.05)) * 60.0 * k;
-            let bob = (t * 1.3).sin() * 4.0 * k;
-            let pic = Rect::from_center_size(pos2(stage.center().x + slide, stage.center().y - 30.0 * k + bob), vec2(w, h));
-            egui::Image::new(&tex).tint(Color32::WHITE.gamma_multiply(a * rise(0.05))).paint_at(ui, pic);
-            // fade its left edge.
-            let melt = Rect::from_min_max(pos2(stage.left() - 40.0, screen.top()), pos2(stage.left() + w * 0.18, screen.bottom()));
-            mainmenu::hgradient(p, melt, fade(Color32::from_rgb(10, 14, 22)), Color32::TRANSPARENT);
+            let pic = Rect::from_center_size(pos2(cx, screen.top() + screen.height() * 0.38), vec2(w, h));
+            menu::glow(p, pic.center() + vec2(0.0, h * 0.18), vec2(w * 0.55, h * 0.4), Color32::from_white_alpha((12.0 * a0) as u8));
+            egui::Image::new(&tex).tint(Color32::WHITE.gamma_multiply(a0)).paint_at(ui, pic);
 
-            // wordmark and time.
-            mainmenu::wordmark(p, pos2(screen.left() + margin, screen.top() + margin + 34.0 * k), screen.left() + margin + 520.0 * k, 0.62 * k);
-            p.text(pos2(screen.right() - margin, screen.top() + margin), Align2::RIGHT_TOP, format!("{}  ·  {}", menu::hhmm(local), weather::date_label(self.doy)), menu::data(), fade(DIM));
-
-            // flight info.
-            let col_x = screen.left() + margin;
-            let col_w = (screen.width() * 0.40 - margin).max(320.0);
-            let mut y = screen.top() + screen.height() * 0.30 + (1.0 - rise(0.0)) * 20.0;
-            let a1 = a * rise(0.0);
-            mainmenu::spaced(p, pos2(col_x, y), Align2::LEFT_TOP, &i18n::caps(t!("game.preparing_your_flight")), menu::bold(16.0 * k), ACCENT.gamma_multiply(a1), 2.4 * k);
-            y += 30.0 * k;
-            let name = p.layout(spec.name.to_string(), menu::bold(58.0 * k), Color32::WHITE.gamma_multiply(a1), col_w);
-            let nh = name.size().y;
-            p.galley(pos2(col_x, y), name, Color32::WHITE);
-            y += nh + 10.0 * k;
-            let place = start.as_ref().map(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| menu::latlon(lat, lon));
-            let place = p.layout(place.chars().take(120).collect(), menu::item_title(), TEXT.gamma_multiply(a1), col_w);
-            let ph = place.size().y;
-            p.galley(pos2(col_x, y), place, TEXT);
-            y += ph + 6.0;
-            if !self.status.is_empty() {
-                let st = p.layout(self.status.clone(), menu::body(), DIM.gamma_multiply(a1), col_w);
-                let sh = st.size().y;
-                p.galley(pos2(col_x, y), st, DIM);
-                y += sh;
-            }
-            y += 28.0 * k;
-
-            // route strip.
-            let a2 = a * rise(0.12);
-            let mut stops: Vec<String> = vec![start.as_ref().and_then(|s| s.airport.clone()).unwrap_or_else(|| t!("game.start_2").to_string())];
-            let wps = &self.plan.wps;
-            if wps.len() > 4 {
-                stops.extend(wps[..2].iter().map(|w| w.ident.clone()));
-                stops.push(format!("+{}", wps.len() - 3));
-                stops.push(wps[wps.len() - 1].ident.clone());
-            } else {
-                stops.extend(wps.iter().map(|w| w.ident.clone()));
-            }
-            let strip = Rect::from_min_size(pos2(col_x, y), vec2(col_w.min(560.0 * k), 64.0 * k));
-            if stops.len() > 1 {
-                let n = stops.len() - 1;
-                let xs: Vec<f32> = (0..=n).map(|i| strip.left() + 8.0 + (strip.width() - 16.0) * i as f32 / n as f32).collect();
-                let ly = strip.top() + 14.0 * k;
-                p.hline(xs[0]..=xs[n], ly, Stroke::new(2.0, ROUTE_COLOUR.gamma_multiply(a2 * 0.45)));
-                let along = xs[0] + (xs[n] - xs[0]) * l.frac as f32;
-                p.hline(xs[0]..=along, ly, Stroke::new(2.0, ROUTE_COLOUR.gamma_multiply(a2)));
-                for (i, (x, id)) in xs.iter().zip(&stops).enumerate() {
-                    let last = i == n;
-                    p.circle_filled(pos2(*x, ly), 5.0 * k, fade(Color32::from_rgb(12, 16, 24)));
-                    p.circle_stroke(pos2(*x, ly), 5.0 * k, Stroke::new(2.0, (if i == 0 || last { Color32::WHITE } else { ROUTE_COLOUR }).gamma_multiply(a2)));
-                    let align = if i == 0 { Align2::LEFT_TOP } else if last { Align2::RIGHT_TOP } else { Align2::CENTER_TOP };
-                    p.text(pos2(*x + if i == 0 { -8.0 } else if last { 8.0 } else { 0.0 }, ly + 12.0 * k), align, id, menu::data(), (if i == 0 || last { Color32::WHITE } else { TEXT }).gamma_multiply(a2));
-                }
-                // plane marker.
-                let c = pos2(along, ly);
-                let s = 7.0 * k;
-                let plane = [c + vec2(s, 0.0), c + vec2(-s * 0.8, -s * 0.75), c + vec2(-s * 0.35, 0.0), c + vec2(-s * 0.8, s * 0.75)];
-                p.add(egui::Shape::convex_polygon(vec![plane[0], plane[1], plane[2]], ACCENT.gamma_multiply(a2), Stroke::NONE));
-                p.add(egui::Shape::convex_polygon(vec![plane[0], plane[2], plane[3]], ACCENT.gamma_multiply(a2), Stroke::NONE));
-                let dist = self.plan.total(start.as_ref().map(|s| (s.lat, s.lon)));
-                let cruise = spec.cruise.max(20.0);
-                p.text(pos2(strip.left(), ly + 38.0 * k), Align2::LEFT_TOP, t!("game.waypoints_0_nm_about_cruise_0", wps.len(), dist / 1852.0, flightplan::hm(dist / cruise), self.plan.cruise_ft), menu::caption(), DIM.gamma_multiply(a2));
-                y = strip.bottom() + 16.0 * k;
-            } else {
-                p.text(pos2(col_x, y), Align2::LEFT_TOP, t!("game.free_flight_no_flight_plan"), menu::caption(), DIM.gamma_multiply(a2));
-                y += 30.0 * k;
-            }
-
-            // condition chips.
-            let a3 = a * rise(0.2);
-            let chips = [
-                (t!("text.weather.wind"), format!("{:03.0}° / {:.0} kt", self.wx.wind_from.rem_euclid(360.0), self.wx.wind * 1.94384)),
-                ("QNH", format!("{:.0} hPa", self.wx.qnh)),
-                (t!("text.weather.sky"), if self.wx.live { t!("game.real_weather").to_string() } else { self.wx.summary() }),
-                (t!("game.fuel_2"), format!("{:.0} kg", self.plane.fuel)),
-            ];
-            let mut x = col_x;
-            for (tag, v) in chips {
-                let tg = p.layout_no_wrap(tag.to_string(), menu::bold(11.5 * k.max(0.9)), DIM.gamma_multiply(a3));
-                let vg = p.layout_no_wrap(v, menu::data(), Color32::WHITE.gamma_multiply(a3));
-                let cw = tg.size().x.max(vg.size().x) + 24.0;
-                if x + cw > col_x + col_w + 40.0 {
-                    break;
-                }
-                let r = Rect::from_min_size(pos2(x, y), vec2(cw, 46.0));
-                p.rect_filled(r, menu::R_WIDGET, Color32::from_rgba_premultiplied(18, 24, 34, 200).gamma_multiply(a3));
-                p.rect_stroke(r, menu::R_WIDGET, Stroke::new(1.0, Color32::from_white_alpha(22).gamma_multiply(a3)), egui::StrokeKind::Inside);
-                p.galley(pos2(r.left() + 12.0, r.top() + 7.0), tg, DIM);
-                p.galley(pos2(r.left() + 12.0, r.top() + 23.0), vg, Color32::WHITE);
-                x = r.right() + 8.0;
-            }
-
-            // progress bar.
-            let bar = Rect::from_min_max(pos2(screen.left() + margin, screen.bottom() - margin - 70.0 * k), pos2(screen.right() - margin, screen.bottom() - margin - 64.0 * k));
-            p.rect_filled(bar, 3.0, fade(Color32::from_white_alpha(18)));
-            let mut done = bar;
-            done.set_width(bar.width() * l.frac as f32);
-            p.rect_filled(done, 3.0, fade(ACCENT));
-            if l.done.is_none() && done.width() > 30.0 {
-                let sx = done.left() + ((t * 0.6).fract()) * (done.width() + 120.0) - 60.0;
-                let sheen = Rect::from_min_max(pos2((sx - 60.0).max(done.left()), done.top()), pos2((sx + 60.0).min(done.right()), done.bottom()));
-                if sheen.width() > 0.0 {
-                    mainmenu::hgradient(p, Rect::from_min_max(sheen.min, pos2(sheen.center().x, sheen.max.y)), Color32::TRANSPARENT, fade(Color32::from_white_alpha(90)));
-                    mainmenu::hgradient(p, Rect::from_min_max(pos2(sheen.center().x, sheen.min.y), sheen.max), fade(Color32::from_white_alpha(90)), Color32::TRANSPARENT);
-                }
-            }
-            let what = if l.done.is_some() {
-                t!("game.ready").to_string()
-            } else if l.left > 0 {
-                t!("game.loading_the_scenery_tiles_to_go", l.left)
-            } else {
-                t!("game.loading_the_scenery_2").to_string()
+            // under it, centred: the type, where the flight goes, and one line of facts.
+            let a1 = a * shown(0.15);
+            let title = match (&dep, &arr) {
+                (Some(d), Some(r)) if d != r => format!("{d}  →  {r}"),
+                (Some(d), _) => d.clone(),
+                _ => start.as_ref().map(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| menu::latlon(lat, lon)),
             };
-            p.text(pos2(bar.left(), bar.top() - 10.0), Align2::LEFT_BOTTOM, what, menu::label(), fade(TEXT));
-            p.text(pos2(bar.right(), bar.top() - 10.0), Align2::RIGHT_BOTTOM, format!("{:.0}%", l.frac * 100.0), menu::bold(22.0 * k.max(0.9)), fade(Color32::WHITE));
-            // The aircraft's shaders, if they are still being compiled.
-            if let Some(prep) = prep {
-                draw_prep(p, pos2(screen.center().x, bar.top() - 110.0 * k), (bar.width() * 0.45).clamp(160.0, 460.0), prep, self.real, a, true);
+            let mut y = pic.bottom() + 24.0 * k;
+            let tg = p.layout(title, menu::bold(56.0 * k), Color32::WHITE.gamma_multiply(a1), screen.width() * 0.8);
+            p.galley(pos2(cx - tg.size().x * 0.5, y), tg.clone(), Color32::WHITE);
+            y += tg.size().y + 6.0 * k;
+            let mut facts: Vec<String> = vec![spec.name.to_string()];
+            if let Some(r) = start.as_ref().and_then(|s| s.runway.clone()) {
+                facts.push(t!("load.runway", rwy = r));
             }
-            // rotating tip.
+            if !self.plan.is_empty() {
+                let d = self.plan.total(start.as_ref().map(|s| (s.lat, s.lon)));
+                facts.push(format!("{:.0} nm", d / 1852.0));
+            }
+            facts.push(t!("load.local", time = menu::hhmm(local)));
+            p.text(pos2(cx, y), Align2::CENTER_TOP, facts.join("   ·   "), menu::medium(17.0 * k), TEXT.gamma_multiply(a1));
+
+            // the foot, centred: the aircraft's shaders while they compile, else the progress, then a tip.
+            let bw = (screen.width() * 0.3).clamp(320.0, 520.0);
+            let foot = screen.bottom() - margin;
+            let a2 = a * shown(0.3);
+            if let Some(prep) = prep {
+                draw_prep(p, pos2(cx, foot - 124.0), bw, prep, self.real, a2, false);
+            } else {
+                let what = if l.done.is_some() {
+                    t!("game.ready").to_string()
+                } else if l.left > 0 {
+                    t!("game.loading_the_scenery_tiles_to_go", l.left)
+                } else {
+                    t!("game.loading_the_scenery_2").to_string()
+                };
+                let bar = Rect::from_center_size(pos2(cx, foot - 70.0), vec2(bw, 4.0));
+                p.text(pos2(bar.left(), bar.top() - 10.0), Align2::LEFT_BOTTOM, what, menu::label(), TEXT.gamma_multiply(a2));
+                p.text(pos2(bar.right(), bar.top() - 10.0), Align2::RIGHT_BOTTOM, format!("{:.0}%", l.frac * 100.0), menu::label(), TEXT.gamma_multiply(a2));
+                p.rect_filled(bar, 2.0, Color32::from_white_alpha((20.0 * a2) as u8));
+                let mut done = bar;
+                done.set_width(bar.width() * l.frac as f32);
+                p.rect_filled(done, 2.0, ACCENT.gamma_multiply(a2));
+            }
+            // a tip, quiet, crossfading every eight seconds.
             let per = 8.0;
             let which = l.tip + (t / per) as usize;
-            let phase = (t % per) / per;
-            let tip_a = a * (phase * per / 0.4).min(1.0) * ((1.0 - phase) * per / 0.4).min(1.0);
-            let ty = bar.bottom() + 22.0 * k;
-            let tag = p.layout_no_wrap(t!("game.tip").to_string(), menu::bold(12.0), ACCENT.gamma_multiply(tip_a));
-            let tag_w = tag.size().x;
-            let tag_r = Rect::from_min_size(pos2(bar.left(), ty), vec2(tag_w + 14.0, 20.0));
-            p.rect_stroke(tag_r, menu::R_WIDGET, Stroke::new(1.0, ACCENT.gamma_multiply(tip_a * 0.8)), egui::StrokeKind::Inside);
-            p.galley(pos2(tag_r.left() + 7.0, tag_r.center().y - tag.size().y * 0.5), tag, ACCENT);
-            let tip = p.layout(tr_en(LOADING_TIPS[which % LOADING_TIPS.len()]).to_string(), menu::body(), Color32::from_gray(205).gamma_multiply(tip_a), bar.width() * 0.7);
-            p.galley(pos2(tag_r.right() + 12.0, tag_r.center().y - 10.0), tip, Color32::WHITE);
+            let ph = (t % per) / per;
+            let tip_a = a * shown(0.5) * (ph * per / 0.6).min(1.0) * ((1.0 - ph) * per / 0.6).min(1.0);
+            let mut job = egui::text::LayoutJob::simple(tr_en(LOADING_TIPS[which % LOADING_TIPS.len()]).to_string(), menu::label(), DIM.gamma_multiply(tip_a), (screen.width() * 0.5).max(bw));
+            job.halign = egui::Align::Center;
+            let tip = p.layout_job(job);
+            p.galley(pos2(cx, foot - 40.0), tip, DIM);
             let skip = if padui::active() { t!("game.a_skip") } else { t!("game.enter_space_or_click_skip") };
-            p.text(pos2(bar.right(), tag_r.center().y), Align2::RIGHT_CENTER, skip, menu::caption(), fade(Color32::from_gray(120)));
+            p.text(pos2(cx, foot + 18.0), Align2::CENTER_CENTER, skip, menu::caption(), fade(Color32::from_gray(96)));
         });
         ctx.request_repaint();
         // A click skips it too.
@@ -208,68 +118,6 @@ impl Game {
         });
     }
 
-    /// What the airport panel says: the airfield, the runway in use and the
-    /// wind, and on the way in a guide down the approach (distance, which side
-    /// of the centreline, above or below the 3° glide path); on the ground,
-    /// where on the airfield the aircraft is. (text, colour: 0 plain, 1 good, 2 caution, 3 warning)
-    pub(crate) fn airport_hud(&self) -> Option<Vec<(String, u8)>> {
-        if self.crashed {
-            return None;
-        }
-        let f = self.world.airfield_near(self.plane.pos, 18_000.0)?;
-        let g = &f.geo;
-        let a = g.apt();
-        let mut out = vec![(format!("{}  {}", a.code(), a.name), 0u8)];
-        let wind_kt = self.wx.wind * 1.94384;
-        let wind = if wind_kt < 1.0 { t!("game.calm").to_string() } else { format!("{:03.0}°/{:.0} kt", self.wx.wind_from, wind_kt) };
-        let moving = f.traffic.movers.len();
-        let active = f.traffic.active.map(|(ri, e)| t!("game.runway_in_use", g.runways[ri].ident[e])).unwrap_or_else(|| t!("game.no_runway_on_the_map").into());
-        out.push((t!("game.wind_elevation_ft_aircraft_moving", g.elev * 3.28084, moving, active = active, wind = wind), 0));
-        let p = g.local(self.plane.pos);
-        let alt = geo::pos_to_lla(self.plane.pos).2 as f32;
-        let fw = self.plane.forward();
-        let hd = glam::Vec2::new(fw.dot(g.e) as f32, fw.dot(g.n) as f32).normalize_or_zero();
-        if self.plane.on_ground || alt - g.h(p) < 3.0 {
-            if let Some(ri) = g.on_runway(p, 0.0) {
-                let r = &g.runways[ri];
-                let e = if hd.dot(r.dir) >= 0.0 { 0 } else { 1 };
-                let (s, _) = r.local(p);
-                let left = if e == 0 { r.len - s } else { s };
-                out.push((t!("game.on_runway_m_of_runway", r.ident[e], left), 1));
-            } else if let Some(h) = g.holds.iter().find(|h| (h.p - p).length() < 25.0) {
-                let r = &g.runways[h.rwy as usize];
-                out.push((t!("game.holding_point_runway", r.name()), 2));
-            }
-            return Some(out);
-        }
-        // The runway end ahead that we are lined up with best.
-        let mut best: Option<(f32, usize, usize)> = None;
-        for (ri, r) in g.runways.iter().enumerate() {
-            for e in 0..2 {
-                let (thr, dir) = r.end(e);
-                let along = (thr - p).dot(dir);
-                let x = (p - thr).dot(airports::right_of(dir));
-                if along > -200.0 && along < 20_000.0 && hd.dot(dir) > 0.75 && x.abs() < along.max(0.0) * 0.25 + 300.0 && best.map(|b| along < b.0).unwrap_or(true) {
-                    best = Some((along, ri, e));
-                }
-            }
-        }
-        if let Some((along, ri, e)) = best {
-            let r = &g.runways[ri];
-            let (thr, dir) = r.end(e);
-            let x = (p - thr).dot(airports::right_of(dir));
-            let h = alt - g.h(thr);
-            let aim = (along + traffic::aim_dist(r.len)).max(1.0);
-            let gs = h.atan2(aim).to_degrees();
-            let dev = gs - 3.0;
-            let side = if x.abs() < 0.01 * along.max(300.0) + 5.0 { t!("game.on_the_centreline").to_string() } else { t!("game.m_of_the_centreline", x.abs(), if x > 0.0 { t!("game.right") } else { t!("game.left") }) };
-            let glide = if dev.abs() < 0.3 { t!("game.on_glide_path").to_string() } else if dev > 0.0 { t!("game.high", dev) } else { t!("game.low", -dev) };
-            let col = if dev < -0.7 || x.abs() > 0.06 * along + 30.0 { 3 } else if dev.abs() > 0.3 { 2 } else { 1 };
-            out.push((t!("game.runway_nm_ft_above_it", r.ident[e], along.max(0.0) / 1852.0, side, glide, h * 3.28084), col));
-        }
-        Some(out)
-    }
-
     pub(crate) fn ui(&mut self, agl: f64) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32) {
         let raw = self.egui_input();
         let (lat, lon, alt) = geo::pos_to_lla(self.plane.pos);
@@ -286,7 +134,6 @@ impl Game {
         let mut close_goto = false;
         let mut act = None;
         let mut bar: Option<flightui::Bar> = None;
-        let airport_hud = self.airport_hud();
         let landing_guide = if self.minimap.landing_guidance && !self.crashed {
             self.world.airfield_near(self.plane.pos, 18_000.0).and_then(|field| {
                 let g = &field.geo;
@@ -299,6 +146,7 @@ impl Game {
         let out = self.egui_ctx.clone().run_ui(raw, |root| {
             let ctx = &root.ctx().clone();
             self.pad_pass(ctx);
+            self.toasts_ui(ctx);
             use egui::{Align2, Color32, FontId, RichText};
             let pad = padui::active();
             let white = Color32::from_rgba_unmultiplied(255, 255, 255, 235);
@@ -316,7 +164,10 @@ impl Game {
                 });
             };
             if self.pause_open {
-                self.pause_menu(ctx, &mut act, lat.to_degrees(), lon.to_degrees(), local);
+                let sec = if self.pause_page == menu::Page::Settings { self.settings_sec as u64 } else { 0 };
+                menu::transition(ctx, 1 + ((self.pause_page as u64) << 8 | sec), &[egui::Order::Foreground]);
+                self.pause_menu(ctx, &mut act, local);
+                self.credits(ctx, Credits::Full);
                 padui::focus_ring(ctx, menu::ACCENT);
                 return;
             }
@@ -329,17 +180,26 @@ impl Game {
             }
             // the hud.
             if self.hud_on() {
-                self.hud(ctx, &flightui::HudIn { hdg, ias: speed, alt, agl, vs, local });
+                self.hud(ctx, &flightui::HudIn { hdg, ias: speed, alt, agl, vs });
                 // rocket figures or weapons, for the aircraft that have them.
                 self.systems_card(ctx, vs, base_up);
-                // the card takes the top centre while it is open.
-                if !self.info_open {
-                    self.notices(ctx, airport_hud.as_deref());
+                // the card and a challenge's result take the top centre while they are up.
+                if !self.info_open && !self.challenge.as_ref().is_some_and(|a| a.result.is_some()) {
+                    self.notices(ctx);
                 }
             }
             self.hotspot_overlay(ctx);
+            self.atc_subtitles(ctx);
+            if self.replay.is_some() {
+                self.replay_bar(ctx);
+            }
+            if self.mission.is_some() && self.loading.is_none() {
+                self.mission_card(ctx);
+            } else if self.career_flight.is_some() && self.loading.is_none() && !self.pause_open {
+                self.job_card(ctx);
+            }
             // a ring on each aircraft in range, tags on the nearest that do not overlap.
-            if let (true, Some((vp, cam))) = (self.hud_on() && self.live.enabled(), self.live_view) {
+            if let (true, Some((vp, cam))) = (self.hud_on() && (self.live.enabled() || self.live.ai), self.live_view) {
                 let screen = ctx.content_rect();
                 let painter = ctx.layer_painter(egui::LayerId::background());
                 let mut seen: Vec<(f64, egui::Pos2, &live::Plane)> = Vec::new();
@@ -476,10 +336,8 @@ impl Game {
             if self.loading.is_none() {
                 self.aircraft_prep_overlay(ctx);
             }
-            // Google's imagery has to carry its credit, HUD or not.
-            if self.hud_on() || self.google_shown() {
-                self.credits(ctx);
-            }
+            // Google's imagery has to carry its logo, HUD or not; the rest is in the pause menu.
+            self.credits(ctx, Credits::Logo);
             // Damage: warnings while the airframe is being overstressed, what has
             // already broken, and a flash for each new loss.
             let p = &self.plane;
@@ -515,12 +373,14 @@ impl Game {
                 if p.g_load.abs() > 5.0 {
                     warn.push(("OVER G", if p.dmg.fatigue > 1.2 { red } else { amber }));
                 }
-                if p.fuel <= 0.0 {
+                // (a glider has no engine and no fuel to warn of)
+                let powered = p.spec.fuel_kg > 0.0;
+                if powered && p.fuel <= 0.0 {
                     warn.push(("NO FUEL", red));
-                } else if p.fuel_frac() < 0.1 {
+                } else if powered && p.fuel_frac() < 0.1 {
                     warn.push(("LOW FUEL", amber));
                 }
-                if !p.running && !p.on_ground {
+                if powered && !p.running && !p.on_ground {
                     warn.push(("ENGINE OFF", red));
                 }
                 let el = &p.sys.elec;
@@ -537,8 +397,7 @@ impl Game {
             let report = if self.crashed { Vec::new() } else { p.dmg.report() };
             // warnings, damage and the approach line.
             if self.show_hud {
-                let guide = if self.hud_on() { airport_hud.as_ref().and_then(|l| l.get(2)) } else { None };
-                self.alerts(ctx, &warn, &report, guide);
+                self.alerts(ctx, &warn, &report);
             }
             if !self.flash.is_empty() && !self.crashed {
                 // Each new loss: a small red plate down the left edge (under the systems card,
@@ -557,7 +416,7 @@ impl Game {
                             let a = (1.0 - ((self.real - t0 - FLASH_HOLD) / FLASH_FADE).max(0.0)).clamp(0.0, 1.0) as f32;
                             ui.scope(|ui| {
                                 ui.multiply_opacity(a);
-                                egui::Frame::new().fill(menu::BAD.gamma_multiply(0.2)).stroke(egui::Stroke::new(1.0, menu::BAD)).corner_radius(menu::R_WIDGET).inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| {
+                                egui::Frame::new().fill(menu::BAD.gamma_multiply(0.2)).stroke(egui::Stroke::new(1.0, menu::BAD)).corner_radius(menu::R_WIDGET).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                                     ui.label(RichText::new(i18n::caps(s)).font(menu::bold(14.0)).color(menu::BAD).extra_letter_spacing(0.6));
                                 });
                             });
@@ -592,7 +451,7 @@ impl Game {
             }
             if self.crashed && self.real - self.crash_real > 3.5 {
                 egui::Area::new(egui::Id::unique("crash")).anchor(Align2::CENTER_BOTTOM, [0.0, -70.0]).show(ctx, |ui| {
-                    flightui::panel(ui, flightui::glass().inner_margin(egui::Margin::symmetric(20, 12)), |ui| {
+                    flightui::panel(ui, flightui::glass().inner_margin(egui::Margin::symmetric(24, 12)), |ui| {
                         if pad {
                             let panel = padmap::spec_of("flight_panel");
                             let mut items = vec![("A", tr_en("respawn")), (panel.as_str(), tr_en("go somewhere else")), ("Menu", tr_en("menu"))];
@@ -607,6 +466,10 @@ impl Game {
             if self.mode == Mode::Fly && !self.show_help && !self.goto_open {
                 self.mouse_yoke_hud(ctx);
             }
+            // opened on purpose and hidden with its own button, so not part of the hud.
+            if !self.pause_open && !self.show_help && !self.goto_open && self.mode == Mode::Fly {
+                self.ap_bar(ctx);
+            }
             self.minimap.trail.push(lat.to_degrees(), lon.to_degrees());
             self.minimap.tuned = minimap_tuned(&self.radios);
             if !self.pause_open && !self.show_help && !self.goto_open && (self.minimap.full || (self.hud_on() && self.minimap.visible)) {
@@ -617,6 +480,9 @@ impl Game {
                     let route = (!self.plan.done()).then_some((&self.plan, gs));
                     self.minimap.show(ctx, &self.src, lat, lon, (horizontal > 1e-5).then_some(hdg.to_radians()), self.info_open, landing_guide.as_ref(), &self.world, route);
                 }
+            }
+            if self.challenge.as_ref().is_some_and(|a| a.result.is_some()) && !self.pause_open {
+                self.challenge_card(ctx, &mut act);
             }
             if self.show_help {
                 egui::Area::new(egui::Id::unique("help")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -654,8 +520,8 @@ impl Game {
         if self.mouse_captured { self.window.set_cursor_visible(false); }
         // A button or slider left focused on the flight panel would keep the
         // keys from the aircraft, which goes on flying while the panel is open.
-        // (Except where the gamepad works the panel.)
-        if !self.pause_open && !(self.info_open && padui::active()) && !self.egui_ctx.text_edit_focused() {
+        // (Except where the gamepad works the panel, or a lesson's result.)
+        if !self.pause_open && !((self.info_open || self.mission_over()) && padui::active()) && !self.egui_ctx.text_edit_focused() {
             self.egui_ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
@@ -684,8 +550,13 @@ impl Game {
         if let Some(b) = bar {
             self.toolbar_act(b);
         }
+        // Going anywhere else leaves the challenge.
+        if !matches!(act, None | Some(PauseAct::Resume)) {
+            self.leave_challenge();
+        }
         match act {
             Some(PauseAct::Resume) => self.set_pause_menu(false),
+            Some(PauseAct::Challenge(i)) => self.start_challenge(i),
             Some(PauseAct::Respawn) => {
                 self.set_pause_menu(false);
                 self.info_open = false;
@@ -707,7 +578,10 @@ impl Game {
                 self.start_airport(i, None, appr, true);
             }
             Some(PauseAct::Globe) => self.to_globe(),
-            Some(PauseAct::Quit) => self.quit = true,
+            Some(PauseAct::Quit) => {
+                self.quit_why = "quit from the pause menu";
+                self.quit = true;
+            }
             None => {}
         }
         let jobs = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);

@@ -1,4 +1,4 @@
-//! Building the game and its settings: the aircraft, the livery, the view, full screen, graphics and language.
+//! Building the game and its settings: the aircraft, the livery, the view, full screen, graphics (and the dynamic resolution) and language.
 
 use crate::*;
 
@@ -23,7 +23,9 @@ impl Game {
         if let Some(on) = args.contrails {
             gfx.contrails = on;
         }
-        gfx.vsync &= args.vsync;
+        // scripted runs present without vsync: a hidden window would otherwise block on present.
+        let scripted = args.headless || std::env::args().any(|a| a == "--shot" || a == "--record");
+        gfx.vsync &= args.vsync && !scripted;
         if args.bench.is_some() {
             // the graphics test measures the GPU, not a frame limit
             gfx.fps_cap = 0;
@@ -38,6 +40,9 @@ impl Game {
         if r.integrated && first {
             let p = graphics::integrated_preset(r.vendor);
             gfx.apply(p);
+            // the preset lowers the resolution, so pick the upscaler suited to the gpu too (not the plain stretch).
+            let size = window.inner_size();
+            gfx.upscaler = graphics::recommend(r.vendor, &r.gpu.name, r.gpu.device_type, (size.width, size.height), false).upscaler;
             if let Some(l) = args.storm_quality {
                 gfx.storms = l;
             }
@@ -61,6 +66,7 @@ impl Game {
         }
         let mut r = r;
         r.headless = args.headless;
+        r.scripted = scripted;
         // Scripted pictures show the aircraft from the first frame they take.
         r.wait_objs = !args.shots.is_empty() || args.record.is_some();
         // Cached scans load offline too; missing ones keep the procedural layer.
@@ -127,8 +133,15 @@ impl Game {
         solids.extend(airmodels::build());
         debug_assert_eq!(solids.len() as u32, birds::BASE);
         solids.extend(birds::models().meshes.iter().cloned());
+        debug_assert_eq!(solids.len() as u32, balloons::BASE);
+        solids.extend(balloons::models().meshes.iter().cloned());
+        debug_assert_eq!(solids.len() as u32, turbines::BASE);
+        solids.extend(turbines::models().meshes.iter().cloned());
+        debug_assert_eq!(solids.len() as u32, power::BASE);
+        solids.extend(power::models().meshes.iter().cloned());
         r.set_inst_meshes(&solids);
         r.set_scenery(scenery::packs());
+        r.set_people(scenery::people());
         let mut menu = menu::Menu::new(lat, lon, args.hour);
         menu.fuel = args.fuel.unwrap_or(menu.fuel);
         menu.cold = args.cold;
@@ -245,22 +258,23 @@ impl Game {
             gkey: src.google.key(), gkey_show: false, gm_logo: None, stills: std::collections::HashMap::new(), window, r, world, src, spec, model, piece_mesh, group_mesh, piece_cut, piece_inner, group_pivots, hangar: Vec::new(), building: Vec::new(), crashed: false, crash: None, crash_real: 0.0, egui_ctx, egui_state, keys: HashSet::new(), drag: false, lean_drag: None, last_cursor: None,
             minimap: minimap::Minimap::new(&prefs),
             cam_yaw: cy.to_radians(), cam_pitch: cp, cam_dist: cd, cam_mode: args.start_view.unwrap_or(prefs.cam_mode), view_before_tail: 0, cam_pos, cam_dir: -plane.forward(), cam_look: plane.pos, orbit: 0.0, cam_rise: 0.0, cam_clear_t: 0.0, cam_ang: None, cam_hold: 0.0,
-            utc: (args.hour - lon / 15.0).rem_euclid(24.0), doy: args.day.unwrap_or(doy), wx, time: 0.0, real: 0.0, last: Instant::now(), acc: 0.0, wave_off: DVec2::ZERO, shore: shore::Shore::default(), ocean_off: DVec2::ZERO, prev_cam: cam_pos, prev_vp: [[0.0; 4]; 4], gfx, gfx_applied: None, casc_keep: [([[0.0; 4]; 4], DVec3::ZERO); 2], casc_ok: 0, casc_res: 0, gfx_eff: gfx, dynq: dynamic::Dynamic::default(), storms_seen: false, dyn_cli: args.dynamic.is_some(), prev_plane: Mat4::IDENTITY, plane_box, lamps,
-            frame: 0, fps: 60.0, fps_log: (args.fps_log, Instant::now(), 0, 0.0), paused: false, show_help: false, show_hud: !args.no_hud && prefs.show_hud, hud_cockpit: prefs.hud_cockpit, path_marker: prefs.path_marker, fullscreen: prefs.fullscreen, plan: flightplan::Plan::new(), mouse_yoke: false, yoke: (0.0, 0.0), yoke_thr: 0.0, plan_text: String::new(), plan_msg: String::new(), plan_pick: false, arcade: args.arcade || prefs.arcade, topple_buildings: prefs.topple_buildings, goto_open: false, goto_text: String::new(), goto_rx: None,
-            status, status_until: 8.0, shots: args.shots.clone(), crash_at: args.crash_at, boost_at: args.boost_at, stage_at: args.stage_at, engines: args.engines, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_move: None, pad_skip: None, pad_rep: None, pad_home: false, pad_y: false, pad_y_combo: false, pad_held: Vec::new(), pad_note: (String::new(), 0.0), pad_aim: false, pad_live: None, ap: autopilot::Autopilot::default(), ap_off_t: -100.0, ap_script: args.ap_script.clone(), cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
+            utc: (args.hour - lon / 15.0).rem_euclid(24.0), doy: args.day.unwrap_or(doy), wx, time: 0.0, real: 0.0, last: Instant::now(), acc: 0.0, wave_off: DVec2::ZERO, shore: shore::Shore::default(), ocean_off: DVec2::ZERO, prev_cam: cam_pos, prev_vp: [[0.0; 4]; 4], gfx, gfx_applied: None, shown_at: 0, dyn_k: 1.0, dyn_ms: 0.0, dyn_seen: 0, dyn_skip: 0, dyn_t: 0.0, gfx_eff: gfx, dynq: dynamic::Dynamic::default(), storms_seen: false, topple_buildings: prefs.topple_buildings, atc_voices: prefs.atc_voices, atc_mic: prefs.atc_mic.clone(), casc_keep: [([[0.0; 4]; 4], DVec3::ZERO); 2], casc_ok: 0, casc_res: 0, dyn_cli: args.dynamic.is_some(), prev_plane: Mat4::IDENTITY, plane_box, lamps,
+            frame: 0, fps: 60.0, fps_log: (args.fps_log, Instant::now(), 0, 0.0), paused: false, show_help: false, show_hud: !args.no_hud && prefs.show_hud, hud_cockpit: prefs.hud_cockpit, path_marker: prefs.path_marker, fullscreen: prefs.fullscreen, plan: flightplan::Plan::new(), mouse_yoke: false, yoke: (0.0, 0.0), yoke_thr: 0.0, planner: Default::default(), ap_bar_on: false, warp: 1, ap_alt_seen: (0.0, 0.0), ils_auto: None, prefs_simbrief: prefs.simbrief.clone(), profile: profile::Profile::load(), toasts: Vec::new(), pilot_tab: 0, activity_tab: 0, arcade: args.arcade || prefs.arcade, auto_trim: prefs.auto_trim, goto_open: false, goto_text: String::new(), goto_rx: None,
+            status, status_until: 8.0, shots: args.shots.clone(), crash_at: args.crash_at, boost_at: args.boost_at, stage_at: args.stage_at, engines: args.engines, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_step: None, pad_skip: None, pad_rep: None, pad_home: false, pad_home_age: 0, vcursor: false, vcursor_hold: None, pad_script: pad_script_from_env(), pad_y: false, pad_y_combo: false, pad_held: Vec::new(), pad_note: (String::new(), 0.0), pad_aim: false, pad_live: None, ap: autopilot::Autopilot::default(), ap_off_t: -100.0, ap_script: args.ap_script.clone(), cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
             audio: if args.record.is_some() { Some(audio::Audio::offline()) } else if args.mute { None } else { audio::Audio::new() },
-            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: prefs.sound_on, volume: prefs.volume, snow: args.snow.unwrap_or(prefs.snow), info_open: args.weather_panel, radial: Default::default(), info_page: if args.weather_panel { menu::Page::Weather } else { menu::Page::Flight }, pause_open: false, pause_page: menu::Page::Game, flight: None, logbook: flightlog::Logbook::load(), logbook_saves: !std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench"), pause_at: args.pause_menu, radial_at: args.flight_menu, settings_sec: args.settings.unwrap_or(settings_ui::Section::General), look_sens: prefs.look_sens, invert_look_cockpit: prefs.invert_look_cockpit, invert_look_outside_x: prefs.invert_look_outside_x, invert_look_outside_y: prefs.invert_look_outside_y, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(prefs.cockpit_fov).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
-            g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
+            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: prefs.sound_on, volume: prefs.volume, effects_volume: prefs.effects_volume, music_volume: prefs.music_volume, snow: args.snow.unwrap_or(prefs.snow), info_open: args.weather_panel, radial: Default::default(), info_page: if args.weather_panel { menu::Page::Weather } else { menu::Page::Flight }, pause_open: false, pause_page: menu::Page::Game, flight: None, logbook: flightlog::Logbook::load(), challenge: None, challenge_records: challenge::Records::load(), pending_challenge: args.challenge.as_deref().and_then(challenge::by_id), pending_mission: args.mission.as_deref().and_then(missions::by_id), logbook_saves: !std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench"), pause_at: args.pause_menu, radial_at: args.flight_menu, settings_sec: args.settings.unwrap_or(settings_ui::Section::General), settings_find: String::new(), look_sens: prefs.look_sens, invert_look_cockpit: prefs.invert_look_cockpit, invert_look_outside_x: prefs.invert_look_outside_x, invert_look_outside_y: prefs.invert_look_outside_y, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(prefs.cockpit_fov).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4], flt_t0: std::cell::Cell::new(-1.0), fu_ref: std::cell::Cell::new(-1.0),
+            quit_why: "", g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
             mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
-            sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), airport_note: (String::new(), -100.0), weapon_flash: None, kills: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
-            start_rx: None, loading: None, name_rx: None, last_click: -10.0, n_cars: 0, n_scenery: 0, skyglow: Default::default(), snowmap: Default::default(), snowtrack: Default::default(), birds: birds::Birds::with_flocks(args.flocks.clone()), birds_level: args.birds, contrails: contrails::Contrails::new(), contrail_draw: contrails::DrawData::default(), bird_insts: 0, bird_shape: ("", birds::Shape::default()), gauges: gauges::Gauges::new(&plane, secs.to_bits()), glass, lightning, rain_field: storm::RainField::default(), cam_rain: 0.0, cam_hail: 0.0, snow_field: storm::RainField::default(), cam_snow: start_snow, cam_blow: 0.0, fresh: snow::Fresh::default(), fresh_line: 0.0, storm_adapt: 0.0, city_adapt: 0.0, city_probe: None, plane, weapons,
-            airport_rx: None, hold_spot: None, bench: args.bench.map(Bench::new),
+            sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), weapon_flash: None, kills: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
+            start_rx: None, loading: None, name_rx: None, last_click: -10.0, n_cars: 0, n_scenery: 0, skyglow: Default::default(), snowmap: Default::default(), snowtrack: Default::default(), birds: birds::Birds::with_flocks(args.flocks.clone()), birds_level: args.birds, contrails: contrails::Contrails::new(), contrail_draw: contrails::DrawData::default(), bird_insts: 0, balloons: balloons::Balloons::with_forced(args.balloons_at), turbines: Default::default(), turbines_level: args.turbines, turbine_insts: 0, power: power::Power::new(args.power_data.clone(), args.offline), power_level: args.power_lines, power_drawn: (0, 0), balloons_level: args.balloons, balloon_view: args.balloon_view, bird_shape: ("", birds::Shape::default()), gauges: gauges::Gauges::new(&plane, secs.to_bits()), glass, lightning, rain_field: storm::RainField::default(), cam_rain: 0.0, cam_hail: 0.0, snow_field: storm::RainField::default(), cam_snow: start_snow, cam_blow: 0.0, fresh: snow::Fresh::default(), fresh_line: 0.0, storm_adapt: 0.0, city_adapt: 0.0, city_probe: None, plane, weapons,
+            airport_rx: None, hold_spot: None, bench: args.bench.map(Bench::new), checks: Default::default(), atc: atc::Atc::with_auto(prefs.atc_auto), ptt: Default::default(), ice_note_t: 0.0, rec: Default::default(), replay: None, save_name: String::new(), mission: None, ground: Default::default(), stand_start: false, import_path: String::new(), import_note: String::new(), career: career::Career::load(), career_flight: None, discord_on: prefs.discord, discord: None, discord_since: 0, discord_t: -10.0, ai: Default::default(),
             prefs_lang: args.lang.or(prefs.lang),
             prefs_t: 0.0,
             live: live::Live::new(prefs.live_traffic),
             mp_on: (prefs.multiplayer && !mp_kept_off(args)) || args.mp.is_some(),
             mp_held: prefs.multiplayer && mp_kept_off(args) && args.mp.is_none(),
-            mp_server: args.mp.as_ref().map_or(prefs.mp_server.clone(), |m| m.0.clone()),
+            // the fastest server, always; the command line can still name one.
+            mp_server: args.mp.as_ref().map_or("auto".to_string(), |m| m.0.clone()),
             mp_name: args.mp.as_ref().and_then(|m| m.1.clone()).unwrap_or(prefs.mp_name.clone()),
             mp: None,
             mp_players: Vec::new(),
@@ -268,7 +282,6 @@ impl Game {
             mp_world_total: 0,
             mp_world_known: false,
             mp_dir: None,
-            mp_custom: false,
             mp_list: args.mp_list.iter().cloned().chain(mp::DIRECTORY_URLS.iter().map(|u| u.to_string())).collect(),
             mp_puppets: std::collections::HashMap::new(),
             mp_mirror: args.mp_mirror,
@@ -277,6 +290,8 @@ impl Game {
             mouse_captured: false,
             script_cursor: args.cursor,
             script_clicks: args.clicks.clone(),
+            ui_clicks: ui_clicks_from_env(),
+            ui_release: None,
             hot_press: None,
             wheel_hold: Vec::new(),
             wheel_acc: cockpit::WheelSteps::default(),
@@ -310,6 +325,32 @@ impl Game {
             mcp_throttle: None,
             throttle_axis: None,
         };
+        g.migrate_logbook();
+        if let Some(w) = args.warp {
+            g.warp = w;
+        }
+        if let Some(t) = args.menu_tab.as_deref().map(str::to_lowercase) {
+            let t = t.as_str();
+            g.menu.fly_pick = t == "fly";
+            g.career.view.tab = match t {
+                "jobs" | "board" => career::Tab::Jobs,
+                "training" => career::Tab::Training,
+                "fleet" => career::Tab::Fleet,
+                "company" => career::Tab::Company,
+                "finances" => career::Tab::Finances,
+                _ => career::Tab::Home,
+            };
+            g.pilot_tab = match t {
+                "logbook" | "log" => 1,
+                "achievements" | "badges" => 2,
+                _ => 0,
+            };
+            g.activity_tab = match t {
+                "challenges" => 1,
+                "missions" => 2,
+                _ => 0,
+            };
+        }
         if args.mcp {
             match mcp::rpc::serve(args.mcp_port) {
                 Ok(rx) => g.mcp_calls = Some(rx),
@@ -319,6 +360,12 @@ impl Game {
         std::thread::spawn(|| {
             navdata::Db::get();
         });
+        // opentrack's udp output, when it runs.
+        if !scripted {
+            headtrack::start();
+        }
+        // the microphone push to talk records, as chosen.
+        atc::listen::set_microphone(&g.atc_mic);
         if let Some(r) = &args.route {
             let (lat, lon, _) = geo::pos_to_lla(g.plane.pos);
             let here = (lat.to_degrees(), lon.to_degrees());
@@ -328,6 +375,25 @@ impl Game {
             }
             if g.mode == Mode::Fly {
                 g.plan.begin(here);
+            }
+        }
+        if args.planner.is_some() || args.simbrief.is_some() {
+            g.menu.screen = menu::Screen::Fly;
+            g.open_planner();
+            if let Some(p) = &args.planner {
+                let f: Vec<&str> = p.split(',').map(str::trim).collect();
+                let db = airports::Db::get();
+                if let Some(i) = f.first().and_then(|c| db.find(c)) {
+                    g.choose_airport(i);
+                    g.menu.runway = f.get(2).map(|r| r.to_ascii_uppercase());
+                }
+                g.planner.to = f.get(1).and_then(|c| db.find(c));
+                g.planner.arr_rwy = f.get(3).map(|r| r.to_ascii_uppercase());
+                g.planner_make();
+            }
+            if let Some(u) = &args.simbrief {
+                g.planner.sb_user = u.clone();
+                g.planner_fetch();
             }
         }
         if let Some(plan) = args.minimap_plan { g.minimap.plan = plan; }
@@ -375,23 +441,10 @@ impl Game {
         self.menu.start = match l.start.as_str() {
             "approach" => menu::Start::Approach,
             "overhead" => menu::Start::Overhead,
+            "stand" => menu::Start::Stand,
             _ => menu::Start::Runway,
         };
         self.menu.look_at(l.lat, l.lon, 30_000.0);
-    }
-
-    /// the place and aircraft for the fly again button.
-    pub(crate) fn last_start_label(&self) -> Option<(String, &'static str)> {
-        let l = self.last_start.as_ref()?;
-        let spec = aircraft::by_key(&l.aircraft)?;
-        let place = match (&l.airport, &l.runway, l.start.as_str()) {
-            (Some(a), Some(r), "runway") => format!("{a} {r}"),
-            (Some(a), _, "approach") => t!("game.approach", a),
-            (Some(a), _, _) => a.clone(),
-            (None, _, _) if !l.name.is_empty() => l.name.chars().take(32).collect(),
-            _ => menu::latlon(l.lat, l.lon),
-        };
-        Some((place, spec.name))
     }
 
     /// Fly another aircraft from the next spawn on: its model is built (once
@@ -526,7 +579,7 @@ impl Game {
 
     /// The settings worth keeping, as they are now.
     pub(crate) fn live_settings(&self) -> settings::Settings {
-        settings::Settings { lang: self.prefs_lang, sound_on: self.sound_on, volume: self.volume, cam_mode: self.cam_mode, cockpit_fov: self.cockpit_fov, look_sens: self.look_sens, invert_look_cockpit: self.invert_look_cockpit, invert_look_outside_x: self.invert_look_outside_x, invert_look_outside_y: self.invert_look_outside_y, show_hud: self.show_hud, hud_cockpit: self.hud_cockpit, path_marker: self.path_marker, minimap: self.minimap.visible, landing_guidance: self.minimap.landing_guidance, arcade: self.arcade, topple_buildings: self.topple_buildings, minimap_plan: self.minimap.plan, minimap_heading_up: self.minimap.heading_up, minimap_zoom: self.minimap.zoom, minimap_size: self.minimap.size.x, minimap_height: self.minimap.size.y, map_airports: self.minimap.layers.airports, map_navaids: self.minimap.layers.navaids, taa: self.gfx.taa, fullscreen: self.fullscreen, live_traffic: self.live.enabled(), live_weather: self.wx.live, real_time: self.wx.real_time, snow: self.snow, last: self.last_start.clone(), multiplayer: self.mp_on || self.mp_held, mp_server: self.mp_server.clone(), mp_name: self.mp_name.clone() }
+        settings::Settings { lang: self.prefs_lang, sound_on: self.sound_on, volume: self.volume, effects_volume: self.effects_volume, music_volume: self.music_volume, cam_mode: self.cam_mode, cockpit_fov: self.cockpit_fov, look_sens: self.look_sens, invert_look_cockpit: self.invert_look_cockpit, invert_look_outside_x: self.invert_look_outside_x, invert_look_outside_y: self.invert_look_outside_y, show_hud: self.show_hud, hud_cockpit: self.hud_cockpit, path_marker: self.path_marker, minimap: self.minimap.visible, landing_guidance: self.minimap.landing_guidance, arcade: self.arcade, auto_trim: self.auto_trim, minimap_plan: self.minimap.plan, minimap_heading_up: self.minimap.heading_up, minimap_zoom: self.minimap.zoom, minimap_size: self.minimap.size.x, minimap_height: self.minimap.size.y, map_airports: self.minimap.layers.airports, map_navaids: self.minimap.layers.navaids, taa: self.gfx.taa, fullscreen: self.fullscreen, live_traffic: self.live.enabled(), live_weather: self.challenge.as_ref().map_or(self.wx.live, |a| a.kept.0), real_time: self.challenge.as_ref().map_or(self.wx.real_time, |a| a.kept.1), snow: self.snow, last: self.last_start.clone(), multiplayer: self.mp_on || self.mp_held, mp_server: self.mp_server.clone(), mp_name: self.mp_name.clone(), topple_buildings: self.topple_buildings, atc_voices: self.atc_voices, atc_mic: self.atc_mic.clone(), atc_auto: self.atc.auto, discord: self.discord_on, simbrief: self.prefs_simbrief.clone() }
     }
 
     /// Saves the settings when they have changed (looked at once a second,
@@ -560,13 +613,58 @@ impl Game {
                 menu::seg(ui, &mut cur, l, l.name());
             }
         });
-        if ui.small_button(t!("settings.reload_languages")).on_hover_text(t!("settings.reload_languages_hint")).clicked() {
-            i18n::reload();
-            cur = i18n::lang();
-        }
         if cur != i18n::lang() {
             i18n::set_lang(cur);
             self.prefs_lang = Some(cur);
+        }
+    }
+
+    /// steers the render resolution by gpu frame time to hold the frame rate. drops fast, climbs in
+    /// small steps, and changes rarely since each change remakes the targets and resets the history.
+    pub(crate) fn dyn_res(&mut self) {
+        let g = self.gfx_eff;
+        let Some(ft) = self.r.frame_clock.as_ref() else { return };
+        if !g.dynamic_res || self.record.is_some() || self.bench.is_some() || ft.frames == self.dyn_seen {
+            return;
+        }
+        let new = (ft.frames - self.dyn_seen) as u32;
+        self.dyn_seen = ft.frames;
+        let Some(ms) = ft.last.map(f64::from) else { return };
+        // skip frames right after a change.
+        if self.dyn_skip > 0 {
+            self.dyn_skip = self.dyn_skip.saturating_sub(new);
+            self.dyn_ms = 0.0;
+            return;
+        }
+        let fps = if g.fps_cap > 0 { (g.fps_cap as f64).min(60.0) } else { 60.0 };
+        // with frame generation each drawn frame is shown twice, so half the rate is drawn;
+        // amd's own pass is not in the frame timer, so it keeps more room.
+        let fg = self.r.fg.is_some();
+        let (fps, room) = if fg { (fps / 2.0, 0.82) } else { (fps, 0.92) };
+        // gpu time only, the cpu runs alongside it.
+        let target = 1000.0 / fps * room;
+        // loading spikes count for little.
+        let ms = ms.min(target * 2.0);
+        self.dyn_ms = if self.dyn_ms <= 0.0 { ms } else { self.dyn_ms * 0.92 + ms * 0.08 };
+        let since = self.real - self.dyn_t;
+        let k = self.dyn_k;
+        // pixels cost about k squared, the rest stays.
+        let next = self.dyn_ms * ((k + 0.05) / k).powi(2) as f64;
+        let want = if self.dyn_ms > target * 1.05 && since > 1.0 && k > graphics::DYN_MIN {
+            let k2 = k * (target / self.dyn_ms).sqrt() as f32;
+            ((k2 * 20.0).floor() / 20.0).clamp(k - 0.15, k - 0.05).max(graphics::DYN_MIN)
+        } else if next < target * 0.97 && since > 2.0 && k < 1.0 {
+            (k + 0.05).min(1.0)
+        } else {
+            k
+        };
+        if (want - k).abs() > 1e-3 {
+            log::info!("dynamic resolution: {:.0}% of {:.0}% (gpu {:.1} ms a frame)", want * 100.0, g.render_scale() * 100.0, self.dyn_ms);
+            self.dyn_k = want;
+            self.r.set_scale(g.render_scale() * want);
+            self.dyn_t = self.real;
+            self.dyn_skip = 8;
+            self.dyn_ms = 0.0;
         }
     }
 
@@ -577,14 +675,19 @@ impl Game {
         // (from the player's setting, not the lowered one: dynamic terrain
         // detail must not drop loaded tiles that would then be fetched again)
         self.world.tile_cap = self.gfx.tile_cap();
+        if self.r.low_vram {
+            // city building tiles are 20 to 30 mb each, keep fewer.
+            self.world.tile_cap = self.world.tile_cap.min(450);
+        }
         if self.gfx_applied == Some(g) {
             return;
         }
-        // The streaming budget, from the GPU's memory less what the renderer
-        // holds at the player's resolution (not the lowered one, which comes back up).
-        self.world.set_vram(self.r.vram, self.r.fixed_bytes(self.gfx.render_scale()));
         self.r.set_upscaler(g.upscaler);
-        self.r.set_scale(g.render_scale());
+        self.r.set_framegen(g.framegen);
+        if !g.dynamic_res {
+            self.dyn_k = 1.0;
+        }
+        self.r.set_scale(g.render_scale() * self.dyn_k);
         self.r.set_shadow_res(g.shadow_res());
         self.r.set_vsync(g.vsync);
         self.r.ao = g.ao;
@@ -597,6 +700,12 @@ impl Game {
         self.world.city_k = g.city_k();
         self.world.spare_builds = g.spare_builds();
         self.world.max_build_jobs = g.max_build_jobs();
+        if self.r.low_vram {
+            self.world.spare_builds = self.world.spare_builds.min(4);
+            self.world.max_build_jobs = self.world.max_build_jobs.min(6);
+            // over a big city the buildings alone would fill the card.
+            self.world.build_budget = self.r.vram().map_or(u64::MAX, |(_, b)| b * 2 / 9);
+        }
         self.world.tree_far = g.tree_far();
         self.world.tree_imp_k = g.tree_imp_k();
         self.world.cars = g.car_density();

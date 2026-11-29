@@ -1,4 +1,4 @@
-//! The winit application: the window, its events, and the fonts egui draws with.
+//! The winit application: the window, its events, the scripted pad and clicks, and the fonts egui draws with.
 
 use crate::*;
 
@@ -14,17 +14,31 @@ impl ApplicationHandler for App {
             return;
         }
         progress::step("window");
-        let title = if self.args.bench.is_some() { "Fable Flight: graphics test" } else { "Fable Flight" };
         // full screen unless windowed or scripted.
         let scripted = self.args.headless || self.args.bench.is_some() || std::env::args().any(|a| a == "--shot" || a == "--record");
         let windowed = self.args.windowed.unwrap_or(scripted || !settings::Settings::load().fullscreen);
-        let mut attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(self.args.size.0, self.args.size.1));
+        let title = if self.args.bench.is_some() { "Fable Flight: graphics test" } else { "Fable Flight" };
+        // hidden while the game loads, so no blank window sits there for seconds.
+        let mut attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(self.args.size.0, self.args.size.1)).with_visible(false);
         if !windowed {
             attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
         let window = Arc::new(el.create_window(attrs).expect("window"));
         match Game::new(window, &self.args) {
-            Ok(g) => self.game = Some(g),
+            Ok(mut g) => {
+                // shown once its first frame is drawn.
+                g.frame();
+                // headless runs stay hidden.
+                if !self.args.headless {
+                    g.window.set_visible(true);
+                    // showing it resizes it before the game is there to hear it.
+                    let s = g.window.inner_size();
+                    g.r.resize(s.width, s.height);
+                }
+                g.window.request_redraw();
+                progress::step("ready");
+                self.game = Some(g);
+            }
             Err(e) => {
                 eprintln!("failed to start: {e:#}");
                 el.exit();
@@ -58,6 +72,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 g.end_flight(false);
+                crashlog::exit("window closed");
                 g.keep_settings(true);
                 if !std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench") { g.src.google.save(); }
                 // Dropped here, while the event loop (and with it the Wayland
@@ -67,29 +82,13 @@ impl ApplicationHandler for App {
                 self.game = None;
                 std::process::exit(0);
             }
-            WindowEvent::Resized(s) => g.r.resize(s.width, s.height),
-            WindowEvent::RedrawRequested => {
-                // The OS can also request redraws before our frame deadline.
-                let now = Instant::now();
-                if self.frame_pacer.control_flow(now, g.gfx.fps_cap) != ControlFlow::Poll {
-                    return;
-                }
-                self.frame_pacer.frame_started(now);
-                g.frame();
-                if g.frame == 1 {
-                    progress::step("ready");
-                }
-                if g.quit {
-                    g.end_flight(false);
-                    g.keep_settings(true);
-                    if !std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench") { g.src.google.save(); }
-                    // Worker threads may be mid-download, so the process just
-                    // exits; but the GPU device is torn down first: exiting
-                    // under the driver's shader compiler threads can crash it.
-                    self.game = None;
-                    std::process::exit(0);
-                }
+            WindowEvent::Resized(s) => {
+                // minimised: nothing to draw into.
+                g.r.occluded = s.width == 0 || s.height == 0;
+                g.r.resize(s.width, s.height);
             }
+            WindowEvent::Occluded(hidden) => g.r.occluded = hidden,
+            WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Focused(false) => {
                 g.release_mouse_capture();
                 g.cancel_cockpit_input();
@@ -165,38 +164,13 @@ impl ApplicationHandler for App {
                     g.menu.press = None;
                     return;
                 }
-                let size = g.window.inner_size();
-                let (w, h) = (size.width.max(1) as f64, size.height.max(1) as f64);
                 if state == ElementState::Pressed {
                     if !consumed {
                         g.menu.press = g.last_cursor;
                         g.menu.dragged = 0.0;
                     }
-                } else if let Some((x, y)) = g.menu.press.take() {
-                    // A click (not a drag) chooses the spot; a second click on it starts.
-                    // shift or add mode adds a waypoint.
-                    let shift = g.egui_ctx.input(|i| i.modifiers.shift);
-                    if g.menu.dragged < 6.0 && (g.plan_pick || shift) {
-                        g.plan_add_at(x, y, w, h, 14.0);
-                    } else if g.menu.dragged < 6.0 {
-                        if let Some(i) = g.menu.marker_at(x, y) {
-                            let double = g.real - g.last_click < 0.45;
-                            g.last_click = g.real;
-                            if double && g.menu.airport == Some(i) {
-                                g.begin();
-                            } else {
-                                g.choose_airport(i);
-                            }
-                        } else if let Some((lat, lon)) = g.menu.pick_at(x, y, w, h, 60f64.to_radians()) {
-                            let double = g.real - g.last_click < 0.45;
-                            g.last_click = g.real;
-                            if double && g.menu.pick.is_some() {
-                                g.begin();
-                            } else {
-                                g.pick(lat, lon);
-                            }
-                        }
-                    }
+                } else {
+                    g.globe_release();
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Middle, .. }
@@ -275,16 +249,65 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(g) = &mut self.game {
-            // Answer tool calls even when redraws are delayed; screenshots wait for a frame.
-            g.pump_mcp();
-            let flow = self.frame_pacer.control_flow(Instant::now(), g.gfx.fps_cap);
-            if flow == ControlFlow::Poll {
-                g.window.request_redraw();
-            }
-            event_loop.set_control_flow(flow);
+        let Some(g) = &mut self.game else { return };
+        // Answer tool calls even when redraws are delayed; screenshots wait for a frame.
+        g.pump_mcp();
+        g.discord_tick();
+        let flow = self.frame_pacer.control_flow(Instant::now(), g.gfx.fps_cap);
+        event_loop.set_control_flow(flow);
+        if flow != ControlFlow::Poll {
+            return;
+        }
+        // a hidden window is never asked to redraw.
+        if self.args.headless { self.redraw() } else { g.window.request_redraw() }
+    }
+}
+
+impl App {
+    pub(crate) fn redraw(&mut self) {
+        let Some(g) = self.game.as_mut() else { return };
+        // The OS can also request redraws before our frame deadline.
+        let now = Instant::now();
+        if self.frame_pacer.control_flow(now, g.gfx.fps_cap) != ControlFlow::Poll {
+            return;
+        }
+        self.frame_pacer.frame_started(now);
+        g.frame();
+        if g.quit {
+            crashlog::exit(g.quit_why);
+            g.end_flight(false);
+            g.keep_settings(true);
+            if !std::env::args().any(|a| a == "--headless" || a == "--shot" || a == "--record" || a == "--bench") { g.src.google.save(); }
+            // Worker threads may be mid-download, so the process just
+            // exits; but the GPU device is torn down first: exiting
+            // under the driver's shader compiler threads can crash it.
+            self.game = None;
+            std::process::exit(0);
         }
     }
+}
+
+/// `FABLE_PAD="Down@2;A@2.5"`: gamepad buttons (Up Down Left Right A B X LB RB Menu R3, To:x,y for the cursor, End:pass or End:fail for a lesson) at seconds.
+pub(crate) fn pad_script_from_env() -> Option<Vec<(f64, String)>> {
+    let s = std::env::var("FABLE_PAD").ok()?;
+    let mut v: Vec<(f64, String)> = s.split(';').filter_map(|c| c.trim().split_once('@').and_then(|(b, t)| Some((t.parse().ok()?, b.to_string())))).collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(v)
+}
+
+/// `FABLE_UI_CLICKS="x,y@sec;x,y@sec"`, in the order they come.
+pub(crate) fn ui_clicks_from_env() -> Vec<(f64, egui::Pos2)> {
+    let Ok(s) = std::env::var("FABLE_UI_CLICKS") else { return Vec::new() };
+    let mut v: Vec<(f64, egui::Pos2)> = s
+        .split(';')
+        .filter_map(|c| {
+            let (xy, t) = c.trim().split_once('@')?;
+            let (x, y) = xy.split_once(',')?;
+            Some((t.parse().ok()?, egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?)))
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v
 }
 
 /// The UI library ships no fonts of its own here, so borrow the system's.

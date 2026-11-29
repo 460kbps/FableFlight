@@ -117,7 +117,8 @@ impl Game {
         let sk = if jet { 0.45 } else { 1.0 };
         let params = audio::Params {
             live: if live { 1.0 } else { 0.0 },
-            master: if self.sound_on { self.volume } else { 0.0 },
+            master: if self.sound_on { self.volume * self.effects_volume } else { 0.0 },
+            music: if self.sound_on && in_menu { self.volume * self.music_volume } else { 0.0 },
             rpm: (p.prop_rate * 60.0 / std::f64::consts::TAU) as f32,
             power: p.power as f32,
             throttle: p.throttle as f32,
@@ -130,6 +131,7 @@ impl Game {
             fighter: match p.spec.sound { aircraft::Sound::Fighter => 1.0, aircraft::Sound::Turbojet => 2.0, _ => 0.0 },
             burner: p.burner as f32,
             four: if matches!(&p.spec.engine, aircraft::Engine::Fan(f) if f.n >= 4) { 1.0 } else { 0.0 },
+            turboprop: if matches!(p.spec.sound, aircraft::Sound::Turboprop) { 1.0 } else { 0.0 },
             rocket: if matches!(p.spec.sound, aircraft::Sound::Rocket) { p.n1 as f32 } else { 0.0 },
             air: (plane::density(geo::pos_to_lla(p.pos).2) / plane::RHO0) as f32,
             g_load: p.g_load as f32,

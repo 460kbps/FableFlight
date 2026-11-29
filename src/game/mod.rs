@@ -4,12 +4,14 @@
 mod setup;
 mod scene;
 mod flow;
+mod challenge;
 mod multiplayer;
 mod hotspots;
 mod input;
 mod ap;
 mod pages;
 mod combat;
+mod obstacles;
 mod sound;
 mod frame;
 mod start_menu;

@@ -22,6 +22,10 @@ pub(crate) struct Args {
     pub(crate) place: Option<String>,
     /// a route to start with.
     pub(crate) route: Option<String>,
+    /// `--planner FROM,TO[,RWY,RWY]`: the start screen opens on the flight planner with that route made.
+    pub(crate) planner: Option<String>,
+    /// `--simbrief USER`: the planner imports that pilot's latest simbrief plan.
+    pub(crate) simbrief: Option<String>,
     pub(crate) max_zoom: u8,
     pub(crate) hour: f64,
     pub(crate) clouds: f32,
@@ -33,6 +37,20 @@ pub(crate) struct Args {
     pub(crate) birds: Option<graphics::Level>,
     /// --flock KIND,KM[,BEARING[,AGL]]: a flock that far from the start (repeatable)
     pub(crate) flocks: Vec<(birds::Kind, f64, f64, Option<f64>)>,
+    /// --balloons off|low|medium|high: hot-air balloons for this run (balloons.rs)
+    pub(crate) balloons: Option<graphics::Level>,
+    /// --turbines off|low|medium|high: wind turbines for this run (turbines.rs)
+    pub(crate) turbines: Option<graphics::Level>,
+    /// --power-lines off|low|medium|high: power lines for this run (power.rs)
+    pub(crate) power_lines: Option<graphics::Level>,
+    /// --power-data DIR_OR_URL: where the power line bundles come from
+    pub(crate) power_data: Option<String>,
+    /// --balloons-at KM,BEARING[,N[,AGL]]: a group of balloons up there now
+    pub(crate) balloons_at: Option<(f64, f64, u32, Option<f64>)>,
+    /// --balloon-view YAW,PITCH,DIST,HEIGHT: the outside camera on the
+    /// nearest balloon instead of the aircraft (degrees from north and above
+    /// the horizon, metres away, aimed that high above its basket floor)
+    pub(crate) balloon_view: Option<[f64; 4]>,
     /// --squall-at: (km, bearing, length km) of squall lines
     pub(crate) squall_at: Vec<(f64, f64, f64)>,
     /// km,bearing: where the rain deck's area is centred, from the spawn
@@ -44,6 +62,9 @@ pub(crate) struct Args {
     pub(crate) haze: Option<f32>,
     pub(crate) day: Option<f64>,
     pub(crate) weather_panel: bool,
+    pub(crate) challenge: Option<String>,
+    /// a tutorial, checkride or mission to fly from the start (missions.rs ids)
+    pub(crate) mission: Option<String>,
     /// real weather on for this run (else the saved setting, off when the command line sets the weather)
     pub(crate) live_weather: bool,
     /// print where it is storming now (weather radar) and quit
@@ -88,6 +109,8 @@ pub(crate) struct Args {
     pub(crate) ship: bool,
     /// game time stands still for this many wall-clock seconds at the start (tiles stream in)
     pub(crate) hold: f64,
+    /// --warp N: time acceleration under the autopilot from the start (tests).
+    pub(crate) warp: Option<u8>,
     pub(crate) size: (u32, u32),
     /// forced window or full screen.
     pub(crate) windowed: Option<bool>,
@@ -137,6 +160,8 @@ pub(crate) struct Args {
     pub(crate) hangar: Option<(hangar_ui::Tab, Option<String>)>,
     /// the start menu's screen to open on (`--menu-screen`)
     pub(crate) menu_screen: Option<menu::Screen>,
+    /// the tab of that screen (`--menu-screen career:jobs`), for screenshots.
+    pub(crate) menu_tab: Option<String>,
     /// a start position was given (--lat, --lon, --place): the globe opens on it
     pub(crate) pos_set: bool,
     /// start at an airport (ICAO or IATA code), on a runway or on approach
@@ -168,7 +193,7 @@ pub(crate) struct Args {
     pub(crate) mcp_port: u16,
 }
 
-pub(crate) const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures[@SECONDS]] [--settings general|graphics|sound|camera|controls|map] [--airport CODE [--runway 28L] [--approach]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--full-map] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--no-scenery] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
+pub(crate) const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--balloons off|low|medium|high] [--balloons-at KM,BEARING[,N[,AGL_M]]] [--balloon-view YAW,PITCH,DIST,HEIGHT] [--turbines off|low|medium|high] [--power-lines off|low|medium|high] [--power-data DIR_OR_URL] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures|logbook[@SECONDS]] [--settings general|graphics|sound|camera|controls|map] [--airport CODE [--runway 28L] [--approach]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--simbrief USER_OR_ID] [--challenge first|crosswind|night|mountain|rain|short|jumbo|paro] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--atc-install] [--framegen-install] [--full-map] [--no-scenery] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
 
 pub(crate) fn parse_args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
@@ -194,6 +219,8 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         heading: 95.0,
         place: None,
         route: None,
+        planner: None,
+        simbrief: None,
         max_zoom: 17,
         hour: 16.6,
         clouds: 0.5,
@@ -201,6 +228,12 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         storm_at: Vec::new(),
         birds: None,
         flocks: Vec::new(),
+        balloons: None,
+        balloons_at: None,
+        turbines: None,
+        power_lines: None,
+        power_data: None,
+        balloon_view: None,
         squall_at: Vec::new(),
         rain_at: None,
         time_rate: None,
@@ -209,6 +242,8 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         haze: None,
         day: None,
         weather_panel: false,
+        challenge: None,
+        mission: None,
         live_weather: false,
         find_storms: false,
         vsync: true,
@@ -241,6 +276,7 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         engines: None,
         ship: false,
         hold: 0.0,
+        warp: None,
         size: (1600, 900),
         windowed: None,
         imagery: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}".into(),
@@ -262,6 +298,7 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         settings: None,
         hangar: None,
         menu_screen: None,
+        menu_tab: None,
         pos_set: false,
         airport: None,
         runway: None,
@@ -360,7 +397,9 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
             "--menu-screen" => {
                 // the start menu's screen: main (the default), fly (the globe), aircraft, settings
                 let s = req(flag, i)?;
-                a.menu_screen = Some(menu::Screen::parse(s).ok_or_else(|| format!("{flag}: expected main, fly, aircraft or settings, got '{s}'"))?);
+                let (s, tab) = s.split_once(':').map_or((s, None), |(a, b)| (a, Some(b.to_string())));
+                a.menu_screen = Some(menu::Screen::parse(s).ok_or_else(|| format!("{flag}: expected main, fly, aircraft, settings, logbook, career or activities, got '{s}'"))?);
+                a.menu_tab = tab;
                 a.menu.get_or_insert(true);
             }
             "--no-menu" => {
@@ -396,6 +435,14 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
             "--agl" => a.agl = Some(req_num(flag, i)?),
             "--heading" => a.heading = req_num(flag, i)?,
             "--route" => a.route = Some(req(flag, i)?.to_string()),
+            "--planner" => {
+                a.planner = Some(req(flag, i)?.to_string());
+                a.menu.get_or_insert(true);
+            }
+            "--simbrief" => {
+                a.simbrief = Some(req(flag, i)?.to_string());
+                a.menu.get_or_insert(true);
+            }
             "--place" => {
                 a.place = Some(req(flag, i)?.to_string());
                 a.pos_set = true;
@@ -408,6 +455,31 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
             "--birds" => {
                 let s = req(flag, i)?;
                 a.birds = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--balloons" => {
+                let s = req(flag, i)?;
+                a.balloons = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--power-lines" => {
+                let s = req(flag, i)?;
+                a.power_lines = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--power-data" => {
+                let s = req(flag, i)?;
+                // (A folder: as an absolute path, a URL: ending with a slash.)
+                a.power_data = Some(if s.starts_with("http") { if s.ends_with('/') { s.to_string() } else { format!("{s}/") } } else { std::fs::canonicalize(s).map(|p| p.display().to_string()).unwrap_or_else(|_| s.to_string()) });
+            }
+            "--turbines" => {
+                let s = req(flag, i)?;
+                a.turbines = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--balloon-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.balloon_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--balloons-at" => {
+                let v = req_nums(flag, i, 2, 4)?;
+                a.balloons_at = Some((v[0], v[1], v.get(2).map_or(12, |n| n.clamp(1.0, 200.0) as u32), v.get(3).copied()));
             }
             "--flock" => {
                 let s = req(flag, i)?;
@@ -466,6 +538,8 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
             }
             "--haze" => a.haze = Some(req_num(flag, i)? as f32),
             "--day" => a.day = Some(req_num(flag, i)?),
+            "--challenge" => a.challenge = Some(req(flag, i)?.to_string()),
+            "--mission" => a.mission = Some(req(flag, i)?.to_string()),
             "--weather" => {
                 // a preset name (clear, fair, hazy, overcast, windy, storm), or on its own: open the weather panel
                 match v.get(i + 1).filter(|s| !s.starts_with("--")) {
@@ -516,6 +590,7 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
                 used = 1;
             }
             "--hold" => a.hold = req_num(flag, i)?,
+            "--warp" => a.warp = Some(req_num(flag, i)?.clamp(1.0, 16.0) as u8),
             "--damage" => a.damage = Some(req(flag, i)?.to_string()),
             "--flight-menu" => a.flight_menu = Some(req_num(flag, i)?),
             "--pause-menu" => {
@@ -702,6 +777,11 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
                 a.no_hud = true;
                 used = 1;
             }
+            "--no-aircraft" => {
+                // (read by `no_aircraft`): the scenery alone in --shot pictures
+                a.no_hud = true;
+                used = 1;
+            }
             "--fuel" => a.fuel = Some(req_num(flag, i)?.clamp(0.0, 1.0)),
             "--arcade" => {
                 a.arcade = true;
@@ -807,6 +887,12 @@ pub(crate) fn mp_kept_off(a: &Args) -> bool {
 pub(crate) fn still_mode() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::args().any(|a| a == "--still"))
+}
+
+/// `--no-aircraft`: frames of the scenery alone (the menu's pictures), the aircraft not drawn.
+pub(crate) fn no_aircraft() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::args().any(|a| a == "--no-aircraft"))
 }
 
 #[cfg(test)]

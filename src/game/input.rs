@@ -1,4 +1,4 @@
-//! Flying controls and keys: keyboard, gamepad, joystick and mouse yoke into `Controls`, the key bindings, and egui's input.
+//! Flying controls and keys: keyboard, gamepad, joystick and mouse yoke into `Controls`, the gamepad's virtual cursor and scripted presses, clicks on the globe, the key bindings, and egui's input.
 
 use crate::*;
 
@@ -19,6 +19,7 @@ impl Game {
             boost: k(KeyCode::Space) && (self.arcade || self.spec.real_boost()),
             reverse: k(KeyCode::KeyZ),
             throttle_set: None,
+            reheat_set: None,
             starter: k(KeyCode::KeyO),
         };
         let mix = ax(k(KeyCode::PageUp), k(KeyCode::PageDown));
@@ -31,12 +32,17 @@ impl Game {
         }
         let trim = ax(k(KeyCode::Numpad1), k(KeyCode::Numpad7));
         if trim != 0.0 && self.mode == Mode::Fly && !self.pause_open && !self.crashed {
-            self.plane.trim = (self.plane.trim + trim * 0.035 * dt).clamp(-0.05, 0.24);
+            self.plane.trim_by(trim * dt);
         }
         self.mouse_stick(&mut c);
         self.gamepad(dt, &mut c);
         self.joystick(&mut c);
         self.autopilot(dt, &mut c);
+        // the tug steers the nose wheel while it pushes.
+        if let Some(p) = self.ground.push.filter(|p| !p.stopped) {
+            c.yaw = p.steer;
+            c.brake = false;
+        }
         c.brake |= self.plane.parking_brake;
         if let Some(t) = self.crash_at {
             if self.real > t && !self.crashed {
@@ -103,6 +109,10 @@ impl Game {
     pub(crate) fn gamepad(&mut self, dt: f64, c: &mut Controls) {
         use gilrs::{Axis, Button, EventType};
         padmap::publish(&self.binds.pad);
+        if self.pad_script.is_some() {
+            self.scripted_pad();
+            return;
+        }
         let Some(g) = self.gilrs.as_mut() else { return };
         let (mut pressed, mut released, mut relayout) = (Vec::new(), Vec::new(), false);
         // A joystick capture (Settings › Controls › Buttons, Axes) takes every device but the pads.
@@ -233,15 +243,7 @@ impl Game {
         }
         // Where the pad's buttons go: the globe, the pause menu, the flight
         // panel (which then has the d-pad, A, B and the bumpers), or the aircraft.
-        let nav = if self.mode == Mode::Menu {
-            Nav::Globe
-        } else if self.pause_open {
-            Nav::Pause
-        } else if self.info_open || self.radial.open {
-            Nav::Panel
-        } else {
-            Nav::Off
-        };
+        let nav = nav_of(self.mode, self.pause_open, self.info_open || self.radial.open || self.mission.as_ref().is_some_and(|r| r.done || r.failed.is_some()));
         // Each thumbstick's dead zone (Settings › Controls › Gamepad), the rest
         // of the travel rescaled so there is no step out of it.
         let pm = &self.binds.pad;
@@ -284,7 +286,23 @@ impl Game {
         let dirs = [(Button::DPadUp, egui::Key::ArrowUp), (Button::DPadDown, egui::Key::ArrowDown), (Button::DPadLeft, egui::Key::ArrowLeft), (Button::DPadRight, egui::Key::ArrowRight)];
         let mut held = dirs.iter().find(|(b, _)| pad.is_pressed(*b)).map(|d| d.1);
         let (lx, ly) = (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY));
-        let stick_nav = nav == Nav::Pause || (nav == Nav::Globe && !globe);
+        let stick_nav = !self.vcursor && (nav == Nav::Pause || (nav == Nav::Globe && !globe));
+        // the virtual cursor: the right stick moves it, the left too in the menus.
+        if self.vcursor {
+            let size = self.window.inner_size();
+            let (w, h) = (size.width.max(1) as f64, size.height.max(1) as f64);
+            let sq = |v: f64| v * v.abs();
+            let (mut vx, mut vy) = (sq(dzr(right.0)), -sq(dzr(right.1)));
+            if matches!(nav, Nav::Globe | Nav::Pause) {
+                vx += sq(dzl(lx));
+                vy -= sq(dzl(ly));
+            }
+            let (x, y) = self.cursor.unwrap_or((w * 0.5, h * 0.5));
+            let k = 0.9 * h * dt;
+            let p = ((x + vx * k).clamp(0.0, w - 1.0), (y + vy * k).clamp(0.0, h - 1.0));
+            (self.cursor, self.script_cursor) = (Some(p), Some(p));
+            self.pad_aim = false;
+        }
         if held.is_none() && stick_nav && lx.abs().max(ly.abs()) > 0.6 {
             held = Some(if ly.abs() > lx.abs() { if ly > 0.0 { egui::Key::ArrowUp } else { egui::Key::ArrowDown } } else if lx > 0.0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft });
         }
@@ -338,8 +356,8 @@ impl Game {
         }
         // The right stick scrolls the menus and the flight panel: squared,
         // for slow reading near the centre, fast at full tilt.
-        padui::set_scroll(if nav == Nav::Off { 0.0 } else { (ry * ry.abs() * 1600.0 * dt) as f32 });
-        if globe {
+        padui::set_scroll(if nav == Nav::Off || self.vcursor { 0.0 } else { (ry * ry.abs() * 1600.0 * dt) as f32 });
+        if globe && !self.vcursor {
             // Left stick turns the globe (squared, for a fine touch), the triggers zoom.
             let h = self.window.inner_size().height.max(1) as f64;
             let sq = |v: f64| v * v.abs();
@@ -359,7 +377,7 @@ impl Game {
         c.throttle = (c.throttle + self.pad.throttle).clamp(-1.0, 1.0);
 
         // (With the flight panel open the right stick scrolls it instead.)
-        if flying && nav != Nav::Panel && self.cam_mode != settings::TAIL_VIEW {
+        if flying && nav != Nav::Panel && self.cam_mode != settings::TAIL_VIEW && !self.vcursor {
             // Right stick: look around, as fast as a quick head turn at full deflection.
             // Pushed right the view swings right, in the cockpit and outside.
             let (sx, sy) = self.look_signs();
@@ -369,14 +387,26 @@ impl Game {
             self.cam_pitch = (self.cam_pitch - look_y * rate * 0.8 * sy).clamp(-1.2, 1.4);
         }
         // Looking or flying with the pad: the middle of the view aims at the cockpit's controls.
-        if look_x != 0.0 || look_y != 0.0 || self.pad.pitch != 0.0 || self.pad.roll != 0.0 || !pressed.is_empty() {
+        if !self.vcursor && (look_x != 0.0 || look_y != 0.0 || self.pad.pitch != 0.0 || self.pad.roll != 0.0 || !pressed.is_empty()) {
             self.pad_aim = true;
         }
 
         // Y held before this frame, or pressed in it: what the buttons pressed now mean.
         let y_now = self.pad_y || pressed.contains(&Button::North);
         for &b in &pressed {
+            // with the cursor on, A clicks where it points and the bumpers turn a cockpit knob under it.
+            if self.vcursor && !modifier && b == Button::South {
+                self.vcursor_press(true);
+                continue;
+            }
+            if self.vcursor && !modifier && nav == Nav::Off && matches!(b, Button::LeftTrigger | Button::RightTrigger) && self.hotspot_under_mouse().is_some() {
+                self.hot_wheel(if b == Button::RightTrigger { 1.0 } else { -1.0 });
+                continue;
+            }
             self.pad_button(nav, b, modifier);
+        }
+        if released.contains(&Button::South) {
+            self.vcursor_press(false);
         }
         self.pad_fly_buttons(nav, &down, &pressed, y_now);
         // Y on its own, let go without having been used with another button.
@@ -413,8 +443,10 @@ impl Game {
         let mut taps: Vec<&'static str> = Vec::new();
         if matches!(nav, Nav::Off | Nav::Panel) && self.mode == Mode::Fly && !self.pause_open {
             let map = &self.binds.pad;
-            // The flight panel keeps A, B, the d-pad and the bumpers while it is open.
-            let panel = |c: Chord| nav == Nav::Panel && !c.y && matches!(c.btn, PadBtn::A | PadBtn::B | PadBtn::LB | PadBtn::RB | PadBtn::Up | PadBtn::Down | PadBtn::Left | PadBtn::Right);
+            let cursor = self.vcursor;
+            // The flight panel keeps A, B, the d-pad and the bumpers while it is open,
+            // and the virtual cursor keeps A and the bumpers.
+            let panel = |c: Chord| (nav == Nav::Panel && !c.y && matches!(c.btn, PadBtn::A | PadBtn::B | PadBtn::LB | PadBtn::RB | PadBtn::Up | PadBtn::Down | PadBtn::Left | PadBtn::Right)) || (cursor && !c.y && matches!(c.btn, PadBtn::A | PadBtn::LB | PadBtn::RB));
             // While Y is held a button with a Y binding does that, not its own.
             let live = |c: Chord, held: bool| held && c != padmap::Y_ALONE && !panel(c) && if c.y { y } else { !(y && map.has_y(c.btn)) };
             for (id, c) in map.bound() {
@@ -486,6 +518,10 @@ impl Game {
                 self.flight_menu_key();
                 None
             }
+            Does::Cursor => {
+                self.toggle_vcursor();
+                None
+            }
             Does::Key(k) => {
                 self.key(k);
                 if held {
@@ -531,7 +567,13 @@ impl Game {
             if let Some(t) = self.mcp_throttle {
                 c.throttle_set = Some(t);
             } else if c.throttle == 0.0 {
-                c.throttle_set = Some(t);
+                // with real reheat the top of the lever's travel is the afterburner range.
+                if self.spec.real_boost() {
+                    c.throttle_set = Some((t / AB_GATE).min(1.0));
+                    c.reheat_set = Some(((t - AB_GATE) / (1.0 - AB_GATE)).max(0.0));
+                } else {
+                    c.throttle_set = Some(t);
+                }
             }
         } else {
             self.throttle_axis = None;
@@ -613,7 +655,9 @@ impl Game {
     /// A gamepad button pressed, for whatever it works at the moment.
     pub(crate) fn pad_button(&mut self, nav: Nav, b: gilrs::Button, modifier: bool) {
         use gilrs::Button;
+        let cursor_btn = self.binds.pad.chord("virtual_cursor").is_some_and(|c| !c.y && c.btn.gilrs() == b);
         match (nav, b) {
+            (Nav::Globe | Nav::Pause, _) if cursor_btn && !modifier => self.toggle_vcursor(),
             // The start menu. Everywhere A presses what is picked out and B
             // steps back towards the main menu. On the globe Menu takes off
             // and X starts at the crosshair; on the settings and aircraft
@@ -622,8 +666,13 @@ impl Game {
             (Nav::Globe, Button::East) => self.menu_back(),
             (Nav::Globe, Button::Start) if self.menu.screen == menu::Screen::Fly => self.begin(),
             (Nav::Globe, Button::West) if self.menu.screen == menu::Screen::Fly => self.pad_pick_centre(),
-            (Nav::Globe, Button::LeftTrigger | Button::RightTrigger) if self.menu.screen == menu::Screen::Settings => {
-                self.settings_sec = self.settings_sec.cycle(b == Button::RightTrigger);
+            (Nav::Globe, Button::LeftTrigger | Button::RightTrigger | Button::LeftTrigger2 | Button::RightTrigger2) if self.menu.screen == menu::Screen::Settings => {
+                self.settings_sec = self.settings_sec.cycle(matches!(b, Button::RightTrigger | Button::RightTrigger2));
+                self.pad_home = true;
+            }
+            (Nav::Globe, Button::LeftTrigger | Button::RightTrigger | Button::LeftTrigger2 | Button::RightTrigger2) if matches!(self.menu.screen, menu::Screen::Career | menu::Screen::Logbook | menu::Screen::Activities) => {
+                let d: i32 = if matches!(b, Button::RightTrigger | Button::RightTrigger2) { 1 } else { -1 };
+                self.egui_ctx.data_mut(|m| m.insert_temp(egui::Id::unique("page_turn"), d));
                 self.pad_home = true;
             }
             (Nav::Globe, Button::LeftTrigger | Button::RightTrigger) if self.menu.screen == menu::Screen::Aircraft => {
@@ -641,8 +690,8 @@ impl Game {
             }
             (Nav::Pause, Button::Start | Button::East) => self.set_pause_menu(false),
             (Nav::Pause, Button::South) => self.pad_key(egui::Key::Enter),
-            (Nav::Pause, Button::LeftTrigger | Button::RightTrigger) if self.pause_page == menu::Page::Settings => {
-                self.settings_sec = self.settings_sec.cycle(b == Button::RightTrigger);
+            (Nav::Pause, Button::LeftTrigger | Button::RightTrigger | Button::LeftTrigger2 | Button::RightTrigger2) if self.pause_page == menu::Page::Settings => {
+                self.settings_sec = self.settings_sec.cycle(matches!(b, Button::RightTrigger | Button::RightTrigger2));
                 self.pad_home = true;
             }
             (Nav::Pause, _) => {}
@@ -666,25 +715,168 @@ impl Game {
         }
     }
 
+    /// the pad's virtual cursor on or off; it starts where the mouse was, else in the middle.
+    pub(crate) fn toggle_vcursor(&mut self) {
+        self.vcursor_press(false);
+        self.vcursor = !self.vcursor;
+        if self.vcursor {
+            let s = self.window.inner_size();
+            let p = self.cursor.unwrap_or((s.width as f64 * 0.5, s.height as f64 * 0.5));
+            (self.cursor, self.script_cursor) = (Some(p), Some(p));
+            self.pad_aim = false;
+        } else {
+            self.script_cursor = None;
+        }
+    }
+
+    /// A with the virtual cursor, down or up: a click where it points, on
+    /// the ui, a cockpit control (held while A is) or the globe.
+    pub(crate) fn vcursor_press(&mut self, down: bool) {
+        let Some((x, y)) = self.cursor else { return };
+        let ppp = self.egui_ctx.pixels_per_point() as f64;
+        let pos = egui::pos2((x / ppp) as f32, (y / ppp) as f32);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        if down {
+            if !self.vcursor {
+                return;
+            }
+            // the world only takes it where nothing of the ui is: a cockpit control, or the globe.
+            let over = self.egui_ctx.is_pointer_over_egui();
+            let ui = over || if self.mode == Mode::Fly { self.hotspot_under_mouse().is_none() } else { self.menu.screen != menu::Screen::Fly };
+            if ui {
+                self.pad_events.push(button(true));
+            } else if self.mode == Mode::Fly && self.hotspot_under_mouse().is_some() {
+                self.hot_click(true);
+            } else if self.mode == Mode::Menu && self.menu.screen == menu::Screen::Fly {
+                self.menu.press = Some((x, y));
+                self.menu.dragged = 0.0;
+            }
+            self.vcursor_hold = Some(ui);
+        } else {
+            match self.vcursor_hold.take() {
+                Some(true) => self.pad_events.push(button(false)),
+                Some(false) if self.hot_press.is_some() => self.hot_click(false),
+                Some(false) if self.mode == Mode::Menu => self.globe_release(),
+                _ => {}
+            }
+        }
+    }
+
+    /// the left button let go on the globe: a click (not a drag) chooses the
+    /// spot, a second click on it starts; shift or add mode adds a waypoint,
+    /// and with the planner open an airport fills the departure, then the arrival.
+    pub(crate) fn globe_release(&mut self) {
+        let Some((x, y)) = self.menu.press.take() else { return };
+        if self.menu.dragged >= 6.0 {
+            return;
+        }
+        let size = self.window.inner_size();
+        let (w, h) = (size.width.max(1) as f64, size.height.max(1) as f64);
+        let shift = self.egui_ctx.input(|i| i.modifiers.shift);
+        if shift || (self.planner.open && self.planner.pick_on_globe) {
+            self.plan_add_at(x, y, w, h, 14.0);
+        } else if self.planner.open {
+            if let Some(i) = self.menu.marker_at(x, y) {
+                self.planner_click_airport(i);
+            }
+        } else if let Some(i) = self.menu.marker_at(x, y) {
+            let double = self.real - self.last_click < 0.45;
+            self.last_click = self.real;
+            if double && self.menu.airport == Some(i) {
+                self.begin();
+            } else {
+                self.choose_airport(i);
+            }
+        } else if let Some((lat, lon)) = self.menu.pick_at(x, y, w, h, 60f64.to_radians()) {
+            let double = self.real - self.last_click < 0.45;
+            self.last_click = self.real;
+            if double && self.menu.pick.is_some() {
+                self.begin();
+            } else {
+                self.pick(lat, lon);
+            }
+        }
+    }
+
+    /// what the gamepad's buttons work at the moment, besides flying.
+    pub(crate) fn nav(&self) -> Nav {
+        nav_of(self.mode, self.pause_open, self.info_open || self.radial.open || self.mission_over())
+    }
+
+    /// the scripted pad (`FABLE_PAD`): its buttons as they come due, as a real pad's presses.
+    pub(crate) fn scripted_pad(&mut self) {
+        use gilrs::Button;
+        padui::set_active(true);
+        let Some(script) = self.pad_script.as_mut() else { return };
+        let due: Vec<String> = script.iter().take_while(|p| self.real >= p.0).map(|p| p.1.clone()).collect();
+        script.drain(..due.len());
+        for b in due {
+            let nav = self.nav();
+            match b.as_str() {
+                "Up" => self.pad_key(egui::Key::ArrowUp),
+                "Down" => self.pad_key(egui::Key::ArrowDown),
+                "Left" => self.pad_key(egui::Key::ArrowLeft),
+                "Right" => self.pad_key(egui::Key::ArrowRight),
+                // (let go a moment later, as a thumb does: egui wants press and release in different passes.)
+                "A" if self.vcursor => {
+                    self.vcursor_press(true);
+                    let up = self.real + 0.1;
+                    if let Some(sc) = self.pad_script.as_mut() {
+                        sc.insert(0, (up, "A-up".into()));
+                    }
+                }
+                "A-up" => self.vcursor_press(false),
+                // the lesson flown ends there, passed or not, for shots of its result.
+                "End:pass" | "End:fail" => {
+                    if let Some(r) = self.mission.as_mut() {
+                        if b == "End:pass" {
+                            r.done = true;
+                        } else {
+                            r.failed = Some(tr_en("The aircraft crashed.").into());
+                        }
+                    }
+                }
+                "A" => self.pad_button(nav, Button::South, false),
+                "R3" if nav == Nav::Off || nav == Nav::Panel => {
+                    self.pad_do("virtual_cursor", false);
+                }
+                "R3" => self.pad_button(nav, Button::RightThumb, false),
+                // where the stick has taken the cursor, in window pixels.
+                to if to.starts_with("To:") => {
+                    let p: Vec<f64> = to[3..].split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, y] = p[..] {
+                        (self.cursor, self.script_cursor) = (Some((x, y)), Some((x, y)));
+                    }
+                }
+                "B" => self.pad_button(nav, Button::East, false),
+                "X" => self.pad_button(nav, Button::West, false),
+                "LB" => self.pad_button(nav, Button::LeftTrigger, false),
+                "RB" => self.pad_button(nav, Button::RightTrigger, false),
+                "Menu" => self.pad_button(nav, Button::Start, false),
+                _ => log::warn!("FABLE_PAD: no button {b}"),
+            }
+        }
+    }
+
     /// A key for the menus from the gamepad (d-pad arrows, A as Enter). With
-    /// nothing picked out yet it picks out the screen's first choice instead;
-    /// in a text box the arrows move on rather than along the text.
+    /// nothing picked out yet it picks out the screen's first choice instead.
+    /// the d-pad moves by where the widgets are (`padui::step`), except left
+    /// and right on a slider, which move the slider.
     pub(crate) fn pad_key(&mut self, key: egui::Key) {
         if self.egui_ctx.memory(|m| m.focused()).is_none() {
             self.pad_home = true;
             return;
         }
         let dir = match key {
-            egui::Key::ArrowUp => Some(egui::FocusDirection::Up),
-            egui::Key::ArrowDown => Some(egui::FocusDirection::Down),
-            egui::Key::ArrowLeft => Some(egui::FocusDirection::Left),
-            egui::Key::ArrowRight => Some(egui::FocusDirection::Right),
+            egui::Key::ArrowUp => Some(padui::Dir::Up),
+            egui::Key::ArrowDown => Some(padui::Dir::Down),
+            egui::Key::ArrowLeft => Some(padui::Dir::Left),
+            egui::Key::ArrowRight => Some(padui::Dir::Right),
             _ => None,
         };
         if let Some(d) = dir {
-            self.pad_skip = Some((d, 0, 0));
-            if self.egui_ctx.text_edit_focused() {
-                self.pad_move = Some(d);
+            if !(matches!(d, padui::Dir::Left | padui::Dir::Right) && padui::sideways(&self.egui_ctx)) {
+                self.pad_step = Some(d);
                 return;
             }
         }
@@ -700,14 +892,13 @@ impl Game {
         } else if let Some((lat, lon)) = self.menu.pick_at(x, y, w, h, 60f64.to_radians()) {
             self.plan.push_point(lat, lon);
         }
-        self.plan_msg.clear();
     }
 
     /// The globe: start at the airport or the spot under the crosshair.
     pub(crate) fn pad_pick_centre(&mut self) {
         let size = self.window.inner_size();
         let (w, h) = (size.width.max(1) as f64, size.height.max(1) as f64);
-        if self.plan_pick {
+        if self.planner.open && self.planner.pick_on_globe {
             self.plan_add_at(w * 0.5, h * 0.5, w, h, 28.0 * self.egui_ctx.pixels_per_point() as f64);
             return;
         }
@@ -776,7 +967,7 @@ impl Game {
             KeyCode::KeyR if self.arcade || self.crashed => self.respawn_here(),
             KeyCode::KeyR => self.arcade_only(t!("game.respawning_in_flight")),
             KeyCode::KeyC => self.next_view(),
-            KeyCode::F8 => self.toggle_mouse_yoke(),
+            KeyCode::Backslash => self.toggle_mouse_yoke(),
             KeyCode::F6 if !self.crashed => self.toggle_tail_view(),
             KeyCode::KeyF if !self.crashed => self.plane.set_flaps(1),
             KeyCode::KeyV if !self.crashed => self.plane.set_flaps(-1),
@@ -839,6 +1030,21 @@ impl Game {
             KeyCode::KeyH if self.cam_mode == 1 => self.hud_cockpit = !self.hud_cockpit,
             KeyCode::KeyH => self.show_hud = !self.show_hud,
             KeyCode::Backquote => self.minimap.visible = !self.minimap.visible,
+            KeyCode::F7 if !self.spec.is_jet() => {
+                self.plane.carb_heat = !self.plane.carb_heat;
+                self.status = format!("{} {}", tr_en("Carburettor heat"), if self.plane.carb_heat { tr_en("on") } else { tr_en("off") });
+                self.status_until = self.real + 3.0;
+            }
+            KeyCode::F8 => {
+                self.plane.pitot_heat = !self.plane.pitot_heat;
+                self.status = format!("{} {}", tr_en("Pitot heat"), if self.plane.pitot_heat { tr_en("on") } else { tr_en("off") });
+                self.status_until = self.real + 3.0;
+            }
+            KeyCode::Home => {
+                self.plane.anti_ice = !self.plane.anti_ice;
+                self.status = format!("{} {}", tr_en("Anti ice"), if self.plane.anti_ice { tr_en("on") } else { tr_en("off") });
+                self.status_until = self.real + 3.0;
+            }
             KeyCode::KeyJ => self.minimap.toggle_full(),
             KeyCode::Insert => {
                 self.plane.pair_off[1] = [false; 2];
@@ -851,7 +1057,10 @@ impl Game {
                 self.plane.pair_off[0] = [false; 2];
                 self.plane.ignition = !self.plane.ignition;
                 let on = self.plane.ignition;
-                self.status = if self.spec.is_jet() {
+                self.status = if self.spec.turboprop_shp().is_some() {
+                    // (A turboprop's engines are started and stopped with their condition levers.)
+                    if on { t!("game.condition_levers_run") } else { t!("game.condition_levers_ground_stop") }
+                } else if self.spec.is_jet() {
                     if on { t!("game.fuel_control_switches_run") } else { t!("game.fuel_control_switches_cutoff") }
                 } else if on {
                     t!("game.magnetos_on")
@@ -938,6 +1147,16 @@ impl Game {
             raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
         }
         raw.events.append(&mut self.pad_events);
+        // scripted clicks on the ui: pressed one pass, let go the next.
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        if let Some(pos) = self.ui_release.take() {
+            raw.events.push(press(pos, false));
+        } else if self.ui_clicks.first().is_some_and(|c| self.real >= c.0) {
+            let pos = self.ui_clicks.remove(0).1;
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(press(pos, true));
+            self.ui_release = Some(pos);
+        }
         // --cursor points the UI too, for scripted screenshots of it.
         if let Some((x, y)) = self.script_cursor {
             raw.events.push(egui::Event::PointerMoved(egui::pos2(x as f32 / ppp, y as f32 / ppp)));
@@ -950,25 +1169,49 @@ impl Game {
         raw
     }
 
-    /// At the start of a UI pass: a gamepad move out of a text box (the box
-    /// itself would keep the arrow keys).
-    /// Text boxes are passed over: a pad cannot type, and a slider's number
-    /// box would otherwise keep left and right from the slider. (A widget
-    /// only shows as a text box the pass after it takes the focus.)
+    /// At the start of a UI pass: the d-pad's move, by the last pass's layout.
+    /// Text boxes are passed over: a pad cannot type. (A widget only shows
+    /// as a text box the pass after it takes the focus.) A screen that picks
+    /// out no first choice of its own gets the first widget on it.
     pub(crate) fn pad_pass(&mut self, ctx: &egui::Context) {
         padui::begin_pass();
-        if let Some(d) = self.pad_move.take() {
-            ctx.memory_mut(|m| m.move_focus(d));
+        if let (true, Some((x, y))) = (self.vcursor, self.cursor) {
+            let ppp = ctx.pixels_per_point() as f64;
+            padui::cursor(ctx, egui::pos2((x / ppp) as f32, (y / ppp) as f32));
         }
-        if let Some((d, stage, hops)) = self.pad_skip {
-            self.pad_skip = if stage < 2 {
+        let go = |d| {
+            if let Some(id) = padui::step(ctx, d) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        };
+        if let Some(d) = self.pad_step.take() {
+            go(d);
+            self.pad_skip = Some((d, 0, 0));
+        } else if let Some((d, stage, hops)) = self.pad_skip {
+            self.pad_skip = if stage < 1 {
                 Some((d, stage + 1, hops))
             } else if ctx.text_edit_focused() && hops < 6 {
-                ctx.memory_mut(|m| m.move_focus(d));
-                Some((d, 1, hops + 1))
+                go(d);
+                Some((d, 0, hops + 1))
             } else {
                 None
             };
+        }
+        // with a pad in the menus something is always picked out, so no press is spent
+        // finding it, and never something under a pop up that has come over it.
+        if padui::active() && matches!(self.nav(), Nav::Globe | Nav::Pause) && !padui::focus_usable(ctx) {
+            self.pad_home = true;
+        }
+        if self.pad_home && padui::active() {
+            self.pad_home_age += 1;
+            if self.pad_home_age > 2 {
+                if let Some(id) = padui::home(ctx) {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+                self.pad_home = false;
+            }
+        } else {
+            self.pad_home_age = 0;
         }
     }
 

@@ -10,10 +10,12 @@ These instructions apply throughout this repository.
 - Before substantive investigation or changes, check the model identity supplied by the runtime. If you do not meet the requirement, or cannot establish that you do, stop unless the task clearly falls within the simple-work exception. Do not split a complex task into small edits to bypass this rule.
 - When stopping, tell the user: "This task needs a stronger model. Please switch to Opus 5.5, GPT-6 Astra, Fable, or an equivalent or more capable model."
 - Agents, sign your model name at the end of your commit messages
+
 ## Where the game lives
 
 - `src/main.rs`: the modules, the `Game` struct and its fields, shared constants and helpers, and `main()`.
-- `src/game/`: the `impl Game` methods, one file per subject: `setup` (building the game, settings), `flow` (starting, loading, respawning, ending a flight), `frame` (one frame: simulation, world, drawing), `input` (keys, gamepad, joystick, mouse yoke), `hotspots` (the clickable cockpit), `ap` (autopilot controls), `scene` (what the renderer is handed about the aircraft and sky), `sound`, `combat` (birds, weapons, wrecks), `multiplayer`, `hud`, `pages` (pause and flight menu pages), `start_menu`.
+- `src/game/`: the `impl Game` methods, one file per subject: `setup` (building the game, settings), `flow` (starting, loading, respawning, ending a flight), `frame` (one frame: simulation, world, drawing), `input` (keys, gamepad, joystick, mouse yoke), `hotspots` (the clickable cockpit), `ap` (autopilot controls), `scene` (what the renderer is handed about the aircraft and sky, and the cockpit uniforms), `sound`, `combat` (birds, weapons, wrecks), `obstacles` (balloons, wind turbines), `challenge` (landing challenges), `multiplayer`, `hud`, `pages` (pause and flight menu pages), `start_menu`.
+- Larger features keep their own `impl Game` in their own module at the crate root, such as `atc.rs`, `career.rs`, `flightui.rs`, `logbook.rs`, `missions.rs` and `planner.rs`.
 - `src/cli.rs` (command line), `src/app.rs` (the winit application), `src/devtools.rs` (JSBSim comparison and flight checks).
 
 Put a new `Game` method in the file of its subject, as `pub(crate) fn`; give a new subject its own file in `src/game/` rather than growing `main.rs`.

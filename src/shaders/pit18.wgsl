@@ -3,7 +3,7 @@
 // Appended to plane.wgsl after deck747.wgsl (whose text and line helpers it
 // uses), with the string table in front.
 //
-// Jet instrument params (main.rs `instruments`):
+// Jet instrument params (game/scene.rs `instruments`):
 // params[0] IAS kt, altitude ft, vertical speed fpm, heading deg
 // params[1] pitch deg, bank deg, turn rate, slip
 // params[2] N1 (fraction), EGT C, fuel flow kg/h an engine, fuel on board kg

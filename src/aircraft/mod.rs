@@ -10,8 +10,10 @@
 // Aircraft geometry tables contain physical dimensions in metres (e.g. 1.57 m,
 // 3.14 m, -6.28 m) that trip clippy::approx_constant.
 #![allow(clippy::approx_constant)]
+pub mod a350;
 pub mod b747;
 pub mod bonanza;
+pub mod c130;
 pub mod c172;
 pub mod concorde;
 pub mod dr400;
@@ -86,7 +88,8 @@ pub fn cockpit_controls(spec: &Spec, pieces: &[crate::airframe::Piece]) -> Vec<(
             }));
         (*h, index)
     }).collect();
-    if BUILTIN.iter().any(|s| std::ptr::eq(*s, spec)) {
+    // (any model built from our own pieces: a downloaded model has none with a hotspot)
+    {
         controls.extend(pieces.iter().enumerate().filter_map(|(i, p)| {
             let mut h = p.hotspot?;
             h.at = (p.pivot + Vec3::from(h.at)).to_array();
@@ -106,7 +109,7 @@ pub fn animated_hotspots(controls: &[(Hotspot, Option<usize>)], pose: &[glam::Ma
 }
 
 /// The types built into the game, in the order the menu lists them.
-pub static BUILTIN: [&Spec; 11] = [&c172::SPEC, &dr400::SPEC, &bonanza::SPEC, &b747::SPEC, &fa18::SPEC, &f4::SPEC, &f22::SPEC, &starship::SPEC, &concorde::SPEC, &sr71::SPEC, &g650::SPEC];
+pub static BUILTIN: [&Spec; 13] = [&c172::SPEC, &dr400::SPEC, &bonanza::SPEC, &b747::SPEC, &c130::SPEC, &fa18::SPEC, &f4::SPEC, &f22::SPEC, &starship::SPEC, &concorde::SPEC, &sr71::SPEC, &g650::SPEC, &a350::SPEC];
 
 /// Types added while the game runs: JSBSim aircraft the player downloaded
 /// (see hangar.rs), each flying with a stand-in from `BUILTIN` as its body.
@@ -188,22 +191,49 @@ pub struct Leg {
     pub k: f64,
     pub c: f64,
     pub nf_max: f64,
-    /// how much of the steering angle it follows (1 a nose wheel)
+    /// how much of the steering angle it follows (1 a nose wheel; negative an
+    /// aft bogie that steers the other way to ease tight turns, as the 747's
+    /// body gear, only while taxiing slowly)
     pub steer: f64,
     pub brakes: bool,
-    /// tyre side force per m/s of sideways slip and its friction limit; rolling
-    /// resistance likewise; braking force per m/s and its friction limit
-    pub side_k: f64,
-    pub side_mu: f64,
-    pub roll_k: f64,
+    /// the tyres' peak friction on dry concrete (gear.rs scales it for the
+    /// ground and the weather), and their rolling resistance there (of the load)
+    pub mu: f64,
     pub roll_mu: f64,
-    pub brake_k: f64,
+    /// the brakes' most force at the tyres at full pressure, as a share of the
+    /// leg's load standing still (with more grip than that they cannot lock it)
     pub brake_mu: f64,
     /// sink rate (m/s) that folds it, and how it throws the aircraft about when it does
     pub fold_vn: f64,
     pub fold_kick: DVec3,
     /// what the HUD calls it
     pub name: &'static str,
+    /// its tyres, strut and brakes in more detail (gear.rs)
+    pub tyre: Tyre,
+}
+
+/// A leg's tyres, strut and brakes beyond the basics: what gear.rs needs to
+/// roll, steer, brake and aquaplane it like the real one.
+#[derive(Clone, Copy, Debug)]
+pub struct Tyre {
+    /// wheels sharing the leg's load: 1, a twin 2, a bogie 4
+    pub wheels: u8,
+    /// inflation pressure (kPa): how soon it aquaplanes on standing water
+    /// (9 √psi kt) and how far it sinks into soft ground
+    pub pressure: f64,
+    /// how far the wheel swivels freely (rad): 0 held straight or steered,
+    /// PI a full-castering wheel (a tailwheel's breakout, a castering nose wheel)
+    pub caster: f64,
+    /// an oleo-pneumatic strut (gas spring, oil damping much stiffer on the
+    /// rebound) rather than a sprung steel or rubber leg
+    pub oleo: bool,
+    /// anti-skid: the brakes ease off as a wheel starts to lock
+    pub antiskid: bool,
+}
+
+impl Tyre {
+    /// A light aircraft's: one wheel at about 3 bar on an oleo, no anti-skid.
+    pub const LIGHT: Tyre = Tyre { wheels: 1, pressure: 300.0, caster: 0.0, oleo: true, antiskid: false };
 }
 
 /// How the airframe itself slides along the ground once it is down on it.
@@ -430,6 +460,58 @@ impl Lever {
     }
 }
 
+/// An Airbus-style fly-by-wire normal law, for the types that have one (see
+/// `Spec::law`; every other aircraft flies as it always has). In the air
+/// the side-stick asks for load factor and roll rate rather than moving the
+/// elevator and ailerons: let go, the flight control computers hold the
+/// flight path and the bank (trimming as they go), and they keep the aircraft
+/// inside its angle-of-attack, speed, pitch and bank limits whatever the
+/// stick asks for. On the ground it is the stick-to-elevator law every type
+/// has (`Handling`); it blends into the flight law in the seconds after
+/// lift-off and back out below 50 ft on the way down to land (the flare).
+#[derive(Clone, Debug)]
+pub struct Law {
+    /// the load full forward stick asks for (g), clean and with slats or
+    /// flaps out; and full back with them out (clean it is `Spec::fbw_g`)
+    pub g_min: [f64; 2],
+    pub g_flaps: f64,
+    /// angle-of-attack protection: the speeds, as multiples of the 1 g
+    /// stall's in the configuration, at α-prot (past it the stick asks for
+    /// angle of attack, and let go holds α-prot) and at α-max (full back stick)
+    pub v_prot: f64,
+    pub v_max: f64,
+    /// high-speed protection: how far past VMO or MMO (m/s indicated, the
+    /// Mach limit counted as `Plane::overspeed` counts it) it takes over,
+    /// and how far past them the stick has no nose-down authority left; the
+    /// nose-up load it asks for per m/s past them (g)
+    pub hsp: [f64; 2],
+    pub hsp_g: f64,
+    /// the pitch attitude limits, nose up and nose down (rad)
+    pub pitch_max: [f64; 2],
+    /// roll: the rate full stick asks for (rad/s), the bank held with the
+    /// stick let go (past it, it rolls back to it), and the most bank it
+    /// allows, normally and with a protection active (rad)
+    pub roll_rate: f64,
+    pub bank_hold: f64,
+    pub bank_max: [f64; 2],
+    /// an automatic take-off flap setting on one lever notch (CONF 1+F), if any
+    pub auto_flap: Option<AutoFlap>,
+}
+
+/// An Airbus's CONF 1+F: the flap lever's notch `notch` is slats only
+/// (CONF 1; `Spec::flaps` has no flap for it), but selected on the ground,
+/// or coming back to it from the next notch slower than `retract`, it puts
+/// the flaps out as well, to `flaps` (a fraction of full travel), good for
+/// no more than `vfe` (m/s indicated); it takes them in again by itself
+/// once faster than `retract` (m/s indicated).
+#[derive(Clone, Debug)]
+pub struct AutoFlap {
+    pub notch: u8,
+    pub flaps: f64,
+    pub retract: f64,
+    pub vfe: f64,
+}
+
 /// A braking parachute, streamed on landing with the speedbrake key and let
 /// go with it again: it is used once.
 #[derive(Clone)]
@@ -452,6 +534,9 @@ pub enum Sound {
     Turbojet,
     /// a cluster of rocket engines (audio.rs `Rocket`)
     Rocket,
+    /// four turboprops: the propellers' drone at their blade-passing
+    /// frequency and the turbines' whine (audio.rs `Turboprop`)
+    Turboprop,
 }
 
 /// A heat-seeking missile on a hardpoint: the model piece that is the loaded
@@ -493,6 +578,8 @@ pub fn liveries(spec: &Spec) -> &'static [Livery] {
     else if std::ptr::eq(spec, &bonanza::SPEC) { bonanza::LIVERIES }
     else if std::ptr::eq(spec, &b747::SPEC) { b747::LIVERIES }
     else if std::ptr::eq(spec, &g650::SPEC) { g650::LIVERIES }
+    else if std::ptr::eq(spec, &a350::SPEC) { a350::LIVERIES }
+    else if std::ptr::eq(spec, &c130::SPEC) { c130::paint::LIVERIES }
     else { &[] }
 }
 
@@ -529,8 +616,9 @@ pub fn livery_uniform(spec: &Spec, l: Option<&Livery>) -> [u32; 20] {
 
 /// A painted skin: pictures of the aircraft seen from straight above, from
 /// below and from its left side (and from its right, if `views` is 4;
-/// otherwise the left one serves both sides, mirrored), side by side in one
-/// JPEG, each nose up. plane.wgsl projects them back onto the skin
+/// otherwise the left one serves both sides, mirrored; 6 adds the A350's
+/// body seen alone from its left and right, `a350_body_x` in plane.wgsl),
+/// side by side in one JPEG, each nose up. plane.wgsl projects them back onto the skin
 /// (`hornet_paint`). `span` x `length` (m) is the rectangle each picture
 /// covers, GUIDE_SPAN and GUIDE_LEN in the type's Blender script; `centre`
 /// the station ahead of the datum and the height above it at the middle of
@@ -686,6 +774,9 @@ pub struct Spec {
     pub steer_fade: f64,
     pub engine: Engine,
     pub handling: Handling,
+    /// the surface-element aerodynamics (aero.rs): an aircraft with a rig flies
+    /// on its strips and coefficients, one without on the `handling` gains
+    pub rig: Option<&'static crate::aero::Rig>,
 
     // ---- the game around it
     /// starting speed in the air, and on a final approach (m/s) with that flap notch
@@ -694,7 +785,30 @@ pub struct Spec {
     /// chase camera distance and the size of its own fine shadow map (m)
     pub cam_dist: f64,
     pub shadow_r: f32,
+    /// a helicopter's rotors (plane/heli.rs flies it instead of the wing)
+    pub rotor: Option<Rotor>,
+    /// floats instead of wheels: its legs are pontoons that ride on water and slide on land
+    pub floats: bool,
     pub sound: Sound,
+}
+
+/// A helicopter's rotors (plane/heli.rs).
+#[derive(Clone, Debug)]
+pub struct Rotor {
+    /// main rotor radius (m) and its governed speed (rpm)
+    pub radius: f64,
+    pub rpm: f64,
+    /// the most thrust it gives at sea level, full collective, governed speed (N)
+    pub thrust: f64,
+    /// the main rotor's hub and the tail rotor's, body frame
+    pub hub: DVec3,
+    pub tail: DVec3,
+    /// the fuselage's drag area (m²), the cyclic's authority (rad/s² at full stick), the pedals' torque (N m)
+    pub drag_area: f64,
+    pub cyclic: f64,
+    pub pedal: f64,
+    /// never exceed, true airspeed (m/s)
+    pub vne: f64,
 }
 
 /// A downloaded JSBSim aircraft behind a `Spec`.
@@ -717,6 +831,19 @@ impl Spec {
     /// them modelled; other types get an empty list.)
     pub fn missiles(&self) -> &'static [MissileStation] {
         if self.keys.contains(&"fa18") { &fa18::MISSILES } else { &[] }
+    }
+    /// Its fly-by-wire normal law, if it is an Airbus (only the A350 has one
+    /// modelled; every other type flies its `Handling` alone).
+    pub fn law(&self) -> Option<&'static Law> {
+        if self.keys.first() == Some(&"a350") { Some(&a350::LAW) } else { None }
+    }
+
+    /// A turboprop flown as `Engine::Fan` (the C-130's T56s): each engine's
+    /// rated shaft power (hp), for what the hangar and the panels say about
+    /// it; None for every other type.
+    pub fn turboprop_shp(&self) -> Option<f64> {
+        // T56-A-15: 4,591 shp (c130/flight.rs).
+        if self.keys.contains(&"c130") { Some(4591.0) } else { None }
     }
 
     /// Gear that never retracts (no fold rate): always down, the gear key does nothing.

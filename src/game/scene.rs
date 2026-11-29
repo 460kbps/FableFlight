@@ -1,4 +1,4 @@
-//! What the renderer is handed about the aircraft and the sky: instruments, its own lights, the sun and moon, the cockpit's and the NAV receivers' uniforms.
+//! What the renderer is handed about the aircraft and the sky: instruments, its own lights, the sun and moon, the cockpit's (the A350's too) and the NAV receivers' uniforms.
 
 use crate::*;
 
@@ -15,8 +15,8 @@ impl Game {
         // (The navigation lights, beacon and strobes run off the bus.)
         let (lit, pw) = if p.sys.powered() { (1000.0, 1.0) } else { (0.0, 0.0) };
         g[0][1] += self.radios.alt_error_ft(self.wx.qnh) as f32;
-        if p.spec.id == 9 && p.sys.powered() {
-            // The G650's attitude and heading come from its inertial reference
+        if matches!(p.spec.id, 9 | 12) && p.sys.powered() {
+            // The G650's (and the A350's) attitude and heading come from its inertial reference
             // units, not the vacuum gyro and DG the gauges model: the aircraft's
             // own, as soon as the bus is powered (the IRS alignment is not simulated).
             let (e, n, u) = geo::enu(p.pos);
@@ -29,7 +29,7 @@ impl Game {
             // The glass cockpit's engine and air data (b747/deck747.wgsl).
             let (_, _, h) = geo::pos_to_lla(p.pos);
             let mach = p.mach();
-            let oat = 15.0 - 6.5 * h.clamp(0.0, 11000.0) / 1000.0;
+            let oat = plane::atmosphere(h).0 - 273.15;
             let tat = oat + (oat + 273.15) * 0.2 * mach * mach;
             let x = ((p.n1 - 0.2) / 0.82).clamp(0.0, 1.2);
             let running = if p.running { (p.n1 / 0.15).clamp(0.0, 1.0) } else { 0.0 };
@@ -39,9 +39,18 @@ impl Game {
             // Concorde's Olympus 593 turbojets: about 350 C idling, 750 C flat out.
             // The Blackbird's J58s: about 400 C idling, 795 C at military power and in afterburner.
             // The G650's BR725s show ITT: taken as about 440 C idling and 870 C at take-off
-            // power, an estimate (no published figures found).)
-            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), _ => (440.0, 200.0) };
+            // power, an estimate (no published figures found).
+            // The A350's Trent XWB-84s: taken as about 420 C idling and 850 C
+            // at take-off power, an estimate (the EWD shows EGT without a scale).)
+            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), 12 => (420.0, 430.0), _ => (440.0, 200.0) };
             let egt = oat + (idle_t - oat + rise * x.powf(1.4)) * running;
+            // (The C-130's T56s show turbine inlet temperature: taken as about 560 C at
+            // low-speed ground idle rising to about 1,010 C at take-off power, the
+            // T56-A-15's commonly quoted normal limit (TO 1C-130H-1 not seen) [est].)
+            let egt = match &self.spec.engine {
+                aircraft::Engine::Fan(f) if self.spec.turboprop_shp().is_some() => oat + (560.0 - oat + 450.0 * ((p.n1 - f.idle) / (1.0 - f.idle)).clamp(0.0, 1.1)) * running,
+                _ => egt,
+            };
             // Fuel flow per engine (kg/h) and the fuel on board (kg), from the engines' burn.
             let n_eng = match &self.spec.engine { aircraft::Engine::Fan(f) => f.n as f64, _ => 1.0 };
             let ff = p.fuel_flow * 3600.0 / n_eng;
@@ -53,9 +62,10 @@ impl Game {
                 g[0],
                 g[1],
                 [p.n1 as f32, egt as f32, ff as f32, fuel as f32],
-                [mach as f32, gs as f32, (agl * 3.28084) as f32, tat as f32],
+                // (The C-130 has no Machmeter: its elevator trim tab indicator reads the pitch trim from that slot.)
+                [if self.spec.id == 11 { p.trim as f32 } else { mach as f32 }, gs as f32, (agl * 3.28084) as f32, tat as f32],
                 [p.throttle as f32, local as f32, p.gear as f32, p.flap_deg() as f32],
-                [lit + card.rem_euclid(360.0), strobe * pw, beacon as f32 * pw, if (if matches!(self.spec.id, 0 | 9) { p.landing_lights } else { p.gear_down }) && p.sys.powered() { 1.0 } else { 0.0 }],
+                [lit + card.rem_euclid(360.0), strobe * pw, beacon as f32 * pw, if (if matches!(self.spec.id, 0 | 9 | 10) { p.landing_lights } else { p.gear_down }) && p.sys.powered() { 1.0 } else { 0.0 }],
             ];
         }
         // Row 5's first slot carries the nav lights (on above 1000) and the compass card.
@@ -180,20 +190,20 @@ impl Game {
         (DVec3::new(dec_m.cos() * lon.cos(), dec_m.cos() * lon.sin(), dec_m.sin()), lit)
     }
 
-    pub(crate) fn cockpit_globals(&self, agl: f64) -> [[f32; 4]; 12] {
+    pub(crate) fn cockpit_globals(&self, agl: f64) -> [[f32; 4]; 22] {
         let p = &self.plane;
         let (lat, lon, h) = geo::pos_to_lla(p.pos);
         let (east, north, up) = geo::enu(p.pos);
         let gs = (p.vel - up * p.vel.dot(up)).length() * 1.94384;
         let hdg = p.forward().dot(east).atan2(p.forward().dot(north));
-        let mut data = [[0.0; 4]; 12];
+        let mut data = [[0.0; 4]; 22];
         data[0] = [(self.radios.setting(self.wx.qnh) * 0.029529983 * 100.0) as f32,
-            ((h * 3.28084 + (1013.25 - self.wx.qnh) * 27.3) / 100.0) as f32,
+            (plane::pressure_alt(h) * 3.28084 / 100.0) as f32,
             gs as f32, (p.spec.fuel_kg / 0.72 / 3.785 / 2.0) as f32];
         let adf = self.radios.adf.as_ref().and_then(|s| nav::adf_bearing(s, p.pos, hdg.to_degrees())).filter(|_| p.sys.powered());
         data[1] = [self.radios.nav.as_ref().map(|s| s.freq_khz as f32 / 1000.0).unwrap_or(0.0),
             self.radios.adf.as_ref().map(|s| s.freq_khz as f32).unwrap_or(0.0), adf.unwrap_or(0.0) as f32, if adf.is_some() { 1.0 } else { 0.0 }];
-        data[2] = [self.gauges.cylinder_head_f(), ((p.trim + 0.05) / 0.29) as f32, if p.sys.powered() { 1.0 } else { 0.0 }, p.engine_hours as f32];
+        data[2] = [self.gauges.cylinder_head_f(), p.trim_gauge() as f32, if p.sys.powered() { 1.0 } else { 0.0 }, p.engine_hours as f32];
         let plot = |pos: DVec3| { let v = pos - p.pos; [v.dot(east) as f32 / 18520.0, v.dot(north) as f32 / 18520.0, 1.0, 0.0] };
         if let Some(st) = &self.radios.nav { data[3] = plot(st.pos()); }
         // (row 3's last slot: the fuel flow in US gal/h, for the Bonanza's gauge)
@@ -227,7 +237,133 @@ impl Game {
             let trend = if air.length() > 1.0 { acc.dot(air.normalize()) * 6.0 * 1.943_84 } else { 0.0 };
             data[11] = [p.sys.elec.volts as f32, p.sys.elec.amps as f32, cabin as f32, trend as f32];
         }
+        if p.spec.id == 12 {
+            self.a350_globals(&mut data, agl);
+        }
         data
+    }
+
+    /// Rows 12-21 of the cockpit globals: what the A350's displays show
+    /// past the other glass cockpits (deck350.wgsl's header lists them).
+    /// Speeds in knots indicated, angles in degrees.
+    pub(crate) fn a350_globals(&self, data: &mut [[f32; 4]; 22], agl: f64) {
+        use autopilot::{Lat, Vert};
+        let p = &self.plane;
+        let s = p.spec;
+        let kt = 1.943_84;
+        let (_, _, h) = geo::pos_to_lla(p.pos);
+        let (east, north, up) = geo::enu(p.pos);
+        let ias = p.ias();
+        let mach = p.mach().max(0.01);
+        // The speed scale's bands (Airbus: VLS 1.23 VS1g; α-prot and α-max
+        // where the normal law has them, a350::LAW v_prot, v_max; VMAX the
+        // lowest of VMO, MMO, VFE and, gear not up, VLE 250 kt). At 1 g: the
+        // real ones come from the angle of attack and rise in a turn.
+        let vs1g = p.stall_ias_at(p.flaps);
+        let law = s.law();
+        let (kp, km) = law.map(|l| (l.v_prot, l.v_max)).unwrap_or((1.12, 1.04));
+        let mut vmax = s.vne.min(if s.mmo > 0.0 { ias * s.mmo / mach } else { 1e9 });
+        if p.flaps > 0.01 || p.slats > 0.01 {
+            vmax = vmax.min(p.vfe());
+        }
+        if p.gear > 0.01 {
+            vmax = vmax.min(250.0 / kt);
+        }
+        data[12] = [(1.23 * vs1g * kt) as f32, (kp * vs1g * kt) as f32, (km * vs1g * kt) as f32, (vmax * kt) as f32];
+        // The flap configuration (0, 1, 1+F, 2, 3, FULL as 0-5; 10 more while
+        // the surfaces run), its characteristic speed (estimates: green dot
+        // 1.42 VS1g clean, S 1.22 VS1g clean, F 1.20 VS1g in 1+F) and the
+        // next configuration's VFE.
+        let conf = match p.airbus_conf() { Some("1") => 1, Some("1+F") => 2, Some("2") => 3, Some("3") => 4, Some("FULL") => 5, _ => 0 };
+        let moving = (p.flaps - p.flap_target()).abs() > 0.01 || (p.slats - if p.flap_set > 0 { 1.0 } else { 0.0 }).abs() > 0.01;
+        let one_f = law.and_then(|l| l.auto_flap.as_ref()).map(|a| a.flaps).unwrap_or(0.4);
+        let (cs, ck) = match conf {
+            0 => (1.42 * p.stall_ias_at(0.0), 1.0),
+            1 | 2 => (1.22 * p.stall_ias_at(0.0), 2.0),
+            3 | 4 => (1.20 * p.stall_ias_at(one_f), 3.0),
+            _ => (0.0, 0.0),
+        };
+        let vfe_next = s.vfe.get(p.flap_set as usize + 1).copied().filter(|v| *v < 1e8).unwrap_or(0.0);
+        let air = p.airspeed();
+        let tas = air.length();
+        let fpa = if tas > 5.0 { (p.vel.dot(up) / p.vel.length().max(1.0)).clamp(-1.0, 1.0).asin().to_degrees() } else { 0.0 };
+        data[13] = [(cs * kt) as f32, ck, (vfe_next * kt) as f32, fpa as f32];
+        // The flight director: what the autopilot asks for, less what it has.
+        let st = autopilot::State::of(p);
+        let fd_on = self.ap.on && (self.ap.lat != Lat::Roll || self.ap.vert != Vert::Pitch);
+        data[14] = [(self.ap.fd[0] - st.pitch).to_degrees() as f32, (self.ap.fd[1] - st.bank).to_degrees() as f32, if fd_on { 1.0 } else { 0.0 }, (tas * kt) as f32];
+        // The wind (from, degrees true; knots), NAV 1's DME (NM; -1 none),
+        // the flight time (s since lift-off; -1 not yet flown).
+        let w = p.wind - up * p.wind.dot(up);
+        let wind_from = (-w.dot(east)).atan2(-w.dot(north)).to_degrees().rem_euclid(360.0);
+        let navst = self.radios.nav.as_ref().filter(|_| p.sys.powered());
+        let dme = navst.map(|st| (st.pos() - p.pos).length() / 1852.0).unwrap_or(-1.0);
+        if !p.on_ground && ias * kt > 60.0 && self.flt_t0.get() < 0.0 {
+            self.flt_t0.set(self.time);
+        } else if p.on_ground && ias * kt < 30.0 {
+            self.flt_t0.set(-1.0);
+        }
+        let flt = if self.flt_t0.get() < 0.0 { -1.0 } else { self.time - self.flt_t0.get() };
+        data[15] = [wind_from as f32, (w.length() * kt) as f32, dme as f32, flt as f32];
+        // Thrust: THR, the thrust as a percentage of what TOGA gives here
+        // (the sim's one engine state for both); the thrust limit (TOGA on
+        // the ground and with the levers forward, else CLB, taken as 89 %:
+        // an estimate, no FADEC rating model).
+        let thr = match &s.engine {
+            aircraft::Engine::Fan(fe) => {
+                let full = plane::Plane::fan_thrust(fe, 1.0, tas, h).max(1.0);
+                plane::Plane::fan_thrust(fe, p.n1, tas, h) / full
+            }
+            _ => p.throttle,
+        };
+        let toga = p.on_ground || p.throttle > 0.97;
+        let utc = (self.utc * 3600.0).rem_euclid(86400.0);
+        data[16] = [utc as f32, (thr * 100.0) as f32, if toga { 100.0 } else { 89.0 }, if toga { 1.0 } else { 2.0 }];
+        // The SD's page, chosen by the flight phase as the ECAM does (the ECP
+        // keys are decorative): 0 DOOR, 1 ENG, 2 WHEEL, 3 F/CTL, 4 CRUISE.
+        let stick = p.stick;
+        let page = if p.on_ground {
+            if !p.running && !p.starter_on {
+                0.0
+            } else if p.starter_on || !p.running || p.throttle > 0.7 {
+                1.0
+            } else if stick.x.abs().max(stick.z.abs()) > 0.3 {
+                3.0
+            } else {
+                2.0
+            }
+        } else if p.gear > 0.01 {
+            2.0
+        } else if p.flaps > 0.01 || p.slats > 0.01 || agl * 3.28084 < 1500.0 {
+            1.0
+        } else {
+            4.0
+        };
+        data[17] = [page, conf as f32 + if moving { 10.0 } else { 0.0 }, p.slats as f32, p.flaps as f32];
+        // Fuel used since the engines were started.
+        if !p.running || self.fu_ref.get() < 0.0 {
+            self.fu_ref.set(p.fuel);
+        }
+        data[18] = [p.mass() as f32, (p.cg() * 100.0) as f32, (self.fu_ref.get() - p.fuel).max(0.0) as f32, p.canopy as f32];
+        let trk = if st.gs > 5.0 { st.trk } else { st.hdg };
+        data[19] = [stick.x as f32, stick.z as f32, stick.y as f32, trk as f32];
+        // NAV 1: an ILS's course (-1 for a VOR), its frequency (MHz; 0 for a
+        // runway's ILS, tuned by name); the ND's range (NM, from the EFIS
+        // range selector; ZOOM drawn as 5 NM, the airport map not being modelled).
+        let (course, freq) = navst.map(|st| (if st.kind == nav::Kind::Ils { st.course } else { -1.0 }, st.freq_khz as f64 / 1000.0)).unwrap_or((-1.0, 0.0));
+        data[20] = [course as f32, freq as f32, if navst.is_some() { 1.0 } else { 0.0 }, ND_RANGES[p.nd_range.min(7) as usize]];
+        // N2 and N3 (the Trent XWB is a three-spool engine): not simulated,
+        // taken from N1 (an estimate: about 55 % and 66 % at idle, 95 % and
+        // 98 % at take-off thrust, spooling with N1 in a start).
+        let (n2, n3) = match &s.engine {
+            aircraft::Engine::Fan(fe) => {
+                let x = ((p.n1 - fe.idle) / (1.0 - fe.idle)).clamp(0.0, 1.1);
+                let sp = (p.n1 / fe.idle.max(0.05)).min(1.0);
+                ((0.55 + 0.40 * x) * sp, (0.66 + 0.32 * x) * sp)
+            }
+            _ => (0.0, 0.0),
+        };
+        data[21] = [(p.throttle * 100.0) as f32, (n2 * 100.0) as f32, (n3 * 100.0) as f32, 0.0];
     }
 
     /// (-1, -1) where Settings › Camera turns looking around the other way in this view.

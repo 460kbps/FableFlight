@@ -1,4 +1,4 @@
-//! The autopilot's controls: engaging it, its modes and steps, and following the flight plan.
+//! The autopilot's controls: engaging it, its modes and steps, flying the aircraft, the time warp, and following the flight plan and its ILS.
 
 use crate::*;
 
@@ -20,6 +20,9 @@ impl Game {
                 "alt" => self.ap_vert(autopilot::Vert::Alt),
                 "vs" => self.ap_vert(autopilot::Vert::Vs),
                 "at" => self.ap.at = !self.ap.at,
+                // (targets: vs=FT_PER_MIN, alt=FT)
+                m if m.starts_with("vs=") => self.ap.vs = m[3..].parse::<f64>().unwrap_or(0.0) / 196.85,
+                m if m.starts_with("alt=") => self.ap.alt = m[4..].parse::<f64>().unwrap_or(0.0) / 3.28084,
                 _ => {}
             }
         }
@@ -33,7 +36,25 @@ impl Game {
             self.ap_disconnect(None);
             return;
         }
+        // faster than real time it flies in the physics steps instead (ap_drive).
+        if self.sim_rate() > 1.0 {
+            return;
+        }
+        self.ap_drive(dt, c);
+    }
+
+    /// how many times real time the sim runs: the panel's rate while the autopilot flies, else 1.
+    pub(crate) fn sim_rate(&self) -> f64 {
+        if self.ap.on && !self.plane.on_ground && !self.crashed { self.warp.max(1) as f64 } else { 1.0 }
+    }
+
+    /// one step of the autopilot's flying: its controls over the pilot's.
+    pub(crate) fn ap_drive(&mut self, dt: f64, c: &mut Controls) {
+        if !self.ap.on {
+            return;
+        }
         let s = autopilot::State::of(&self.plane);
+        self.ap_auto_level(&s);
         let r = {
             let nav = self.radios.nav.as_ref().map(|st| autopilot::Nav { st, reading: nav::nav_reading(st, self.radios.obs, self.plane.pos), obs: self.radios.obs });
             self.ap.step(&s, &self.plane, nav.as_ref(), (c.pitch, c.roll), dt)
@@ -79,11 +100,43 @@ impl Game {
             }
         }
         self.ap.gps_trk = self.plan.steer(at).map(|s| s.track);
+        self.plan_ils();
+    }
+
+    /// on the approach of a plan with an ils, nav 1 is tuned to it, and an
+    /// autopilot flying gps arms apr to take the localizer and glide slope.
+    pub(crate) fn plan_ils(&mut self) {
+        let Some(app) = self.plan.app.clone() else { return };
+        if !app.name.starts_with(['I', 'L']) {
+            return;
+        }
+        let on_app = self.plan.target().is_some_and(|w| matches!(w.phase, Some((flightplan::Phase::App, _))));
+        if !on_app {
+            return;
+        }
+        let rwy = navdata::approach_runway(&app.name);
+        let key = format!("{} {rwy}", app.apt);
+        if self.ils_auto.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let Some(st) = nav::db().iter().find(|s| s.kind == nav::Kind::Ils && s.name == app.apt && s.ident == rwy) else { return };
+        self.radios.nav = Some(st.clone());
+        self.radios.obs = st.course;
+        self.ils_auto = Some(key);
+        let armed = self.ap.on && self.ap.lat == autopilot::Lat::Gps;
+        if armed {
+            let s = autopilot::State::of(&self.plane);
+            self.ap.set_lat(autopilot::Lat::Apr, &s);
+        }
+        self.status = if armed { t!("ap.ils_tuned_apr", rwy = rwy) } else { t!("ap.ils_tuned", rwy = rwy) };
+        self.status_until = self.real + 6.0;
     }
 
     pub(crate) fn ap_disconnect(&mut self, why: Option<autopilot::Off>) {
         use autopilot::Off;
         self.ap.disengage();
+        // time comes back to real time with the pilot's hands.
+        self.warp = 1;
         self.ap_off_t = self.real;
         log::info!("autopilot off: {why:?}");
         self.status = match why {
@@ -108,17 +161,44 @@ impl Game {
             return;
         }
         let s = autopilot::State::of(&self.plane);
+        let plan_live = !self.plan.is_empty() && !self.plan.done();
+        let cruise = self.plan.cruise_ft / 3.28084;
         if self.ap.alt == 0.0 {
             self.ap.sync(&s);
         }
+        // with a plan and no other altitude set, it climbs on to the cruise level.
+        if plan_live && cruise > s.alt + 60.0 && (self.ap.alt - s.alt).abs() < 60.0 {
+            self.ap.alt = cruise;
+        }
         if self.ap.lat == autopilot::Lat::Roll {
-            self.ap.set_lat(autopilot::Lat::Hdg, &s);
-            self.ap.hdg = s.hdg.round();
+            // a flight plan is followed, else the heading of the moment is held.
+            if plan_live {
+                self.ap.set_lat(autopilot::Lat::Gps, &s);
+            } else {
+                self.ap.set_lat(autopilot::Lat::Hdg, &s);
+                self.ap.hdg = s.hdg.round();
+            }
         }
         if self.ap.vert == autopilot::Vert::Pitch {
-            self.ap.set_vert(autopilot::Vert::Alt, &s);
+            let fpm = s.vs * 196.85;
+            if fpm.abs() > 300.0 {
+                // climbing or descending: it carries on at that rate to the altitude set,
+                // or the next thousand feet that way, rather than levelling off at once.
+                self.ap.set_vert(autopilot::Vert::Vs, &s);
+                self.ap.vs = (fpm / 100.0).round() * 100.0 / 196.85;
+                if (self.ap.alt - s.alt) * fpm <= 0.0 || (self.ap.alt - s.alt).abs() < 30.0 {
+                    let ft = s.alt * 3.28084;
+                    let next = if fpm > 0.0 { (ft / 1000.0).floor() + 1.0 } else { (ft / 1000.0).ceil() - 1.0 };
+                    self.ap.alt = (next * 1000.0).max(0.0) / 3.28084;
+                }
+            } else {
+                self.ap.set_vert(autopilot::Vert::Alt, &s);
+            }
         }
         self.ap.engage(&s);
+        // engaging brings its panel up.
+        self.ap_bar_on = true;
+        self.ap_alt_seen = (self.ap.alt, self.real);
         log::info!("autopilot on: {:?} {:?}", self.ap.lat, self.ap.vert);
         self.status = t!("game.autopilot_on").into();
         self.status_until = self.real + 2.0;
@@ -161,6 +241,11 @@ impl Game {
             self.ap.set_vert(autopilot::Vert::Alt, &s);
         } else {
             self.ap.set_vert(m, &s);
+        }
+        // ALT pressed holds this altitude: the knob's altitude comes to it, so no climb starts.
+        if self.ap.vert == autopilot::Vert::Alt && self.ap.on {
+            self.ap.alt = self.ap.holding();
+            self.ap_alt_seen = (self.ap.alt, self.real);
         }
         if !self.ap.on {
             self.ap_toggle();
