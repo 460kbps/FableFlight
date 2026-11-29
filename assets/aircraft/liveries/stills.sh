@@ -6,7 +6,7 @@
 # Each is shot with --still (the aircraft held in the air, gear down, engines
 # stopped, cut out of its surroundings by its body-frame box, post.wgsl
 # `still_alpha`) at three times the picture's size, then cropped to the
-# aircraft and fitted to 680 x 392 (fit.py). Keys: c172 dr400 747 g650 a350.
+# aircraft and fitted to 680 x 392 (fit.py). Keys: c172 dr400 bonanza 747 g650 c130 a350.
 set -e
 cd "$(dirname "$0")/../../.."
 OUT=assets/aircraft/liveries
@@ -28,6 +28,8 @@ want() { [ $# -eq 0 ] || echo " $ARGS " | grep -q " $1 "; }
 ARGS="$*"
 if [ -z "$ARGS" ] || want c172; then shoot c172 130,0.45,9 c172_none c172_navy c172_royal c172_green c172_burgundy; fi
 if [ -z "$ARGS" ] || want dr400; then shoot dr400 130,0.45,9 dr400_classic dr400_sunburst dr400_aeroclub dr400_green; fi
+if [ -z "$ARGS" ] || want bonanza; then shoot bonanza 130,0.45,9 bonanza_tan bonanza_blue bonanza_maroon bonanza_green bonanza_white; fi
 if [ -z "$ARGS" ] || want 747; then shoot 747 130,0.45,9 b747_classic b747_orivante b747_kestralis; fi
 if [ -z "$ARGS" ] || want g650; then shoot g650 130,0.45,9 g650_private g650_orivante g650_kestralis; fi
+if [ -z "$ARGS" ] || want c130; then shoot c130 130,0.45,9 c130_amc c130_euro1 c130_cargo c130_rescue; fi
 if [ -z "$ARGS" ] || want a350; then shoot a350 130,0.45,9 a350_orivante a350_borealis a350_caldera a350_pelagic a350_sunbird a350_glacier; fi

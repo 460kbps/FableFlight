@@ -120,8 +120,7 @@
 // and display350 draws it once, see T350): every direct str_at / num_at is
 // inlined whole into the aircraft shader, whose cold driver compile already
 // takes long. `cargo test --release inlined_size -- --ignored --nocapture`
-// (a350/deck.rs) reports how big each function gets once inlined; the
-// string table (b747::deck::STRINGS) has a budget (`strings_resolve`).
+// (a350/deck.rs) reports how big each function gets once inlined.
 //
 // Simplified: both engines show the same (the sim has one engine state);
 // text is upper case only.

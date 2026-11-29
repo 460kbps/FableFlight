@@ -725,15 +725,15 @@ const fn main_leg(x: f64, name: &'static str, kick: f64) -> Leg {
         nf_max: 9.0e6,
         steer: 0.0,
         brakes: true,
-        side_k: 1.0e6,
-        side_mu: 0.8,
-        roll_k: 1.5e4,
+        mu: 0.8,
         roll_mu: 0.012,
-        brake_k: 5.0e5,
         brake_mu: 0.5,
         fold_vn: 5.0,
         fold_kick: DVec3::new(0.3, 0.0, kick),
         name,
+        // a four-wheel bogie of 1400x530R23 at 16.6 bar (241 psi, WV000;
+        // docs/a350-airframe.md); anti-skid
+        tyre: Tyre { wheels: 4, pressure: 1660.0, caster: 0.0, oleo: true, antiskid: true },
     }
 }
 
@@ -775,7 +775,9 @@ pub static LAW: Law = Law {
 const ONE_F: f64 = 0.41;
 
 pub static SPEC: Spec = Spec {
-    id: 10,
+    id: 12,
+    // (No surface-element rig: the normal law, `LAW`, flies the `handling` gains.)
+    rig: None,
     name: "Airbus A350-900",
     keys: &["a350", "a359", "a350-900", "airbus"],
     blurb: "Long-range twin-aisle airliner, 220 t. Mach 0.85 cruise at 35-43,000 ft; fly-by-wire, slats and flaps 1/2/3/FULL, about 140 kt approach. / speedbrake, Z reversers, canopy key: door 1L.",
@@ -857,15 +859,14 @@ pub static SPEC: Spec = Spec {
             nf_max: 1.6e6,
             steer: 1.0,
             brakes: false,
-            side_k: 1.5e5,
-            side_mu: 0.8,
-            roll_k: 3.0e3,
+            mu: 0.8,
             roll_mu: 0.013,
-            brake_k: 0.0,
             brake_mu: 0.0,
             fold_vn: 4.0,
             fold_kick: DVec3::new(-0.4, 0.0, 0.0),
             name: "NOSE GEAR",
+            // twin 1050x395R16 at 12.2 bar (177 psi; docs/a350-airframe.md)
+            tyre: Tyre { wheels: 2, pressure: 1220.0, caster: 0.0, oleo: true, antiskid: true },
         },
         main_leg(-MAIN_X, "LEFT MAIN GEAR", 0.3),
         main_leg(MAIN_X, "RIGHT MAIN GEAR", -0.3),
@@ -932,6 +933,8 @@ pub static SPEC: Spec = Spec {
     slats_at: 1,
     lever: None,
     gear_rate: 1.0 / 10.0,
+    // (hydraulic: the engine-driven pumps and the electric ones off the generators)
+    electric_actuators: false,
     // VMO 340 KCAS, MMO 0.89 (consistent secondary sources). Flutter 15% past
     // a dive speed of about VMO + 50 kt (an estimate).
     vne: 340.0 * KT,
@@ -985,6 +988,8 @@ pub static SPEC: Spec = Spec {
     approach: (74.0, 4),
     cam_dist: 85.0,
     shadow_r: 38.0,
+    rotor: None,
+    floats: false,
     // (The 747's turbofans' voice for now.)
     sound: Sound::Jet,
 };

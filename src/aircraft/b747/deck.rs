@@ -81,7 +81,7 @@ pub mod screen {
 // ---------------------------------------------------------------- strings
 
 /// Every string a legend or a display can print, looked up by index. The
-/// shader gets them as a table (`strings_wgsl`); index 0 means "made-up text".
+/// shader reads them from the aircraft font uniform; index 0 means "made-up text".
 pub const STRINGS: &[&str] = &[
 
     "", "IAS/MACH", "HDG", "ALT", "VERT SPD", "LNAV", "VNAV", "FL CH", "HOLD", "A/T ARM", "F/D", "APP", "LOC", "BANK LIMIT", "CMD", "DISENGAGE",
@@ -158,6 +158,13 @@ pub const STRINGS: &[&str] = &[
     "LDG LT", "POSITION", "POS MONITOR", "QNH", "RETURN", "SEC INDEX", "SPEED BRK", "STALL", "THR CLB", "UTC", "-----",
     "SRS", "RWY", "LAND3", "SINGLE", "1+F", "%", "°C", "CRUISE", "N3", "KG/H", "PSI", "F.USED", "DELTA P", "FT", "BRAKES", "ISA",
     "GW", "GWCG", "ELEV",
+    // The C-130H's flight deck (c130/deck.rs) and its dials (plane.wgsl `gauge`, ids 40 and up).
+    "50", "100", "AILERON TRIM", "BOOST PUMP", "CONDITION", "CROSSFEED", "DUMP", "ELEV TAB", "ENGAGE", "EXIT", "EXTEND",
+    "FIRE EMERGENCY", "FLASH OVHT", "GTC", "LANDING LIGHTS", "LIGHT", "LOCK RELEASE", "MOTOR", "NACELLE OVHT", "NOSE DOWN",
+    "NOSE UP", "PERCENT", "POWER", "SET ALTITUDE", "SYNCHROPHASE", "TD VALVE", "TAKEOFF", "FLIGHT IDLE", "GROUND IDLE",
+    "MAX REVERSE", "GROUND STOP", "FEATHER", "KNOTS", "TORQUE", "IN LB X 1000", "TIT", "FUEL FLOW", "PPH X 1000", "PSI",
+    "GEARBOX OIL", "OIL QTY", "GALS", "COOLER FLAP", "RADIO ALT", "FT X 100", "UTILITY", "BOOSTER", "AUXILIARY", "BRAKES",
+    "RUDDER BOOST", "PSI X 1000", "RUDDER TAB", "LBS X 1000", "RAMP/DOOR", "OPEN", "CLOSE",
 ];
 
 /// Index of a string in `STRINGS` (panics if it is missing: a typo in the layout).
@@ -165,7 +172,7 @@ pub fn sid(s: &str) -> u32 {
     STRINGS.iter().skip(1).position(|x| *x == s).map(|i| i as u32 + 1).unwrap_or_else(|| panic!("no legend string {s:?}"))
 }
 
-/// Stroke-font glyph index for a character (plane.wgsl `GSEG`).
+/// Stroke-font glyph index for a character (see `stroke_font::STARTS`).
 pub fn glyph(c: char) -> u32 {
     match c {
         '0'..='9' => c as u32 - '0' as u32,
@@ -182,29 +189,18 @@ pub fn glyph(c: char) -> u32 {
     }
 }
 
-/// The string table as WGSL: the glyphs of every string one after another,
-/// four to a word (STRG), and each string's start in it and length (STRI:
-/// start << 4 | length).
-///
-/// (const, not var<private>: Metal copies a private array into every
-/// invocation. And kept small: NVIDIA's driver holds the shader's
-/// dynamically indexed constant arrays in 16 KiB; past that the aircraft
-/// shader took most of an hour to compile. With a vec4u a string the
-/// table was 12 KB at 765 strings, and with plane.wgsl's glyph outlines
-/// (GSEG, GSTART) the total was just under the limit; packed it is under
-/// 10 KB for 975. `strings_resolve` checks the budget.)
+/// Fifteen glyph indices and the length, packed into a WGSL vec4u.
+pub fn packed_string(s: &str) -> [u32; 4] {
+    let mut bytes = [15; 16];
+    for (i, c) in s.chars().take(15).enumerate() {
+        bytes[i] = glyph(c) as u8;
+    }
+    bytes[15] = s.chars().count().min(15) as u8;
+    std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
+}
+
 pub fn strings_wgsl() -> String {
-    let (idx, pool) = string_words();
-    let mut out = format!("const STRI = array<u32, {}>(\n", idx.len());
-    for c in idx.chunks(16) {
-        out += &format!("  {},\n", c.iter().map(|w| format!("{w}u")).collect::<Vec<_>>().join(", "));
-    }
-    out += ");\n";
-    out += &format!("const STRG = array<u32, {}>(\n", pool.len());
-    for c in pool.chunks(12) {
-        out += &format!("  {},\n", c.iter().map(|w| format!("{w}u")).collect::<Vec<_>>().join(", "));
-    }
-    out += ");\n";
+    let mut out = format!("const STRING_COUNT: u32 = {}u;\n", STRINGS.len());
     // Names for the ones the displays print (the first of any repeats).
     let mut seen = std::collections::HashSet::new();
     for (k, s) in STRINGS.iter().enumerate().skip(1) {
@@ -220,20 +216,6 @@ pub fn strings_wgsl() -> String {
         }
     }
     out
-}
-
-/// The packed string table: each string's start (in glyphs) << 4 | its
-/// length, and the glyphs, four to a word.
-pub fn string_words() -> (Vec<u32>, Vec<u32>) {
-    let mut idx = Vec::with_capacity(STRINGS.len());
-    let mut glyphs: Vec<u32> = Vec::new();
-    for s in STRINGS {
-        let n = s.chars().count().min(15);
-        idx.push((glyphs.len() as u32) << 4 | n as u32);
-        glyphs.extend(s.chars().take(15).map(glyph));
-    }
-    let pool = glyphs.chunks(4).map(|c| c.iter().enumerate().fold(0u32, |w, (i, g)| w | g << (8 * i))).collect();
-    (idx, pool)
 }
 
 pub(crate) fn legend_mat(style: u32, s: u32, col: Vec3) -> Mat {
@@ -2327,17 +2309,8 @@ mod tests {
                 assert!(glyph(c) != 15 || c == ' ', "no glyph for {c:?} in {s}");
             }
         }
-        let w = strings_wgsl();
-        assert!(w.contains("const STRG"));
-        // The dynamically indexed constant data the aircraft shader holds
-        // (the string table, plane.wgsl's glyph outlines) stays well inside
-        // the 16 KiB NVIDIA's driver keeps them in (see `strings_wgsl`).
-        let (idx, pool) = string_words();
-        let plane = include_str!("../../shaders/plane.wgsl");
-        let n = |name: &str| plane.split(&format!("const {name} = array<")).nth(1).and_then(|t| t.split(['>', ',']).nth(1)).and_then(|t| t.trim().parse::<usize>().ok()).unwrap();
-        let bytes = (idx.len() + pool.len()) * 4 + n("GSEG") * 16 + n("GSTART") * 4;
-        println!("constant tables: {bytes} bytes of 16384");
-        assert!(bytes < 15_500, "{bytes} bytes of constant tables: past NVIDIA's 16 KiB the aircraft shader takes most of an hour to compile");
+        assert_eq!(packed_string("12")[0], 0x0f0f0201);
+        assert_eq!(packed_string("12")[3] >> 24, 2);
     }
 
     #[test]
