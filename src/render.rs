@@ -202,8 +202,9 @@ pub struct Globals {
     pub nav: [f32; 4],
     /// Cessna instruments, radio receivers and heading-up navigation plot
     /// (rows 0-7); the autoflight and systems state the glass cockpits show
-    /// (rows 8-11, main.rs `cockpit_globals`, read by deck650.wgsl).
-    pub cockpit: [[f32; 4]; 12],
+    /// (rows 8-11, main.rs `cockpit_globals`, read by deck650.wgsl and deck350.wgsl);
+    /// rows 12-21 what only the A350's displays show (deck350.wgsl)
+    pub cockpit: [[f32; 4]; 22],
     /// snow lying on the ground (snow.rs `globals`): snow line under the
     /// camera (m), its change northwards (m per m), +1 / -1 for the north /
     /// south pole, 1 when there is any snow
@@ -2217,7 +2218,7 @@ impl Renderer {
         let module = |name: &str, src: &str| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(format!("{common}\n{src}").into()) });
         let facade = include_str!("shaders/facade.wgsl");
         let sky = include_str!("shaders/sky.wgsl");
-        let obj_src = format!("{}\n{}\n{}\n{}\n{}", include_str!("shaders/plane.wgsl"), crate::aircraft::b747::deck::strings_wgsl(), include_str!("shaders/deck747.wgsl"), include_str!("shaders/pit18.wgsl"), include_str!("shaders/deck650.wgsl"));
+        let obj_src = format!("{}\n{}\n{}\n{}\n{}\n{}", include_str!("shaders/plane.wgsl"), crate::aircraft::b747::deck::strings_wgsl(), include_str!("shaders/deck747.wgsl"), include_str!("shaders/pit18.wgsl"), include_str!("shaders/deck650.wgsl"), include_str!("shaders/deck350.wgsl"));
         // Compile shader modules in parallel across threads so startup does not block on one core.
         let (m_obj, (m_lut, m_atmlut, m_terrain, m_photo, m_build), (m_comp, m_cloud, m_post, m_psim, m_pdraw), (m_road, m_field, m_lights, m_tree, m_inst), (m_vol, m_ao, m_taa, m_precip, m_contrails, m_dres)) = std::thread::scope(|s| {
             let t_obj = s.spawn(|| module("plane", &obj_src));

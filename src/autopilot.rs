@@ -72,6 +72,9 @@ pub struct Autopilot {
     /// low-speed protection is lowering the nose, high-speed raising it
     pub slow: bool,
     pub fast: bool,
+    /// what it asked for last step: the pitch and the bank (rad), for the
+    /// flight director bars the displays show
+    pub fd: [f64; 2],
     /// integrators: angle of attack the pitch carries, crosswind correction, pitch trim, power
     i_aoa: f64,
     i_xw: f64,
@@ -81,7 +84,7 @@ pub struct Autopilot {
 
 impl Default for Autopilot {
     fn default() -> Self {
-        Autopilot { on: false, lat: Lat::Roll, vert: Vert::Pitch, hdg: 0.0, alt: 0.0, vs: 0.0, at: false, spd: 0.0, pitch_hold: 0.0, gps_trk: None, nav_cap: false, gs_cap: false, alt_cap: false, alt_hold: 0.0, slow: false, fast: false, i_aoa: 0.0, i_xw: 0.0, i_pitch: 0.0, i_thr: 0.0 }
+        Autopilot { on: false, lat: Lat::Roll, vert: Vert::Pitch, hdg: 0.0, alt: 0.0, vs: 0.0, at: false, spd: 0.0, pitch_hold: 0.0, gps_trk: None, nav_cap: false, gs_cap: false, alt_cap: false, alt_hold: 0.0, slow: false, fast: false, fd: [0.0; 2], i_aoa: 0.0, i_xw: 0.0, i_pitch: 0.0, i_thr: 0.0 }
     }
 }
 
@@ -366,6 +369,7 @@ impl Autopilot {
             // (and keeps its learned angle of attack from winding up)
             self.i_aoa = self.i_aoa.min(s.pitch - (s.vs / s.tas.max(15.0)).atan());
         }
+        self.fd = [pitch_want, bank_want];
         let e = pitch_want - s.pitch;
         let g_law = p.airframe.as_deref().is_some_and(|af| af.rig.fcs.g_law) && p.spec.fbw_g > 1.0;
         let pitch = if g_law {
