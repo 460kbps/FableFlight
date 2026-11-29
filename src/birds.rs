@@ -89,7 +89,7 @@ pub const SPECIES: [Species; 5] = [
 
 /// The pieces of each species, in the order of their mesh ids.
 pub const PIECES: [&str; 6] = ["body", "left inner", "left outer", "right inner", "right outer", "far"];
-/// First mesh id of the birds in the instanced-solid library (main.rs `solids`).
+/// First mesh id of the birds in the instanced-solid library (game/setup.rs `solids`).
 pub const BASE: u32 = crate::airmodels::BASE + crate::airmodels::COUNT as u32;
 
 fn mesh_id(k: Kind, piece: usize) -> u32 {

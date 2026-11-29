@@ -72,7 +72,7 @@
 //!
 //! # Instruments
 //!
-//! Drawn in plane.wgsl (`gauge`, ids in `gauge_id`) from main.rs
+//! Drawn in plane.wgsl (`gauge`, ids in `gauge_id`) from game/scene.rs
 //! `instruments` (the jet readings). The four T56s are the simulator's one
 //! `Engine::Fan` (n = 4), so the four columns read alike. Mapping (plane.wgsl
 //! `c130_eng`): % RPM = 100 x the simulated propeller speed: 72% at ground
@@ -81,7 +81,7 @@
 //! 100% (the real engine holds 100% in flight and changes blade angle: not
 //! simulated, see flight.rs); torque = 700 + 18,900 x the power setting above idle (in-lb, to 19,600 at
 //! full power; slightly negative while the starter motors it); TIT from
-//! main.rs (560 C at idle to 1,010 C at full power, the flight-model agent's
+//! game/scene.rs (560 C at idle to 1,010 C at full power, the flight-model agent's
 //! estimate); fuel flow is the engine's burn (one quarter of the total);
 //! oil pressures follow the engine speed; oil temperature is the outside air
 //! until it runs, then 75 C (the warm-up is not simulated); oil quantity

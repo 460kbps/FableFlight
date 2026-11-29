@@ -97,18 +97,18 @@ struct Globals {
   // camera-relative position + intensity (0 = off); the beam's direction +
   // cosine of its half-angle.
   spot: array<vec4f, 3>,
-  // The flown aircraft's NAV 1 (main.rs `nav_globals`): course needle -1..1
+  // The flown aircraft's NAV 1 (game/scene.rs `nav_globals`): course needle -1..1
   // (+ fly right), glide slope needle -1..1 (+ fly up), OBS (deg), flags (1
   // alive, 2 TO, 4 FROM, 8 glide slope alive).
   nav: vec4f,
-  // Rows 0-7: the Cessna's instruments, radios and navigation plot (main.rs
+  // Rows 0-7: the Cessna's instruments, radios and navigation plot (game/scene.rs
   // cockpit_globals). Rows 8-11, for the glass cockpits (deck650.wgsl): the
   // autopilot (mode bits, heading bug deg, preselected altitude ft, speed kt;
   // V/S target fpm, trim deg, speedbrake lever, spoilers 0..1); reversers,
   // flags (1 running, 2 starter, 4 fuel on, 8 bus powered, 16 on the ground,
   // 32 park brake), toe brakes 0..1, angle of attack / stall angle; battery
   // volts and amps, cabin altitude ft, airspeed trend (kt in 6 s). Rows
-  // 12-21: what only the A350's displays show (main.rs `a350_globals`,
+  // 12-21: what only the A350's displays show (game/scene.rs `a350_globals`,
   // deck350.wgsl's header lists them).
   cockpit: array<vec4f, 22>,
   // Snow lying on the ground (snow.rs `globals`): snow line under the camera

@@ -202,7 +202,7 @@ pub struct Globals {
     pub nav: [f32; 4],
     /// Cessna instruments, radio receivers and heading-up navigation plot
     /// (rows 0-7); the autoflight and systems state the glass cockpits show
-    /// (rows 8-11, main.rs `cockpit_globals`, read by deck650.wgsl and deck350.wgsl);
+    /// (rows 8-11, game/scene.rs `cockpit_globals`, read by deck650.wgsl and deck350.wgsl);
     /// rows 12-21 what only the A350's displays show (deck350.wgsl)
     pub cockpit: [[f32; 4]; 22],
     /// snow lying on the ground (snow.rs `globals`): snow line under the

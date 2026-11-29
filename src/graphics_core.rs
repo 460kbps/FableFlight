@@ -205,7 +205,7 @@ pub struct Graphics {
     pub dynamic: bool,
     /// the frame rate dynamic quality aims for (0: the display's refresh rate)
     pub dyn_fps: u16,
-    /// lowers the render resolution while the gpu cant hold the frame rate (main.rs dyn_res).
+    /// lowers the render resolution while the gpu cant hold the frame rate (game/setup.rs `dyn_res`).
     pub dynamic_res: bool,
     /// shows a generated frame between each two drawn ones (framegen.rs).
     pub framegen: bool,
