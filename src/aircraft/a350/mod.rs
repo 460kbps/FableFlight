@@ -102,37 +102,46 @@
 //! their real angles (unpublished; perhaps 10/15/22/35 degrees): drawn, the
 //! flaps run out further at 1+F, 2 and 3 than the real ones may.
 //!
-//! How it flies (`cargo test a350` in plane.rs, ISA, still air):
-//! - FL370, Mach 0.85, 220 t: alpha 2.0 deg, N1 86%, 5,740 kg/h, L/D 18.6.
+//! It flies on the surface-element model (aero.rs, `RIG`), the normal law
+//! commanding the flight control system's dynamic inversion
+//! (`Plane::airbus_law`, docs/aero.md); the lift curve and polar above are
+//! what the rig was fitted to.
+//!
+//! How it flies (`cargo test a350` in plane.rs, `modes::` for its handling;
+//! ISA, still air):
+//! - FL370, Mach 0.85, 220 t: alpha 1.9 deg, N1 86%, 5,770 kg/h, L/D 18.4.
 //!   Flat out at FL370 it reaches M 0.911 and the high-speed protection
 //!   pitches it up; flat out low down, the nose held down, 353 kt at most
-//!   (VMO + 13). Climb left at Mach 0.85 and full thrust: 670 fpm at FL350
-//!   at MTOW, none at FL431 at MTOW, 990 fpm at FL431 at 180 t.
-//! - 1 g stall at 207 t: 140 kt clean, 130 CONF 1, 120 1+F, 118 CONF 2, 114
-//!   CONF 3, 110 FULL (VLS 135, Vapp 140 kt: the AC's 140); 1+F at MTOW 137
-//!   kt (V2 155 kt).
+//!   (VMO + 13). Climb left at Mach 0.85 and full thrust: 640 fpm at FL350
+//!   at MTOW, none at FL431 at MTOW, 960 fpm at FL431 at 180 t.
+//! - 1 g stall on the strips (CLmax, sea level): at 207 t 140 kt clean, 130
+//!   CONF 1, 118 CONF 2, 115 CONF 3, 110 FULL (VLS 135, Vapp 140 kt: the AC's
+//!   140); 1+F at MTOW 142 kt (estimated 137; V2 155 kt).
 //! - Take-off at MTOW, CONF 1+F, TOGA, rotating at VR 149 kt: off after
-//!   1,675 m at 164 kt (8.1 deg nose up at most on the runway), 35 ft after
-//!   2,090 m at 176 kt (x 1.15: 2,410 m against the chart's 2,500); 1+F
+//!   1,510 m at 157 kt (8.3 deg nose up at most on the runway), 35 ft after
+//!   1,860 m at 166 kt (x 1.15: 2,140 m against the chart's 2,500); 1+F
 //!   retracts at 210 kt; FL350 (250 kt, 300 kt, M 0.85) after 23 min.
-//! - Approach at 205 t, CONF FULL, Vapp 140 kt, the stick let go: alpha 5.7
-//!   deg, 2.7 deg nose up, N1 52%, L/D 8.1. From 50 ft: 540 m to the
-//!   runway, 545 m to a stop with brakes, reversers and ground spoilers
-//!   (1,085 m against about 1,190 m).
-//! - Idle to 90% thrust 6.4 s (CS 25.119: 8 s). Roll rate 15-16 deg/s at
-//!   full stick. Full back stick power off: never stalls (clean, the angle
-//!   of attack stays within 0.3 deg of the stall's; in a zoom in CONF FULL
-//!   it runs up to 1.6 deg past it before the law catches it). Full forward
-//!   stick and TOGA: 354 kt at most. Full roll stick: 67 deg; let go, back
-//!   to 33. Throttle to idle with the stick let go: the path held, the speed
-//!   falling (21 kt in 30 s).
+//! - Approach at 205 t, CONF FULL, Vapp 140 kt, the stick let go: alpha 5.8
+//!   deg, 2.8 deg nose up, N1 55%, L/D 7.6. From 50 ft: 616 m to touch down
+//!   (at 270 fpm), 428 m to a stop with brakes and reversers (1,044 m
+//!   against about 1,190 m).
+//! - Idle to 90% thrust 6.4 s (CS 25.119: 8 s). Roll rate 16 deg/s at full
+//!   stick. Full back stick power off: never stalls (the angle of attack
+//!   held 2-4 deg short of the strips' stall at α-max). Full forward stick
+//!   and TOGA: 353 kt at most. Full roll stick: 67 deg; let go, back to 33.
+//!   Throttle to idle with the stick let go: the path held, the speed
+//!   falling (22 kt in 30 s). MIL-F-8785C Level 1 (class III) in the cruise
+//!   and on the approach; the Dutch roll (2.9 s, ζ 0.41 at FL370) is the
+//!   sideslip law's, closed loop.
 //!
 //! Not modelled, or simplified (the shared flight model's limits):
 //! α-floor (TOGA by itself at high angle of attack), autothrust, the flare
-//! mode's nose-down bias (the flare is the ordinary stick law), load
-//! alleviation, the speedbrakes retracting by themselves, the slats'
-//! sealed/unsealed settings, the lift slope and stall angle changing with
-//! Mach, wave drag growing with lift, a separate climb or cruise thrust
+//! law's pitch-attitude memory and nose-down bias (the flare is flown on
+//! angle of attack, `Fcs::flare_alpha`), the stabiliser's auto-trim rate
+//! (an estimate, 0.5 deg/s), load alleviation, the speedbrakes retracting
+//! by themselves, the slats' sealed/unsealed settings, the slotted flaps
+//! (a plain flap's lift with an effective travel, see `RIG`), wave drag
+//! growing with lift, a separate climb or cruise thrust
 //! rating, the engines spooling slower at height, one engine failing alone
 //! and the law's engine-out compensation. Fuel flow follows thrust
 //! linearly: its full-thrust figure (7.1 kg/s for both, against the ICAO
@@ -774,10 +783,65 @@ pub static LAW: Law = Law {
 /// CONF 1+F's flaps, a fraction of full travel (see `flaps`).
 const ONE_F: f64 = 0.41;
 
+/// The surface-element rig (aero.rs), flown through the normal law (`LAW`,
+/// `Plane::airbus_law`) by the flight control system's dynamic inversion.
+/// Tail geometry from docs/a350-airframe.md 2 ([AC] 2-2-0): the tailplane
+/// spans 18.79 m, 6.21 m chord on the centreline and 2.46 m at the tip,
+/// its apex 9.62 m ahead of the tip's trailing edge (66.80 m from the nose):
+/// a quarter-chord line from d = 58.73 m to 64.96 m, about 81.5 m², the
+/// root at the tail cone's 6.76 m (by `hole`) rising to 7.75 m at the tip.
+/// The fin stands 9.42 m above its root line (7.84 m up), 7.79 m chord at
+/// the root and 3.04 m at the tip, its leading edge 9.09 m further aft at
+/// the tip, the tip's trailing edge 66.61 m from the nose: a quarter-chord
+/// line from d = 56.43 m to 64.33 m, about 51 m². Elevators about 30% of
+/// the chord and the rudder 29%, full span; flaps (the ADHF inner and
+/// outer) from the body's side to 20 m out, ailerons 20.1-29 m, seven
+/// spoilers 3.2-19.5 m, about 0.9 m of chord (docs 2). Estimates: the
+/// sections, the surfaces' travel (the A330's: elevators 30 up / 20 down,
+/// rudder 30, ailerons 25, stabiliser 2 nose down to 14 nose up), the
+/// aileron droop with the flaps (17 degrees), the slats' and flaps' extra
+/// lift and the flaps' effective chord (fitted to the stall speeds and the
+/// approach attitude in "The flight model") and the fuselage's share. The
+/// flaps' travel is an effective 43 degrees for the real 35: the strips
+/// model a plain flap, whose lift falls off past some 30 degrees, and the
+/// ADHF are slotted; the flaps are drawn at `SPEC.flaps`' angles.
+pub static RIG: crate::aero::Rig = crate::aero::Rig {
+    // a supercritical section: aft-loaded (nose-down cm0)
+    wing_foil: crate::aero::Foil2d { cl_a: 6.0, a0: -0.023, cl_max: 1.33, cd0: 0.0055, cm0: -0.04 },
+    wing_strips: 14,
+    // k_ind 0.0395, e 0.85 at the real aspect ratio of 9.49 (see `SPEC`):
+    // the strips run only to the winglets' blend (`span`, 59 m in all
+    // against 64.75), an aspect ratio of 7.88, so the winglets' share comes
+    // in as an efficiency on that span past 1
+    oswald: 1.02,
+    flap: crate::aero::Ctrl { span: [3.1, 20.0], chord: 0.33, travel: [0.0, 0.7505] },
+    flap_dcl_max: 1.1,
+    aileron_chord: 0.23,
+    aileron_travel: [0.4363, 0.4363],
+    aileron_droop: 0.2967,
+    spoiler: crate::aero::Ctrl { span: [3.2, 19.5], chord: 0.13, travel: [0.0, 0.8727] },
+    roll_spoiler: 0.6,
+    slat_dcl_max: 0.25,
+    htail: crate::aero::Planform { root: DVec3::new(0.0, by(6.76) as f64, bz(58.73) as f64), tip: DVec3::new(9.395, by(7.75) as f64, bz(64.96) as f64), chord: [6.21, 2.46], incidence: [0.0, 0.0] },
+    elevator: crate::aero::Ctrl { span: [1.3, 9.2], chord: 0.30, travel: [0.5236, 0.3491] },
+    trim: [0.0349, 0.2443],
+    trim_stab: true,
+    fin: crate::aero::Planform { root: DVec3::new(0.0, by(7.84) as f64, bz(56.43) as f64), tip: DVec3::new(0.0, by(17.26) as f64, bz(64.33) as f64), chord: [7.79, 3.04], incidence: [0.0, 0.0] },
+    rudder: crate::aero::Ctrl { span: [0.26, 9.11], chord: 0.29, travel: [0.5236, 0.5236] },
+    fuse: crate::aero::Fuse { cm_a: 0.6, cn_b: -0.10, cl_b: 0.0, cy_b: -0.3, cl_a: 0.0 },
+    // The normal law (`LAW`) commands the load and the roll rate (taking
+    // over from the stick after lift-off); the pedals command sideslip with
+    // the yaw damped (turn coordination); the flare is flown on angle of
+    // attack, from what it was at 50 ft (`flare_alpha` at full stick, an
+    // estimate), in place of the real flare law's pitch attitude. `alpha_max`
+    // is only the floor's reference: `LAW` sets the ceiling.
+    fcs: crate::aero::Fcs { g_law: true, alpha_max: 0.22, roll_rate: 0.2618, beta_cmd: 0.1396, flare_alpha: 0.12, ..crate::aero::Fcs::NONE },
+    ..crate::aero::Rig::BASE
+};
+
 pub static SPEC: Spec = Spec {
     id: 12,
-    // (No surface-element rig: the normal law, `LAW`, flies the `handling` gains.)
-    rig: None,
+    rig: Some(&RIG),
     name: "Airbus A350-900",
     keys: &["a350", "a359", "a350-900", "airbus"],
     blurb: "Long-range twin-aisle airliner, 220 t. Mach 0.85 cruise at 35-43,000 ft; fly-by-wire, slats and flaps 1/2/3/FULL, about 140 kt approach. / speedbrake, Z reversers, canopy key: door 1L.",

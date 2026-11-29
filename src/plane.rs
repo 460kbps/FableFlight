@@ -144,7 +144,7 @@ impl FuelSelector {
     }
 }
 
-/// What an Airbus normal law (`Spec::law`, `Plane::normal_law`) remembers
+/// What an Airbus normal law (`Spec::law`, `Plane::airbus_law`) remembers
 /// from one step to the next.
 #[derive(Clone, Copy, Debug)]
 pub struct LawState {
@@ -170,11 +170,14 @@ pub struct LawState {
     pub flare: bool,
     /// CONF 1+F: the flaps out on the lever's slats-only notch (`AutoFlap`)
     pub one_f: bool,
+    /// the strips' zero-lift angle of attack (rad) as configured now, found
+    /// with their stall (`Plane::find_strip_stall`)
+    a_zero: f64,
 }
 
 impl Default for LawState {
     fn default() -> Self {
-        LawState { f: 1.0, gamma: f64::NAN, phi: f64::NAN, gamma_i: 0.0, alpha: 0.0, alpha_rate: 0.0, over: 0.0, over_rate: 0.0, hsp: false, alpha_prot: false, flare: false, one_f: false }
+        LawState { f: 1.0, gamma: f64::NAN, phi: f64::NAN, gamma_i: 0.0, alpha: 0.0, alpha_rate: 0.0, over: 0.0, over_rate: 0.0, hsp: false, alpha_prot: false, flare: false, one_f: false, a_zero: -0.05 }
     }
 }
 
@@ -558,9 +561,7 @@ impl Plane {
             auto: false,
             // Every aeroplane flies on its strips: on its own rig, or one
             // derived from its `Spec` (see `check_derived_rig`).
-            // (A type with an Airbus normal law, `Spec::law`, flies its `handling`
-            // gains: the law is built on them and not yet on a surface-element rig.)
-            airframe: if spec.rocket().is_some() || spec.law().is_some() { None } else { Some(Box::new(aero::Airframe::build(spec, &spec.rig.copied().unwrap_or_else(|| aero::Rig::derive(spec))))) },
+            airframe: if spec.rocket().is_some() { None } else { Some(Box::new(aero::Airframe::build(spec, &spec.rig.copied().unwrap_or_else(|| aero::Rig::derive(spec))))) },
             aero_st: aero::State::default(),
             pitch_trim: 0.0,
             auto_trim: true,
@@ -795,6 +796,22 @@ impl Plane {
             if stall_at(mid) >= 0.5 { hi = mid } else { lo = mid }
         }
         self.strip_stall = Some([key[0], key[1], key[2], 0.5 * (lo + hi)]);
+        if self.spec.law().is_some() {
+            // (and for an Airbus's angle-of-attack protection, where the
+            // whole airframe's lift, the tail's share and all, is nil)
+            let lift_at = |a: f64| {
+                let mut i = *inp;
+                let vh = DVec3::new(0.0, -a.sin(), -a.cos());
+                i.vb = vh * v;
+                (i.omega, i.elevator, i.aileron, i.rudder, i.spoilers) = (DVec3::ZERO, 0.0, 0.0, 0.0, 0.0);
+                let mut st = aero::State::default();
+                af.forces(&i, &mut st, 10.0).force.dot(DVec3::X.cross(vh).normalize())
+            };
+            let (l0, l1) = (lift_at(0.0), lift_at(0.1));
+            if (l1 - l0).abs() > 1.0 {
+                self.law.a_zero = (-0.1 * l0 / (l1 - l0)).clamp(-0.4, 0.1);
+            }
+        }
     }
     pub fn flap_deg(&self) -> f64 {
         self.flaps * self.spec.flaps.last().copied().unwrap_or(0.0)
@@ -935,14 +952,15 @@ impl Plane {
         self.settle_engine(v, h);
     }
 
-    /// An Airbus's normal law (`Spec::law`), this step: the angle of attack
-    /// the flight control computers ask for, the stick as the elevator's own
-    /// direct term is to see it, and the roll acceleration they ask for
-    /// (rad/s², body z as `step` has it). Above the runway, the side-stick
-    /// asks for load (let go: the flight path held, and the bank up to
-    /// `bank_hold`) and roll rate, inside the protections; on the wheels and
-    /// in the flare it is the ordinary law (`f.alpha_conv`), α-max apart.
-    fn normal_law(&mut self, law: &Law, dt: f64, f: &LawIn) -> (f64, f64, f64) {
+    /// An Airbus's normal law (`Spec::law`), this step, as the command the
+    /// flight control system (`fcs`) flies the surfaces to: the load factor,
+    /// the angle of attack not to pass, and the roll rate (rad/s, right
+    /// positive). Above the runway the side-stick asks for load (let go: the
+    /// flight path held, and the bank up to `bank_hold`) and roll rate,
+    /// inside the protections; just off the ground it blends in from the
+    /// plain load and roll-rate law (`n_plain`, the stick's roll rate).
+    /// `agl`: the wheels' height (m).
+    fn airbus_law(&mut self, law: &Law, dt: f64, n_plain: f64, agl: f64) -> (f64, f64, f64) {
         let s = self.spec;
         let upw = self.pos.normalize();
         let air = self.airspeed();
@@ -951,32 +969,39 @@ impl Plane {
         let theta = self.forward().dot(upw).clamp(-1.0, 1.0).asin();
         let phi = (-self.right().dot(upw)).atan2(self.up().dot(upw));
         let vs = self.vel.dot(upw);
-        // Its modes: the ground law on the wheels, the flare from 50 ft down
-        // (to land), the flight law blended in over 5 s once off the ground.
-        if self.gear_down && f.agl < 15.24 && vs < -0.5 && self.law.f > 0.5 {
+        // Its modes: the flight law blended in over 5 s once off the ground
+        // (on the wheels the surfaces follow the stick: `fcs`), and the flare
+        // from 50 ft down (to land), where the stick asks for angle of attack
+        // (the rig's `Fcs::flare_alpha`, standing in for the real flare law's
+        // pitch attitude) and the stabiliser stays where it is.
+        if self.gear_down && agl < 15.24 && vs < -0.5 && self.law.f > 0.5 {
             self.law.flare = true;
-        } else if f.agl > 15.24 {
+        } else if agl > 15.24 {
             self.law.flare = false;
         }
-        self.law.f = if self.on_ground { 0.0 } else if self.law.flare { (self.law.f - dt).max(0.0) } else { (self.law.f + dt / 5.0).min(1.0) };
+        self.law.f = (self.law.f + dt / 5.0).min(1.0);
         let sx = self.stick.x;
         // Angle-of-attack protection: α-prot and α-max carry the weight at
-        // `v_prot` and `v_max` times the 1 g stall speed. Let go past α-prot
-        // and it holds α-prot; full back stick, α-max; never more.
-        let cl_max = f.cl_base + s.cl_a * f.stall_a;
-        let a_prot = f.stall_a - (1.0 - 1.0 / (law.v_prot * law.v_prot)) * cl_max / s.cl_a;
-        let a_max = f.stall_a - (1.0 - 1.0 / (law.v_max * law.v_max)) * cl_max / s.cl_a;
+        // `v_prot` and `v_max` times the 1 g stall speed (the lift taken as
+        // linear from its zero, the strips' stall angle as its top). Let go
+        // past α-prot and it holds α-prot; full back stick, α-max; never more.
+        let stall_a = self.stall_alpha();
+        let a_zero = self.law.a_zero;
+        let span = (stall_a - a_zero).max(0.05);
+        let a_prot = stall_a - (1.0 - 1.0 / (law.v_prot * law.v_prot)) * span;
+        let a_max = stall_a - (1.0 - 1.0 / (law.v_max * law.v_max)) * span;
         // (held off ahead of the angle as it grows, so as not to overshoot)
-        let ar = ((f.alpha - self.law.alpha) / dt.max(1e-4)).clamp(-1.0, 1.0);
+        let alpha = self.alpha;
+        let ar = ((alpha - self.law.alpha) / dt.max(1e-4)).clamp(-1.0, 1.0);
         self.law.alpha_rate += (ar - self.law.alpha_rate) * (dt * 4.0).min(1.0);
-        self.law.alpha = f.alpha;
-        let a_lim = a_prot + (a_max - a_prot) * sx.max(0.0) - 3.0 * self.law.alpha_rate.max(0.0);
-        self.law.alpha_prot = !self.on_ground && f.alpha > a_prot - 0.01;
+        self.law.alpha = alpha;
+        let a_lim = a_prot + (a_max - a_prot) * sx.max(0.0) - 0.5 * self.law.alpha_rate.max(0.0);
+        self.law.alpha_prot = alpha > a_prot - 0.01;
         // High-speed protection: past VMO/MMO by `hsp[0]` it pitches the
         // nose up, more the faster it goes (and the quicker it gets faster),
         // and the stick's nose-down authority fades out by `hsp[1]`; it lets
         // go once back under VMO/MMO.
-        let over = self.excess(f.ias, f.mach);
+        let over = self.overspeed();
         let raw = ((over - self.law.over) / dt.max(1e-4)).clamp(-20.0, 20.0);
         self.law.over_rate += (raw - self.law.over_rate) * dt.min(1.0);
         self.law.over = over;
@@ -1002,29 +1027,17 @@ impl Plane {
         let err = (self.law.gamma - gamma) * v / 9.81;
         self.law.gamma_i = (self.law.gamma_i + err * 0.15 * dt).clamp(-0.3, 0.3);
         let hold = (err * 0.5 + self.law.gamma_i).clamp(-0.4, 0.4);
+        // (the pitch attitude limits, and the load limits)
         let limit = |n: f64| n.min(theta.cos() + 3.0 * (law.pitch_max[0] - theta)).max(theta.cos() - 3.0 * (theta + law.pitch_max[1])).clamp(g_lo, g_hi);
-        let alpha_for = |n: f64| (n * f.w_qs - f.cl_base) / s.cl_a;
-        let a_law = alpha_for(limit(n_need + hold + dn_pilot + dn_hsp)).min(a_lim);
-        // On the ground and in the flare, the ordinary law (inside α-max).
-        let a_conv = f.alpha_conv.min(a_lim);
-        let mut alpha_cmd = a_conv + (a_law - a_conv) * self.law.f;
-        // (the computers' gain rises as the dynamic pressure falls, so the
-        // elevator answers as crisply slow as fast: the airframe's own pitch
-        // stiffness falls with it)
-        let gain = 1.0 + (s.handling.q_ref * 0.4 / f.q.max(1.0) - 1.0).clamp(0.0, 4.0) * self.law.f;
-        alpha_cmd = f.alpha + (alpha_cmd - f.alpha) * gain;
-        // The trim follows the law, so the flare starts from where it was.
-        if self.law.f > 0.0 {
-            let neutral = alpha_for(limit(n_need + hold + dn_hsp)).min(a_prot).clamp(-0.05, s.alpha_trim);
-            self.trim += (neutral - self.trim) * (dt * 2.0).min(1.0) * self.law.f;
-        }
+        let n_law = limit(n_need + hold + dn_pilot + dn_hsp);
+        let n_cmd = n_plain.clamp(g_lo, g_hi) + (n_law - n_plain.clamp(g_lo, g_hi)) * self.law.f;
         // Roll: a rate demand. Let go, it holds the bank up to `bank_hold`
         // (none with a protection engaged), and rolls back to it from past
         // there; never past `bank_max`.
-        let p_right = -f.om.z;
         let prot = self.law.hsp || self.law.alpha_prot;
         let (keep, lim) = if prot { (0.0, law.bank_max[1]) } else { (law.bank_hold, law.bank_max[0]) };
-        let mut p_cmd = self.stick.z * law.roll_rate;
+        let plain = self.stick.z * law.roll_rate;
+        let mut p_cmd = plain;
         if phi.abs() > keep {
             p_cmd -= (phi - keep * phi.signum()) * 0.25;
         }
@@ -1035,8 +1048,7 @@ impl Plane {
         }
         self.law.phi = (self.law.phi + p_cmd * dt).clamp(phi - 0.05, phi + 0.05);
         p_cmd += (self.law.phi - phi) * 0.6;
-        let roll = -((p_cmd - p_right) * 2.5).clamp(-f.roll_auth, f.roll_auth);
-        (alpha_cmd, sx * (1.0 - self.law.f), roll)
+        (n_cmd, a_lim, plain + (p_cmd - plain) * self.law.f)
     }
 
     /// Whether switch `k` (0 L, 1 R) of a pair on a shared state is on: `w` 0
@@ -1988,6 +2000,10 @@ impl Plane {
         if !fbw {
             self.fcs_i = 0.0;
             self.fcs_jac = None;
+            if self.on_ground {
+                // (An Airbus's normal law starts afresh off the runway.)
+                (self.law.f, self.law.flare, self.law.alpha_prot, self.law.hsp) = (0.0, false, false, false);
+            }
             // (Below its speed, on the ground: trimmed to where it is.)
             self.fcs_vref = v;
             // A g law hands the pitch back gently: the elevator it was
@@ -2001,6 +2017,13 @@ impl Plane {
         let upw = self.pos.normalize();
         let level = self.up().dot(upw);
         let mg = self.mass() * 9.81;
+        let plain_n = |sx: f64| if sx >= 0.0 { level + sx * (spec.fbw_g - level) } else { level + sx * (level + 0.4 * spec.fbw_g) };
+        // An Airbus's normal law (`Spec::law`) decides the load, the angle of
+        // attack not to pass and the roll rate; the inversion below flies them.
+        let law_cmd = match spec.law() {
+            Some(law) if f.g_law => Some(self.airbus_law(law, dt, plain_n(self.stick.x), height - self.wheel_height())),
+            _ => None,
+        };
         // The moment (and the lift) at a setting of the surfaces, the flow as it
         // is now; `settled`, once the flow over them has had time to follow
         // (a surface pushed past its stall shows that it does less there).
@@ -2013,10 +2036,15 @@ impl Plane {
         let now = at(self.surf, false);
         let mut wdot = DVec3::ZERO;
         let mut active = [false; 3];
+        let law_roll = law_cmd.map(|c| c.2);
         if f.g_law {
             // Pitch: the stick asks for load factor, 1 g (wings level) with it let go.
             let sx = self.stick.x;
-            let mut n_cmd = if sx >= 0.0 { level + sx * (spec.fbw_g - level) } else { level + sx * (level + 0.4 * spec.fbw_g) };
+            let mut n_cmd = plain_n(sx);
+            let mut alpha_max = f.alpha_max;
+            if let Some((n, a, _)) = law_cmd {
+                (n_cmd, alpha_max) = (n, a);
+            }
             if f.speed_hold > 0.0 {
                 // C*U: slower than trimmed, a little less g, so the nose
                 // drops and the speed comes back. The auto-trim assist
@@ -2027,12 +2055,16 @@ impl Plane {
                 n_cmd += (f.speed_hold * (v - self.fcs_vref) / self.fcs_vref.max(1.0)).clamp(-0.5, 0.5);
             }
             let n = now.force.y / mg;
-            self.fcs_i = (self.fcs_i + (n_cmd - n) * dt).clamp(-1.0, 1.0);
+            // (an Airbus's law winds its integrator in only as it takes over)
+            let wind = if law_cmd.is_some() { self.law.f } else { 1.0 };
+            self.fcs_i = (self.fcs_i + (n_cmd - n) * dt * wind).clamp(-1.0, 1.0);
             let mut q_cmd = 9.81 / v * ((n_cmd - level) + 1.5 * (n_cmd - n) + 1.0 * self.fcs_i);
             if f.flare_alpha > 0.0 {
                 // The flare mode: from 50 ft down to 30 it hands over to an
                 // angle-of-attack command, from where it was at 50 ft.
-                let k = if self.gear > 0.5 { 1.0 - smooth(9.0, 15.24, height) } else { 0.0 };
+                // (an Airbus's only once its law is in the flare: coming down, not climbing away)
+                let flaring = law_cmd.is_none() || self.law.flare;
+                let k = if self.gear > 0.5 && flaring { 1.0 - smooth(9.0, 15.24, height) } else { 0.0 };
                 if k <= 0.0 {
                     self.fcs_flare = self.alpha;
                 }
@@ -2040,11 +2072,14 @@ impl Plane {
                 q_cmd += (flare - q_cmd) * k;
             }
             // The angle-of-attack limiter: no more pull than holds it there.
-            q_cmd = q_cmd.min(3.0 * (f.alpha_max - self.alpha)).max(3.0 * (-0.5 * f.alpha_max - self.alpha));
+            q_cmd = q_cmd.min(3.0 * (alpha_max - self.alpha)).max(3.0 * (-0.5 * f.alpha_max - self.alpha));
             wdot.x = 5.0 * (q_cmd - om.x);
             active[0] = true;
         }
-        if f.roll_rate > 0.0 {
+        if let Some(p_cmd) = law_roll {
+            wdot.z = 4.0 * (-p_cmd - om.z);
+            active[2] = true;
+        } else if f.roll_rate > 0.0 {
             // Roll: the stick asks for a roll rate (right stick, right roll: ω.z negative).
             wdot.z = 4.0 * (-self.stick.z * f.roll_rate - om.z);
             active[2] = true;
@@ -2125,12 +2160,30 @@ impl Plane {
                 self.surf[k] + need[k] / c0
             };
         }
+        if law_cmd.is_some() {
+            // An Airbus's normal law takes the pitch and the roll over from the
+            // stick (the surfaces as it sets them, on the ground) over some
+            // seconds after lift-off.
+            for k in [0, 2] {
+                target[k] = want[k] + (target[k] - want[k]) * self.law.f;
+            }
+        }
         // Actuators: a full sweep in about a third of a second.
         let rate = 3.0 * dt;
         let step = (target.clamp(DVec3::splat(-1.0), DVec3::splat(1.0)) - self.surf).clamp(DVec3::splat(-rate), DVec3::splat(rate));
         self.surf += step;
         if f.g_law {
             self.fcs_hold = self.surf.x - self.stick.x;
+        }
+        if law_cmd.is_some() && !self.law.flare && !self.law.alpha_prot && !self.law.hsp {
+            // An Airbus's normal law trims the stabiliser itself, about half a
+            // degree a second, to take the elevator's load off it; it stops in
+            // the flare and in the protections (and on the ground, where the
+            // fly-by-wire is not flying it). (The rate an estimate.)
+            let rig = af.rig;
+            let range = if self.pitch_trim > 0.0 { rig.trim[1] } else { rig.trim[0] };
+            let rate = 0.0087 / range.max(0.01);
+            self.pitch_trim = (self.pitch_trim + (self.surf.x * 20.0).clamp(-1.0, 1.0) * rate * dt).clamp(-1.0, 1.0);
         }
     }
 
@@ -2255,7 +2308,11 @@ impl Plane {
             self.alpha = self.trim;
             (self.pitch_trim, self.trim) = self.trim_for(&af, v, air, 1.0);
             let rig = af.rig;
-            if rig.fcs.g_law {
+            if rig.fcs.g_law && self.spec.law().is_some() {
+                // An Airbus's trims its stabiliser itself (`fcs`): set there.
+                self.surf.x = 0.0;
+                self.fcs_vref = v;
+            } else if rig.fcs.g_law {
                 // A g command flight control system has no trim of its own: it
                 // holds the surface there itself (1 g, hands off), from the start.
                 let r = self.pitch_trim * if self.pitch_trim > 0.0 { rig.trim[1] } else { rig.trim[0] };
@@ -2664,33 +2721,19 @@ impl Plane {
                 let alpha_for = |g: f64| (g * mass * 9.81 / (q * area).max(1.0) - spec.cl0 - flap_cl) / spec.cl_a;
                 alpha_cmd = alpha_cmd.clamp(alpha_for(-0.4 * spec.fbw_g), alpha_for(spec.fbw_g));
             }
-            // An Airbus's normal law (only for a type that has one).
-            let clean = hd.roll_clean + (1.0 - hd.roll_clean) * smooth(0.0, 0.1, self.flaps);
-            let mut stick_x = self.stick.x;
-            let mut law_roll = None;
-            if let Some(law) = spec.law() {
-                let cl_base = spec.cl0 + flap_cl - spec.spoiler_cl * self.spoilers;
-                let agl = ground.as_ref().map_or(1e9, |g| h - g.h - self.wheel_height());
-                let law_in = LawIn { w_qs: mass * 9.81 / (q * area).max(1.0), cl_base, q, stall_a, alpha, alpha_conv: alpha_cmd, ias: cas_from(v, h), mach, agl, roll_auth: a * hd.roll_ctl * clean * roll_auth, om };
-                let (ac, sx, roll) = self.normal_law(law, dt, &law_in);
-                (alpha_cmd, stick_x, law_roll) = (ac, sx, Some(roll));
-            }
             // Pitch stiffness comes from the tailplane; without one the nose wanders off.
             let stiff = (hd.pitch_k * st - hd.pitch_k_lost * (1.0 - st)) * cg_stiff;
-            wdot.x = a * (stiff * (alpha_cmd - alpha) + stick_x * hd.pitch_ctl * el * cg_auth) - hd.pitch_d * ad * (0.3 + 0.7 * st) * om.x;
+            wdot.x = a * (stiff * (alpha_cmd - alpha) + self.stick.x * hd.pitch_ctl * el * cg_auth) - hd.pitch_d * ad * (0.3 + 0.7 * st) * om.x;
             // Roll damping fades in a stall, and past it turns round: the wing going
             // down meets the air at a still higher angle and loses still more lift.
             // An airliner's outboard ailerons lock out once the flaps are up.
             let roll_damp = (1.0 - 1.5 * stall).max(-0.35);
+            let clean = hd.roll_clean + (1.0 - hd.roll_clean) * smooth(0.0, 0.1, self.flaps);
             wdot.z = a * (-hd.roll_ctl * clean * self.stick.z * roll_auth - hd.roll_beta * beta) - hd.roll_d * ad * roll_damp * om.z;
             wdot.y = a * (-hd.yaw_ctl * self.stick.y * rud - hd.yaw_beta * beta * fin) - hd.yaw_d * ad * (0.25 + 0.75 * fin) * om.y;
             // Dihedral: a banked aircraft slips toward the low wing, which then
             // meets the air at a higher angle and lifts it back, slowly (but not upside down).
             wdot.z -= a * hd.dihedral * self.right().dot(upw) * self.up().dot(upw).max(0.0);
-            // (The normal law flies the roll itself, the spiral stability and all.)
-            if let Some(r) = law_roll {
-                wdot.z += (r - wdot.z) * self.law.f;
-            }
             // Adverse yaw: the aileron that goes down drags its wing back.
             wdot.y += a * hd.adverse * self.stick.z * roll_auth * cl.clamp(0.0, 1.6);
             // A stalled wing drops the nose, and one wing goes first: which one
@@ -3843,30 +3886,6 @@ pub fn cas_from(v: f64, h: f64) -> f64 {
         }
         a0 * mc
     }
-}
-
-/// What `Plane::normal_law` needs of this step's aerodynamics.
-struct LawIn {
-    /// the weight over the dynamic pressure and the wing area (the lift
-    /// coefficient 1 g takes), the lift coefficient at no angle of attack
-    /// (flaps and spoilers as they are now), the stall angle, the angle of attack
-    w_qs: f64,
-    cl_base: f64,
-    /// the dynamic pressure (Pa)
-    q: f64,
-    stall_a: f64,
-    alpha: f64,
-    /// the angle of attack the ordinary law asks for (the ground and the flare)
-    alpha_conv: f64,
-    /// indicated airspeed (m/s) and Mach number
-    ias: f64,
-    mach: f64,
-    /// the wheels' height above the ground (m)
-    agl: f64,
-    /// the most roll acceleration the ailerons give now (rad/s²)
-    roll_auth: f64,
-    /// the rotation through the air (body frame, rad/s)
-    om: DVec3,
 }
 
 struct StateSnapshot {
