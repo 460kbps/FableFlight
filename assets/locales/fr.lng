@@ -893,6 +893,13 @@ action.fuel_control_l = "Robinet carburant G"
 action.fuel_control_r = "Robinet carburant D"
 action.battery_l = "Batterie principale G"
 action.battery_r = "Batterie principale D"
+action.eng_master_1 = "Interrupteur ENG 1 MASTER"
+action.eng_master_2 = "Interrupteur ENG 2 MASTER"
+action.bat_1 = "Bouton-poussoir batterie BAT 1"
+action.bat_2 = "Bouton-poussoir batterie BAT 2"
+action.eng_mode = "Sélecteur ENG MODE (IGN START / NORM)"
+action.nd_range_up = "Portée du ND plus grande"
+action.nd_range_down = "Portée du ND plus petite"
 
 # ---- joystick presets
 preset.velocityone = "Turtle Beach VelocityOne Flightstick"

@@ -1113,6 +1113,9 @@ const LOADING_TIPS: &[&str] = &[
     "F1 lists every key; joysticks and pedals are set up in Settings, Bindings.",
 ];
 
+/// The A350 EFIS range selector's detents (NM; `Plane::nd_range`; ZOOM drawn as 5).
+const ND_RANGES: [f32; 8] = [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0];
+
 struct Game {
     window: Arc<Window>,
     r: Renderer,
@@ -1328,6 +1331,11 @@ struct Game {
     /// (pull up, too low, sink rate, gear) so they do not flicker
     warn: audio::Warn,
     warn_t: [f64; 4],
+    /// the A350's displays: when it last left the ground (s of `time`; -1
+    /// standing on the ground), and the fuel aboard when its engines
+    /// were last started (for FUEL USED)
+    flt_t0: std::cell::Cell<f64>,
+    fu_ref: std::cell::Cell<f64>,
     /// for the sound: slow-following load factor (jolts stand out from it),
     /// when the last jolt was, last frame's ground contact, vertical speed,
     /// gear and flaps, and metal scraping along the ground this frame
@@ -1743,7 +1751,7 @@ impl Game {
             frame: 0, fps: 60.0, fps_log: (args.fps_log, Instant::now(), 0, 0.0), paused: false, show_help: false, show_hud: !args.no_hud && prefs.show_hud, hud_cockpit: prefs.hud_cockpit, path_marker: prefs.path_marker, arcade: args.arcade || prefs.arcade, goto_open: false, goto_text: String::new(), goto_rx: None,
             status, status_until: 8.0, shots: args.shots.clone(), crash_at: args.crash_at, boost_at: args.boost_at, stage_at: args.stage_at, engines: args.engines, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_move: None, pad_skip: None, pad_rep: None, pad_home: false, pad_y: false, pad_y_combo: false, pad_held: Vec::new(), pad_note: (String::new(), 0.0), pad_aim: false, ap: autopilot::Autopilot::default(), ap_off_t: -100.0, ap_script: args.ap_script.clone(), cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
             audio: if args.record.is_some() { Some(audio::Audio::offline()) } else if args.mute { None } else { audio::Audio::new() },
-            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: prefs.sound_on, volume: prefs.volume, snow: args.snow.unwrap_or(prefs.snow), info_open: args.weather_panel, radial: Default::default(), info_page: if args.weather_panel { menu::Page::Weather } else { menu::Page::Flight }, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, radial_at: args.flight_menu, settings_sec: args.settings.unwrap_or(settings_ui::Section::General), look_sens: prefs.look_sens, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(prefs.cockpit_fov).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
+            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: prefs.sound_on, volume: prefs.volume, snow: args.snow.unwrap_or(prefs.snow), info_open: args.weather_panel, radial: Default::default(), info_page: if args.weather_panel { menu::Page::Weather } else { menu::Page::Flight }, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, radial_at: args.flight_menu, settings_sec: args.settings.unwrap_or(settings_ui::Section::General), look_sens: prefs.look_sens, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(prefs.cockpit_fov).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4], flt_t0: std::cell::Cell::new(-1.0), fu_ref: std::cell::Cell::new(-1.0),
             g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
             mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), airport_note: (String::new(), -100.0), weapon_flash: None, kills: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
@@ -1995,8 +2003,8 @@ impl Game {
         // (The navigation lights, beacon and strobes run off the bus.)
         let (lit, pw) = if p.sys.powered() { (1000.0, 1.0) } else { (0.0, 0.0) };
         g[0][1] += self.radios.alt_error_ft(self.wx.qnh) as f32;
-        if p.spec.id == 9 && p.sys.powered() {
-            // The G650's attitude and heading come from its inertial reference
+        if matches!(p.spec.id, 9 | 10) && p.sys.powered() {
+            // The G650's (and the A350's) attitude and heading come from its inertial reference
             // units, not the vacuum gyro and DG the gauges model: the aircraft's
             // own, as soon as the bus is powered (the IRS alignment is not simulated).
             let (e, n, u) = geo::enu(p.pos);
@@ -2019,8 +2027,10 @@ impl Game {
             // Concorde's Olympus 593 turbojets: about 350 C idling, 750 C flat out.
             // The Blackbird's J58s: about 400 C idling, 795 C at military power and in afterburner.
             // The G650's BR725s show ITT: taken as about 440 C idling and 870 C at take-off
-            // power, an estimate (no published figures found).)
-            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), _ => (440.0, 200.0) };
+            // power, an estimate (no published figures found).
+            // The A350's Trent XWB-84s: taken as about 420 C idling and 850 C
+            // at take-off power, an estimate (the EWD shows EGT without a scale).)
+            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), 10 => (420.0, 430.0), _ => (440.0, 200.0) };
             let egt = oat + (idle_t - oat + rise * x.powf(1.4)) * running;
             // Fuel flow per engine (kg/h) and the fuel on board (kg), from the engines' burn.
             let n_eng = match &self.spec.engine { aircraft::Engine::Fan(f) => f.n as f64, _ => 1.0 };
@@ -2035,7 +2045,7 @@ impl Game {
                 [p.n1 as f32, egt as f32, ff as f32, fuel as f32],
                 [mach as f32, gs as f32, (agl * 3.28084) as f32, tat as f32],
                 [p.throttle as f32, local as f32, p.gear as f32, p.flap_deg() as f32],
-                [lit + card.rem_euclid(360.0), strobe * pw, beacon as f32 * pw, if (if matches!(self.spec.id, 0 | 9) { p.landing_lights } else { p.gear_down }) && p.sys.powered() { 1.0 } else { 0.0 }],
+                [lit + card.rem_euclid(360.0), strobe * pw, beacon as f32 * pw, if (if matches!(self.spec.id, 0 | 9 | 10) { p.landing_lights } else { p.gear_down }) && p.sys.powered() { 1.0 } else { 0.0 }],
             ];
         }
         // Row 5's first slot carries the nav lights (on above 1000) and the compass card.
@@ -2459,8 +2469,8 @@ impl Game {
         if pw {
             flags |= mp_proto::F_NAV | mp_proto::F_STROBE | mp_proto::F_BEACON;
         }
-        // (The G650's landing lights follow their switches alone.)
-        if pw && (if p.spec.id == 9 { p.landing_lights } else { p.gear_down }) {
+        // (The G650's and the A350's landing lights follow their switches alone.)
+        if pw && (if matches!(p.spec.id, 9 | 10) { p.landing_lights } else { p.gear_down }) {
             flags |= mp_proto::F_LANDING;
         }
         if p.on_ground {
@@ -2751,7 +2761,10 @@ impl Game {
                 (self.cursor, self.script_cursor) = (Some(p), Some(p));
             }
             if e.ev >= 50.0 {
-                self.hot_wheel(e.ev - 100.0);
+                // (as the mouse's wheel: off the controls, it zooms the cockpit view)
+                if !self.hot_wheel(e.ev - 100.0) && self.cam_mode == 1 {
+                    self.head.zoom_by(e.ev - 100.0);
+                }
             } else {
                 self.hot_click(e.ev > 0.5);
             }
@@ -2794,6 +2807,14 @@ impl Game {
                 } else { on_off(on).into() }
             }
             "starter" => if p.starter_on || p.cranking { "START" } else if p.running { "RUNNING" } else { "OFF" }.into(),
+            // (The A350's ENG MASTER levers, BAT pushbuttons and ENG MODE selector.)
+            "eng_master_1" | "eng_master_2" => {
+                let on = p.pair_on(0, id.ends_with('2') as usize);
+                format!("{}{}", on_off(on), if on && (p.starter_on || p.cranking) { " · START" } else { "" })
+            }
+            "bat_1" | "bat_2" => if p.pair_on(1, id.ends_with('2') as usize) { "AUTO" } else { "OFF" }.into(),
+            "eng_mode" => if p.starter_on || p.cranking { "IGN START" } else { "NORM" }.into(),
+            "nd_range_up" => if p.nd_range == 0 { "ZOOM".into() } else { format!("{:.0} NM", ND_RANGES[p.nd_range.min(7) as usize]) },
             "speedbrake" if self.spec.chute.is_none() => if p.speedbrake > 0.0 { t!("game.extended") } else { t!("game.retracted") }.into(),
             "ap" => on_off(self.ap.on).into(),
             "ap_hdg" | "ap_hdg_right" => format!("HDG {:03.0}°", self.ap.hdg.rem_euclid(360.0)),
@@ -2807,6 +2828,8 @@ impl Game {
             "parking_brake" => on_off(p.parking_brake).into(),
             "mixture_rich" => format!("{:.0} %", p.mixture * 100.0),
             "throttle_up" => format!("{:.0} %", p.throttle * 100.0),
+            // (The A350's lever: CONF 0, 1, 1+F, 2, 3, FULL.)
+            "flaps_up" if p.airbus_conf().is_some() => format!("CONF {}", p.airbus_conf()?),
             "flaps_up" if self.spec.lever.is_some() => self.spec.lever.as_ref()?.notch(p.flap_set).into(),
             "speedbrake" if self.spec.chute.is_some() => if p.chute_spent { "JETTISONED" } else if p.speedbrake > 0.0 { "DEPLOYED" } else { "PACKED" }.into(),
             "flaps_up" => format!("{:.0}°", self.spec.flaps.get(p.flap_set as usize).copied().unwrap_or(0.0)),
@@ -3549,6 +3572,9 @@ impl Game {
                 "alt" => self.ap_vert(autopilot::Vert::Alt),
                 "vs" => self.ap_vert(autopilot::Vert::Vs),
                 "at" => self.ap.at = !self.ap.at,
+                // (targets: vs=FT_PER_MIN, alt=FT)
+                m if m.starts_with("vs=") => self.ap.vs = m[3..].parse::<f64>().unwrap_or(0.0) / 196.85,
+                m if m.starts_with("alt=") => self.ap.alt = m[4..].parse::<f64>().unwrap_or(0.0) / 3.28084,
                 _ => {}
             }
         }
@@ -3972,13 +3998,13 @@ impl Game {
         self.radios.baro = baro;
     }
 
-    fn cockpit_globals(&self, agl: f64) -> [[f32; 4]; 12] {
+    fn cockpit_globals(&self, agl: f64) -> [[f32; 4]; 22] {
         let p = &self.plane;
         let (lat, lon, h) = geo::pos_to_lla(p.pos);
         let (east, north, up) = geo::enu(p.pos);
         let gs = (p.vel - up * p.vel.dot(up)).length() * 1.94384;
         let hdg = p.forward().dot(east).atan2(p.forward().dot(north));
-        let mut data = [[0.0; 4]; 12];
+        let mut data = [[0.0; 4]; 22];
         data[0] = [(self.radios.setting(self.wx.qnh) * 0.029529983 * 100.0) as f32,
             ((h * 3.28084 + (1013.25 - self.wx.qnh) * 27.3) / 100.0) as f32,
             gs as f32, (p.spec.fuel_kg / 0.72 / 3.785 / 2.0) as f32];
@@ -4017,7 +4043,133 @@ impl Game {
             let trend = if air.length() > 1.0 { acc.dot(air.normalize()) * 6.0 * 1.943_84 } else { 0.0 };
             data[11] = [p.sys.elec.volts as f32, p.sys.elec.amps as f32, cabin as f32, trend as f32];
         }
+        if p.spec.id == 10 {
+            self.a350_globals(&mut data, agl);
+        }
         data
+    }
+
+    /// Rows 12-21 of the cockpit globals: what the A350's displays show
+    /// past the other glass cockpits (deck350.wgsl's header lists them).
+    /// Speeds in knots indicated, angles in degrees.
+    fn a350_globals(&self, data: &mut [[f32; 4]; 22], agl: f64) {
+        use autopilot::{Lat, Vert};
+        let p = &self.plane;
+        let s = p.spec;
+        let kt = 1.943_84;
+        let (_, _, h) = geo::pos_to_lla(p.pos);
+        let (east, north, up) = geo::enu(p.pos);
+        let ias = p.ias();
+        let mach = p.mach().max(0.01);
+        // The speed scale's bands (Airbus: VLS 1.23 VS1g; α-prot and α-max
+        // where the normal law has them, a350::LAW v_prot, v_max; VMAX the
+        // lowest of VMO, MMO, VFE and, gear not up, VLE 250 kt). At 1 g: the
+        // real ones come from the angle of attack and rise in a turn.
+        let vs1g = p.stall_ias_at(p.flaps);
+        let law = s.law();
+        let (kp, km) = law.map(|l| (l.v_prot, l.v_max)).unwrap_or((1.12, 1.04));
+        let mut vmax = s.vne.min(if s.mmo > 0.0 { ias * s.mmo / mach } else { 1e9 });
+        if p.flaps > 0.01 || p.slats > 0.01 {
+            vmax = vmax.min(p.vfe());
+        }
+        if p.gear > 0.01 {
+            vmax = vmax.min(250.0 / kt);
+        }
+        data[12] = [(1.23 * vs1g * kt) as f32, (kp * vs1g * kt) as f32, (km * vs1g * kt) as f32, (vmax * kt) as f32];
+        // The flap configuration (0, 1, 1+F, 2, 3, FULL as 0-5; 10 more while
+        // the surfaces run), its characteristic speed (estimates: green dot
+        // 1.42 VS1g clean, S 1.22 VS1g clean, F 1.20 VS1g in 1+F) and the
+        // next configuration's VFE.
+        let conf = match p.airbus_conf() { Some("1") => 1, Some("1+F") => 2, Some("2") => 3, Some("3") => 4, Some("FULL") => 5, _ => 0 };
+        let moving = (p.flaps - p.flap_target()).abs() > 0.01 || (p.slats - if p.flap_set > 0 { 1.0 } else { 0.0 }).abs() > 0.01;
+        let one_f = law.and_then(|l| l.auto_flap.as_ref()).map(|a| a.flaps).unwrap_or(0.4);
+        let (cs, ck) = match conf {
+            0 => (1.42 * p.stall_ias_at(0.0), 1.0),
+            1 | 2 => (1.22 * p.stall_ias_at(0.0), 2.0),
+            3 | 4 => (1.20 * p.stall_ias_at(one_f), 3.0),
+            _ => (0.0, 0.0),
+        };
+        let vfe_next = s.vfe.get(p.flap_set as usize + 1).copied().filter(|v| *v < 1e8).unwrap_or(0.0);
+        let air = p.airspeed();
+        let tas = air.length();
+        let fpa = if tas > 5.0 { (p.vel.dot(up) / p.vel.length().max(1.0)).clamp(-1.0, 1.0).asin().to_degrees() } else { 0.0 };
+        data[13] = [(cs * kt) as f32, ck, (vfe_next * kt) as f32, fpa as f32];
+        // The flight director: what the autopilot asks for, less what it has.
+        let st = autopilot::State::of(p);
+        let fd_on = self.ap.on && (self.ap.lat != Lat::Roll || self.ap.vert != Vert::Pitch);
+        data[14] = [(self.ap.fd[0] - st.pitch).to_degrees() as f32, (self.ap.fd[1] - st.bank).to_degrees() as f32, if fd_on { 1.0 } else { 0.0 }, (tas * kt) as f32];
+        // The wind (from, degrees true; knots), NAV 1's DME (NM; -1 none),
+        // the flight time (s since lift-off; -1 not yet flown).
+        let w = p.wind - up * p.wind.dot(up);
+        let wind_from = (-w.dot(east)).atan2(-w.dot(north)).to_degrees().rem_euclid(360.0);
+        let navst = self.radios.nav.as_ref().filter(|_| p.sys.powered());
+        let dme = navst.map(|st| (st.pos() - p.pos).length() / 1852.0).unwrap_or(-1.0);
+        if !p.on_ground && ias * kt > 60.0 && self.flt_t0.get() < 0.0 {
+            self.flt_t0.set(self.time);
+        } else if p.on_ground && ias * kt < 30.0 {
+            self.flt_t0.set(-1.0);
+        }
+        let flt = if self.flt_t0.get() < 0.0 { -1.0 } else { self.time - self.flt_t0.get() };
+        data[15] = [wind_from as f32, (w.length() * kt) as f32, dme as f32, flt as f32];
+        // Thrust: THR, the thrust as a percentage of what TOGA gives here
+        // (the sim's one engine state for both); the thrust limit (TOGA on
+        // the ground and with the levers forward, else CLB, taken as 89 %:
+        // an estimate, no FADEC rating model).
+        let thr = match &s.engine {
+            aircraft::Engine::Fan(fe) => {
+                let full = plane::Plane::fan_thrust(fe, 1.0, tas, h).max(1.0);
+                plane::Plane::fan_thrust(fe, p.n1, tas, h) / full
+            }
+            _ => p.throttle,
+        };
+        let toga = p.on_ground || p.throttle > 0.97;
+        let utc = (self.utc * 3600.0).rem_euclid(86400.0);
+        data[16] = [utc as f32, (thr * 100.0) as f32, if toga { 100.0 } else { 89.0 }, if toga { 1.0 } else { 2.0 }];
+        // The SD's page, chosen by the flight phase as the ECAM does (the ECP
+        // keys are decorative): 0 DOOR, 1 ENG, 2 WHEEL, 3 F/CTL, 4 CRUISE.
+        let stick = p.stick;
+        let page = if p.on_ground {
+            if !p.running && !p.starter_on {
+                0.0
+            } else if p.starter_on || !p.running || p.throttle > 0.7 {
+                1.0
+            } else if stick.x.abs().max(stick.z.abs()) > 0.3 {
+                3.0
+            } else {
+                2.0
+            }
+        } else if p.gear > 0.01 {
+            2.0
+        } else if p.flaps > 0.01 || p.slats > 0.01 || agl * 3.28084 < 1500.0 {
+            1.0
+        } else {
+            4.0
+        };
+        data[17] = [page, conf as f32 + if moving { 10.0 } else { 0.0 }, p.slats as f32, p.flaps as f32];
+        // Fuel used since the engines were started.
+        if !p.running || self.fu_ref.get() < 0.0 {
+            self.fu_ref.set(p.fuel);
+        }
+        data[18] = [p.mass() as f32, (p.cg() * 100.0) as f32, (self.fu_ref.get() - p.fuel).max(0.0) as f32, p.canopy as f32];
+        let trk = if st.gs > 5.0 { st.trk } else { st.hdg };
+        data[19] = [stick.x as f32, stick.z as f32, stick.y as f32, trk as f32];
+        // NAV 1: an ILS's course (-1 for a VOR), its frequency (MHz; 0 for a
+        // runway's ILS, tuned by name); the ND's range (NM, from the EFIS
+        // range selector; ZOOM drawn as 5 NM, the airport map not being modelled).
+        let (course, freq) = navst.map(|st| (if st.kind == nav::Kind::Ils { st.course } else { -1.0 }, st.freq_khz as f64 / 1000.0)).unwrap_or((-1.0, 0.0));
+        data[20] = [course as f32, freq as f32, if navst.is_some() { 1.0 } else { 0.0 }, ND_RANGES[p.nd_range.min(7) as usize]];
+        // N2 and N3 (the Trent XWB is a three-spool engine): not simulated,
+        // taken from N1 (an estimate: about 55 % and 66 % at idle, 95 % and
+        // 98 % at take-off thrust, spooling with N1 in a start).
+        let (n2, n3) = match &s.engine {
+            aircraft::Engine::Fan(fe) => {
+                let x = ((p.n1 - fe.idle) / (1.0 - fe.idle)).clamp(0.0, 1.1);
+                let sp = (p.n1 / fe.idle.max(0.05)).min(1.0);
+                ((0.55 + 0.40 * x) * sp, (0.66 + 0.32 * x) * sp)
+            }
+            _ => (0.0, 0.0),
+        };
+        data[21] = [(p.throttle * 100.0) as f32, (n2 * 100.0) as f32, (n3 * 100.0) as f32, 0.0];
     }
 
     fn cancel_cockpit_input(&mut self) {
@@ -4090,6 +4242,24 @@ impl Game {
             "ap_vs_up" | "ap_vs_down" => self.ap_vs_step(id == "ap_vs_up"),
             "ap_spd_up" | "ap_spd_down" => self.ap_spd_step(id == "ap_spd_up"),
             "fuel_control_l" | "fuel_control_r" | "battery_l" | "battery_r" => self.pair_switch(id),
+            // The A350's ENG MASTER 1/2 and BAT 1/2: the same pairs.
+            "eng_master_1" => self.pair_switch("fuel_control_l"),
+            "eng_master_2" => self.pair_switch("fuel_control_r"),
+            "bat_1" => self.pair_switch("battery_l"),
+            // The A350's EFIS range selector, a detent a notch.
+            "nd_range_up" => self.plane.nd_range = (self.plane.nd_range + 1).min(7),
+            "nd_range_down" => self.plane.nd_range = self.plane.nd_range.saturating_sub(1),
+            "bat_2" => self.pair_switch("battery_r"),
+            // The A350's ENG MODE selector: to IGN START the starter (the
+            // sim's one for both engines, latched until they idle); back to
+            // NORM before light-off stops the crank.
+            "eng_mode" => {
+                if self.plane.starter_on && !self.plane.running {
+                    self.plane.starter_on = false;
+                } else if let Some(k) = Self::action_key("starter") {
+                    self.key(k);
+                }
+            }
             "fuel_valve" | "fuel_next" | "fuel_prev" => {
                 self.plane.fuel_selector = self.plane.fuel_selector.turn(id != "fuel_prev");
             }

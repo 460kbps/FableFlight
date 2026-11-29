@@ -137,7 +137,8 @@ pub(crate) fn load(gz: &[u8], what: &str) -> HashMap<String, Obj> {
     flate2::read::GzDecoder::new(gz).read_to_end(&mut raw).unwrap_or_else(|_| panic!("{what} model"));
     let mut r = Reader { b: &raw, at: 0 };
     assert_eq!(r.take(4), b"FFAC", "{what} model: not a model file");
-    assert_eq!(r.u32(), 1, "{what} model: unknown version");
+    let version = r.u32();
+    assert!(matches!(version, 1 | 2), "{what} model: unknown version {version}");
     let n = r.u32();
     let mut out = HashMap::new();
     for _ in 0..n {
@@ -152,7 +153,8 @@ pub(crate) fn load(gz: &[u8], what: &str) -> HashMap<String, Obj> {
             for x in f.iter_mut() {
                 *x = r.f32();
             }
-            mesh.v.push(PartVertex { pos: [f[0], f[1], f[2]], nrm: [f[3], f[4], f[5]], col: [f[6], f[7], f[8], 1.0], uv: [0.0, 0.0], mat: [f[9], f[10], f[11], f[12]] });
+            let uv = if version == 2 { [r.f32(), r.f32()] } else { [0.0; 2] };
+            mesh.v.push(PartVertex { pos: [f[0], f[1], f[2]], nrm: [f[3], f[4], f[5]], col: [f[6], f[7], f[8], 1.0], uv, mat: [f[9], f[10], f[11], f[12]] });
         }
         let ni = r.u32() as usize;
         mesh.i = (0..ni).map(|_| r.u32()).collect();

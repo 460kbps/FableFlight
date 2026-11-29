@@ -139,6 +139,25 @@ pub const STRINGS: &[&str] = &[
     "FIRE EXT SHOT 2", "LDG GEAR IND", "LDG GEAR CTRL 2", "OUTBD BRAKE", "CTRL", "APU CTRL 2", "APU PWR 2", "R GCU PWR", "ATC 2", "NAV RCVR 2",
     "VHF COMM 2", "L SSPC CH 2", "R SSPC CH 2", "BATT BUS CONT", "TRU CTRL 2", "COPILOT ACP", "OBSERVER ACP", "FLT INSTRUMENTS", "FLT CTRL/LDG",
     "ENG SYS/FUEL", "COM/NAV",
+    // The A350's flight deck and displays (a350/deck.rs, deck350.wgsl).
+    "1/2", "100", "1000", "160", "2 LIFE VESTS", "320", "640", "80", "A/BRK", "A/THR", "A350", "AC ESS FEED", "ADIRS", "AGENT", "AIR", "AIR DATA",
+    "ALL", "ANN LT", "ANTI SKID", "AP2", "APU BLEED", "ARC", "ATC MSG", "AVAIL", "AVNCS", "BAT 1", "BAT 2", "BAT EMER 1", "BAT EMER 2", "BOTH 1",
+    "BOTH 2", "BRAKE", "BRAKING", "BRK FAN", "BULK", "C/B", "CAB", "CABIN ALT MODE", "CABIN ALT TRGT", "CABIN PRESS", "CALLS", "CAPT OIS",
+    "CARGO AIR COND", "CARGO SMOKE", "CAUT", "CHECK", "CHRONO", "CKPT", "CKPT DOOR", "CKPT EQPT POWER", "CKPT LT", "CL", "COMMERCIAL", "COND",
+    "CONSOLE LT", "CREW SUPPLY", "CSTR", "CTR TK L", "CTR TK R", "CVR", "CVR TEST", "DC ESS FEED", "DISPLAY CYCLE", "DITCHING", "DOOR", "EFB",
+    "ELEC AC", "ELEC DC", "ELEC PUMPS", "EMER DES", "EMER EXIT LT", "ENG 1", "ENG 1   ENG 2", "ENG 1 BLEED", "ENG 1 X FEED", "ENG 2", "ENG 2 BLEED",
+    "ENG 2 X FEED", "ERASE", "ESCAPE ROPE", "EXT 1", "EXT 2", "F/CTL", "F/O OIS", "FD", "FD2", "FLOW", "FLX MCT", "FOOT VENT", "FULL TO ADJUST",
+    "GALLEY", "GEN 1", "GEN 2", "GREEN", "HDG V/S", "HF1", "HF2", "HORN SHUT OFF", "HOT AIR", "IFE", "IGN START", "INT LT", "IR 1", "IR 2", "IR 3",
+    "JETTISON", "L TK MAIN", "L TK STBY", "L/G", "L/G GRVTY EXTN", "LAND", "LAT VENT", "LAVATORY", "LIMIT SPD", "LOUDSPEAKER", "LS", "MAILBOX",
+    "MAINTENANCE", "MAP LT", "MASTER SW", "MECH", "METRIC", "MFD", "MORE", "NDB", "NO MOBILE", "NOSE DN", "NOSE UP", "OIS", "ON CENTER",
+    "OVHD INTEG LT", "PACK 1", "PACK 2", "PARK BRK", "PAX SYS", "PEDALS", "PEDALS LT", "PRESS", "PRIM 1", "PRIM 2", "PRIM 3", "PRIORITY", "PTT",
+    "PULL QNH", "R TK MAIN", "R TK STBY", "RAIN RPLNT", "RCDR", "RCDR GND CTL", "RUD TRIM", "RWY COND", "RWY TURN OFF", "SEC 1",
+    "SEC 2", "SEC 3", "SIDESTICK", "SIGNS", "SPD MACH", "STS", "SUPPLY", "SURV", "T.O CONFIG", "TCAS", "TEL", "TOGA", "TRK FPA", "TRUE MAG", "VHF1",
+    "VHF2", "VHF3", "VIEW OPPOSITE", "VOR 1", "VOR 2", "VORD", "VV", "WARN", "WHEEL", "X BLEED", "XFR", "XWB", "YELLOW", "ZOOM", "121.500",
+    "121.700", "TURN", "1FD2", "ACTIVE", "AIRPORT INFO", "ALT*", "CLEAR INFO", "ENG 1+2 FAIL", "FMS 1", "FMS 2", "FOB", "FUEL LO LEVEL", "G/S", "IAS", "KG",
+    "LDG LT", "POSITION", "POS MONITOR", "QNH", "RETURN", "SEC INDEX", "SPEED BRK", "STALL", "THR CLB", "UTC", "-----",
+    "SRS", "RWY", "LAND3", "SINGLE", "1+F", "%", "°C", "CRUISE", "N3", "KG/H", "PSI", "F.USED", "DELTA P", "FT", "BRAKES", "ISA",
+    "GW", "GWCG", "ELEV",
 ];
 
 /// Index of a string in `STRINGS` (panics if it is missing: a typo in the layout).
@@ -157,37 +176,64 @@ pub fn glyph(c: char) -> u32 {
         '.' => 14,
         ' ' => 15,
         _ => {
-            const REST: &str = "ABCDFGHIJKLMOPQRTUVXYZ/-+:°<>()[]*'#";
+            const REST: &str = "ABCDFGHIJKLMOPQRTUVXYZ/-+:°<>()[]*'#%";
             REST.chars().position(|x| x == c).map(|i| 16 + i as u32).unwrap_or(15)
         }
     }
 }
 
-/// The string table as WGSL: 15 glyphs a string, 8 bits each, the length in the top byte.
+/// The string table as WGSL: the glyphs of every string one after another,
+/// four to a word (STRG), and each string's start in it and length (STRI:
+/// start << 4 | length).
+///
+/// (const, not var<private>: Metal copies a private array into every
+/// invocation. And kept small: NVIDIA's driver holds the shader's
+/// dynamically indexed constant arrays in 16 KiB; past that the aircraft
+/// shader took most of an hour to compile. With a vec4u a string the
+/// table was 12 KB at 765 strings, and with plane.wgsl's glyph outlines
+/// (GSEG, GSTART) the total was just under the limit; packed it is under
+/// 10 KB for 975. `strings_resolve` checks the budget.)
 pub fn strings_wgsl() -> String {
-    // (const, not var<private>: Metal copies a private array into every
-    // invocation, 4 KB here, on every pixel of the aircraft.)
-    let mut out = format!("const STRS = array<vec4u, {}>(\n", STRINGS.len());
-    for (k, s) in STRINGS.iter().enumerate() {
-        let mut b = [15u32; 16];
-        let n = s.chars().count().min(15);
-        for (i, c) in s.chars().take(15).enumerate() {
-            b[i] = glyph(c);
-        }
-        b[15] = n as u32;
-        let w: Vec<String> = (0..4).map(|j| format!("{}u", b[j * 4] | b[j * 4 + 1] << 8 | b[j * 4 + 2] << 16 | b[j * 4 + 3] << 24)).collect();
-        out += &format!("  vec4u({}){}\n", w.join(", "), if k + 1 < STRINGS.len() { "," } else { "" });
+    let (idx, pool) = string_words();
+    let mut out = format!("const STRI = array<u32, {}>(\n", idx.len());
+    for c in idx.chunks(16) {
+        out += &format!("  {},\n", c.iter().map(|w| format!("{w}u")).collect::<Vec<_>>().join(", "));
+    }
+    out += ");\n";
+    out += &format!("const STRG = array<u32, {}>(\n", pool.len());
+    for c in pool.chunks(12) {
+        out += &format!("  {},\n", c.iter().map(|w| format!("{w}u")).collect::<Vec<_>>().join(", "));
     }
     out += ");\n";
     // Names for the ones the displays print (the first of any repeats).
     let mut seen = std::collections::HashSet::new();
     for (k, s) in STRINGS.iter().enumerate().skip(1) {
-        let name: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        // ('%' and '°' spelt out: "%" and "°C" would clash with "/" and "_C")
+        let name: String = s.chars().map(|c| match c {
+            '%' => "PCT".to_string(),
+            '°' => "DEG".to_string(),
+            c if c.is_ascii_alphanumeric() => c.to_string(),
+            _ => "_".to_string(),
+        }).collect();
         if seen.insert(name.clone()) {
             out += &format!("const S_{name}: u32 = {k}u;\n");
         }
     }
     out
+}
+
+/// The packed string table: each string's start (in glyphs) << 4 | its
+/// length, and the glyphs, four to a word.
+pub fn string_words() -> (Vec<u32>, Vec<u32>) {
+    let mut idx = Vec::with_capacity(STRINGS.len());
+    let mut glyphs: Vec<u32> = Vec::new();
+    for s in STRINGS {
+        let n = s.chars().count().min(15);
+        idx.push((glyphs.len() as u32) << 4 | n as u32);
+        glyphs.extend(s.chars().take(15).map(glyph));
+    }
+    let pool = glyphs.chunks(4).map(|c| c.iter().enumerate().fold(0u32, |w, (i, g)| w | g << (8 * i))).collect();
+    (idx, pool)
 }
 
 pub(crate) fn legend_mat(style: u32, s: u32, col: Vec3) -> Mat {
@@ -2282,16 +2328,25 @@ mod tests {
             }
         }
         let w = strings_wgsl();
-        assert!(w.contains("vec4u("));
+        assert!(w.contains("const STRG"));
+        // The dynamically indexed constant data the aircraft shader holds
+        // (the string table, plane.wgsl's glyph outlines) stays well inside
+        // the 16 KiB NVIDIA's driver keeps them in (see `strings_wgsl`).
+        let (idx, pool) = string_words();
+        let plane = include_str!("../../shaders/plane.wgsl");
+        let n = |name: &str| plane.split(&format!("const {name} = array<")).nth(1).and_then(|t| t.split(['>', ',']).nth(1)).and_then(|t| t.trim().parse::<usize>().ok()).unwrap();
+        let bytes = (idx.len() + pool.len()) * 4 + n("GSEG") * 16 + n("GSTART") * 4;
+        println!("constant tables: {bytes} bytes of 16384");
+        assert!(bytes < 15_500, "{bytes} bytes of constant tables: past NVIDIA's 16 KiB the aircraft shader takes most of an hour to compile");
     }
 
     #[test]
     fn plane_shader_validates() {
         use naga::back::msl;
-        let src = format!("{}\n{}\n{}\n{}\n{}\n{}", include_str!("../../shaders/common.wgsl"), include_str!("../../shaders/plane.wgsl"), strings_wgsl(), include_str!("../../shaders/deck747.wgsl"), include_str!("../../shaders/pit18.wgsl"), include_str!("../../shaders/deck650.wgsl"));
+        let src = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}", include_str!("../../shaders/common.wgsl"), include_str!("../../shaders/plane.wgsl"), strings_wgsl(), include_str!("../../shaders/deck747.wgsl"), include_str!("../../shaders/pit18.wgsl"), include_str!("../../shaders/deck650.wgsl"), include_str!("../../shaders/deck350.wgsl"));
         // the generic shader, and each kind's specialised one (render.rs `specialise`).
         let mut all = vec![("plane (generic)".to_string(), src.clone())];
-        all.extend((0..10).map(|k| (format!("plane #{k}"), crate::render::specialise(&src, k))));
+        all.extend((0..11).map(|k| (format!("plane #{k}"), crate::render::specialise(&src, k))));
         assert!(all[1].1.contains("const KIND: u32 = 0u;") && all[1].1.contains("const INSTR: u32 = 0u;"), "specialise found nothing to rewrite");
         for (label, src) in &all {
             let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}:\n{}", e.emit_to_string(src)));
