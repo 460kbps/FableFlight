@@ -12,6 +12,7 @@
 #![allow(clippy::approx_constant)]
 pub mod b747;
 pub mod bonanza;
+pub mod c130;
 pub mod c172;
 pub mod concorde;
 pub mod dr400;
@@ -86,7 +87,8 @@ pub fn cockpit_controls(spec: &Spec, pieces: &[crate::airframe::Piece]) -> Vec<(
             }));
         (*h, index)
     }).collect();
-    if BUILTIN.iter().any(|s| std::ptr::eq(*s, spec)) {
+    // (any model built from our own pieces: a downloaded model has none with a hotspot)
+    {
         controls.extend(pieces.iter().enumerate().filter_map(|(i, p)| {
             let mut h = p.hotspot?;
             h.at = (p.pivot + Vec3::from(h.at)).to_array();
@@ -106,7 +108,7 @@ pub fn animated_hotspots(controls: &[(Hotspot, Option<usize>)], pose: &[glam::Ma
 }
 
 /// The types built into the game, in the order the menu lists them.
-pub static BUILTIN: [&Spec; 11] = [&c172::SPEC, &dr400::SPEC, &bonanza::SPEC, &b747::SPEC, &fa18::SPEC, &f4::SPEC, &f22::SPEC, &starship::SPEC, &concorde::SPEC, &sr71::SPEC, &g650::SPEC];
+pub static BUILTIN: [&Spec; 12] = [&c172::SPEC, &dr400::SPEC, &bonanza::SPEC, &b747::SPEC, &c130::SPEC, &fa18::SPEC, &f4::SPEC, &f22::SPEC, &starship::SPEC, &concorde::SPEC, &sr71::SPEC, &g650::SPEC];
 
 /// Types added while the game runs: JSBSim aircraft the player downloaded
 /// (see hangar.rs), each flying with a stand-in from `BUILTIN` as its body.
@@ -188,22 +190,49 @@ pub struct Leg {
     pub k: f64,
     pub c: f64,
     pub nf_max: f64,
-    /// how much of the steering angle it follows (1 a nose wheel)
+    /// how much of the steering angle it follows (1 a nose wheel; negative an
+    /// aft bogie that steers the other way to ease tight turns, as the 747's
+    /// body gear, only while taxiing slowly)
     pub steer: f64,
     pub brakes: bool,
-    /// tyre side force per m/s of sideways slip and its friction limit; rolling
-    /// resistance likewise; braking force per m/s and its friction limit
-    pub side_k: f64,
-    pub side_mu: f64,
-    pub roll_k: f64,
+    /// the tyres' peak friction on dry concrete (gear.rs scales it for the
+    /// ground and the weather), and their rolling resistance there (of the load)
+    pub mu: f64,
     pub roll_mu: f64,
-    pub brake_k: f64,
+    /// the brakes' most force at the tyres at full pressure, as a share of the
+    /// leg's load standing still (with more grip than that they cannot lock it)
     pub brake_mu: f64,
     /// sink rate (m/s) that folds it, and how it throws the aircraft about when it does
     pub fold_vn: f64,
     pub fold_kick: DVec3,
     /// what the HUD calls it
     pub name: &'static str,
+    /// its tyres, strut and brakes in more detail (gear.rs)
+    pub tyre: Tyre,
+}
+
+/// A leg's tyres, strut and brakes beyond the basics: what gear.rs needs to
+/// roll, steer, brake and aquaplane it like the real one.
+#[derive(Clone, Copy, Debug)]
+pub struct Tyre {
+    /// wheels sharing the leg's load: 1, a twin 2, a bogie 4
+    pub wheels: u8,
+    /// inflation pressure (kPa): how soon it aquaplanes on standing water
+    /// (9 √psi kt) and how far it sinks into soft ground
+    pub pressure: f64,
+    /// how far the wheel swivels freely (rad): 0 held straight or steered,
+    /// PI a full-castering wheel (a tailwheel's breakout, a castering nose wheel)
+    pub caster: f64,
+    /// an oleo-pneumatic strut (gas spring, oil damping much stiffer on the
+    /// rebound) rather than a sprung steel or rubber leg
+    pub oleo: bool,
+    /// anti-skid: the brakes ease off as a wheel starts to lock
+    pub antiskid: bool,
+}
+
+impl Tyre {
+    /// A light aircraft's: one wheel at about 3 bar on an oleo, no anti-skid.
+    pub const LIGHT: Tyre = Tyre { wheels: 1, pressure: 300.0, caster: 0.0, oleo: true, antiskid: false };
 }
 
 /// How the airframe itself slides along the ground once it is down on it.
@@ -452,6 +481,9 @@ pub enum Sound {
     Turbojet,
     /// a cluster of rocket engines (audio.rs `Rocket`)
     Rocket,
+    /// four turboprops: the propellers' drone at their blade-passing
+    /// frequency and the turbines' whine (audio.rs `Turboprop`)
+    Turboprop,
 }
 
 /// A heat-seeking missile on a hardpoint: the model piece that is the loaded
@@ -493,6 +525,7 @@ pub fn liveries(spec: &Spec) -> &'static [Livery] {
     else if std::ptr::eq(spec, &bonanza::SPEC) { bonanza::LIVERIES }
     else if std::ptr::eq(spec, &b747::SPEC) { b747::LIVERIES }
     else if std::ptr::eq(spec, &g650::SPEC) { g650::LIVERIES }
+    else if std::ptr::eq(spec, &c130::SPEC) { c130::paint::LIVERIES }
     else { &[] }
 }
 
@@ -686,6 +719,9 @@ pub struct Spec {
     pub steer_fade: f64,
     pub engine: Engine,
     pub handling: Handling,
+    /// the surface-element aerodynamics (aero.rs): an aircraft with a rig flies
+    /// on its strips and coefficients, one without on the `handling` gains
+    pub rig: Option<&'static crate::aero::Rig>,
 
     // ---- the game around it
     /// starting speed in the air, and on a final approach (m/s) with that flap notch
@@ -694,7 +730,30 @@ pub struct Spec {
     /// chase camera distance and the size of its own fine shadow map (m)
     pub cam_dist: f64,
     pub shadow_r: f32,
+    /// a helicopter's rotors (plane/heli.rs flies it instead of the wing)
+    pub rotor: Option<Rotor>,
+    /// floats instead of wheels: its legs are pontoons that ride on water and slide on land
+    pub floats: bool,
     pub sound: Sound,
+}
+
+/// A helicopter's rotors (plane/heli.rs).
+#[derive(Clone, Debug)]
+pub struct Rotor {
+    /// main rotor radius (m) and its governed speed (rpm)
+    pub radius: f64,
+    pub rpm: f64,
+    /// the most thrust it gives at sea level, full collective, governed speed (N)
+    pub thrust: f64,
+    /// the main rotor's hub and the tail rotor's, body frame
+    pub hub: DVec3,
+    pub tail: DVec3,
+    /// the fuselage's drag area (m²), the cyclic's authority (rad/s² at full stick), the pedals' torque (N m)
+    pub drag_area: f64,
+    pub cyclic: f64,
+    pub pedal: f64,
+    /// never exceed, true airspeed (m/s)
+    pub vne: f64,
 }
 
 /// A downloaded JSBSim aircraft behind a `Spec`.
@@ -717,6 +776,14 @@ impl Spec {
     /// them modelled; other types get an empty list.)
     pub fn missiles(&self) -> &'static [MissileStation] {
         if self.keys.contains(&"fa18") { &fa18::MISSILES } else { &[] }
+    }
+
+    /// A turboprop flown as `Engine::Fan` (the C-130's T56s): each engine's
+    /// rated shaft power (hp), for what the hangar and the panels say about
+    /// it; None for every other type.
+    pub fn turboprop_shp(&self) -> Option<f64> {
+        // T56-A-15: 4,591 shp (c130/flight.rs).
+        if self.keys.contains(&"c130") { Some(4591.0) } else { None }
     }
 
     /// Gear that never retracts (no fold rate): always down, the gear key does nothing.
