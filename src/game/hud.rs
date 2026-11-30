@@ -118,6 +118,34 @@ impl Game {
         });
     }
 
+    /// A quiet pill in the bottom-right while background aircraft shader
+    /// compilation is running (cold driver cache), whenever the larger
+    /// `aircraft_prep_overlay` is not already up.
+    pub(crate) fn shader_compile_badge(&self, ctx: &egui::Context) {
+        if !self.r.compiling_shaders() || self.r.aircraft_prep().is_some() {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let floor = crate::flightui::shown(ctx, "attr", egui::Order::Middle).map_or(screen.bottom() - 16.0, |r| r.top() - 10.0);
+        let label = t!("game.compiling_shaders");
+        let font = egui::FontId::new(12.0, egui::FontFamily::Name(menu::MEDIUM.into()));
+        let pulse = (0.45 + 0.55 * (0.5 + 0.5 * (self.real * 3.2).sin())) as f32;
+        egui::Area::new(egui::Id::unique("shader compile badge")).order(egui::Order::Tooltip).fixed_pos(screen.min).interactable(false).show(ctx, |ui| {
+            let p = ui.painter();
+            let g = p.layout_no_wrap(label.to_string(), font, menu::TEXT);
+            let pad_x = 11.0;
+            let pad_y = 6.0;
+            let dot_w = 13.0;
+            let w = g.size().x + dot_w + pad_x * 2.0;
+            let h = g.size().y + pad_y * 2.0;
+            let r = egui::Rect::from_min_size(egui::pos2(screen.right() - 16.0 - w, floor - h), egui::vec2(w, h));
+            p.rect_filled(r, 6.0, menu::PANEL);
+            p.rect_stroke(r, 6.0, egui::Stroke::new(1.0, menu::LINE), egui::StrokeKind::Inside);
+            p.circle_filled(egui::pos2(r.left() + pad_x + 3.5, r.center().y), 3.0, menu::ACCENT.gamma_multiply(pulse));
+            p.galley(egui::pos2(r.left() + pad_x + dot_w, r.center().y - g.size().y * 0.5), g, menu::TEXT);
+        });
+    }
+
     pub(crate) fn ui(&mut self, agl: f64) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32) {
         let raw = self.egui_input();
         let (lat, lon, alt) = geo::pos_to_lla(self.plane.pos);
@@ -147,6 +175,7 @@ impl Game {
             let ctx = &root.ctx().clone();
             self.pad_pass(ctx);
             self.toasts_ui(ctx);
+            self.shader_compile_badge(ctx);
             use egui::{Align2, Color32, FontId, RichText};
             let pad = padui::active();
             let white = Color32::from_rgba_unmultiplied(255, 255, 255, 235);

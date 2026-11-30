@@ -3838,6 +3838,11 @@ impl Renderer {
     pub fn aircraft_prep(&self) -> Option<AircraftPrep> {
         self.obj_wait.map(|w| w.1)
     }
+    /// True while a background thread is actively compiling aircraft shaders
+    /// (holding `BIG_COMPILE`). Used to show a subtle indicator on cold caches.
+    pub fn compiling_shaders(&self) -> bool {
+        matches!(BIG_COMPILE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
     /// Which glass objects are on screen, and the pixels the copy of the scene
     /// behind them needs (x0, y0, x1, y1). The whole frame when a window wraps
     /// round the camera (the cockpit) or rain on it bends far views into its drops.
