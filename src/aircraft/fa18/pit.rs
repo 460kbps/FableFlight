@@ -667,8 +667,8 @@ fn caution_pairs(m: &mut Mesh, f: &Face, u: f32, v: f32, rows: &[(&str, &str)]) 
 /// DISCH, the striped FIRE EXTGH button, A/A and A/G, the MASTER ARM switch
 /// (ARM up, SAFE down) and the round, striped EMERG JETT button.
 fn master_arm(m: &mut Mesh, b: &mut Builder, f: &Face) {
-    light(m, f, -0.050, 0.098, 0.016, 0.012, sid("FIRE"), &RED_LENS);
-    light(m, f, -0.014, 0.098, 0.016, 0.012, sid("MASTER CAUTION"), &mt(mat::PLASTIC, 0.07, 0.05, 0.01));
+    light(m, f, -0.050, 0.076, 0.016, 0.012, sid("FIRE"), &RED_LENS);
+    light(m, f, -0.014, 0.076, 0.016, 0.012, sid("MASTER CAUTION"), &mt(mat::PLASTIC, 0.07, 0.05, 0.01));
     caution_pairs(m, f, 0.048, 0.106, &[("GO", "NO GO"), ("L BLEED", "R BLEED"), ("SPD BRK", "STBY"), ("L BAR", "REC"), ("L BAR", "XMIT"), ("", "ASPJ ON")]);
     // The master arm panel: a black plate with its striped corner.
     let (cu, cv) = (-0.032, -0.010);
@@ -705,8 +705,8 @@ fn master_arm(m: &mut Mesh, b: &mut Builder, f: &Face) {
 /// the right engine's FIRE light, the IR COOL switch, the HMD knob and the
 /// SPIN recovery switch under its striped guard.
 fn fire_panel(m: &mut Mesh, f: &Face) {
-    light(m, f, 0.014, 0.098, 0.016, 0.012, sid("APU FIRE"), &RED_LENS);
-    light(m, f, 0.050, 0.098, 0.016, 0.012, sid("FIRE"), &RED_LENS);
+    light(m, f, 0.014, 0.076, 0.016, 0.012, sid("APU FIRE"), &RED_LENS);
+    light(m, f, 0.050, 0.076, 0.016, 0.012, sid("FIRE"), &RED_LENS);
     caution_pairs(m, f, -0.048, 0.106, &[("RCDR ON", "DISP"), ("", ""), ("", ""), ("", "SAM"), ("AI", "AAA"), ("CW", "")]);
     word(m, f, 0.030, 0.040, 0.0026, "IR COOL");
     bat(m, f, 0.030, 0.022, false);

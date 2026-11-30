@@ -48,13 +48,14 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 // ---------------------------------------------------------------- materials
 
 /// The grips: black, with a fine moulded texture where the hand holds them.
-const GRIP: Mat = mt(mat::RUBBER, 0.030, 0.030, 0.032).pat(pat::KNURL);
+const GRIP: Mat = mt(mat::PLASTIC, 0.020, 0.020, 0.022).pat(pat::KNURL);
 /// The smooth moulded parts of a grip, rubbed a little glossy by gloves.
 const GRIP_HEAD: Mat = mt(mat::PLASTIC, 0.034, 0.034, 0.036);
 /// The switch caps on the grips.
 const CAP: Mat = mt(mat::PLASTIC, 0.012, 0.012, 0.013);
 const CAP_RUB: Mat = mt(mat::RUBBER, 0.040, 0.040, 0.042).pat(pat::KNURL);
-const ANOD: Mat = mt(mat::STEEL, 0.06, 0.06, 0.065).x(2.0);
+/// Black anodised levers and collars.
+const ANOD: Mat = mt(mat::STEEL, 0.05, 0.05, 0.055);
 const ALU_DK: Mat = mt(mat::ALU, 0.30, 0.31, 0.33);
 const BOOT: Mat = mt(mat::RUBBER, 0.028, 0.028, 0.030);
 const SEAT_GREY: Mat = mt(mat::SATIN, 0.050, 0.052, 0.056).pat(pat::PIT);
@@ -236,11 +237,11 @@ fn stick_mesh(m: &mut Mesh) {
     // ridges round a square boss the thumb pushes four ways.
     let sc = g.spot(0.74, 212.0);
     let q = frame(sc.n, Vec3::new(0.0, 0.3, -1.0));
-    m.rbox(&BOOT, sc.p + sc.n * 0.0008, Vec3::new(0.0068, 0.0068, 0.0018), 0.0016, q);
-    m.rbox(&CAP, sc.p + sc.n * 0.0030, Vec3::new(0.0042, 0.0042, 0.0022), 0.0012, q);
+    m.rbox_lod(&BOOT, sc.p + sc.n * 0.0008, Vec3::new(0.0068, 0.0068, 0.0018), 0.0016, q);
+    m.rbox_lod(&CAP, sc.p + sc.n * 0.0030, Vec3::new(0.0042, 0.0042, 0.0022), 0.0012, q);
     for k in 0..4 {
         let r = q * Quat::from_rotation_z(k as f32 * FRAC_PI_2);
-        m.rbox(&CAP, sc.p + sc.n * 0.0050 + r * Vec3::new(0.0, 0.0030, 0.0), Vec3::new(0.0028, 0.0007, 0.0012), 0.0005, r);
+        m.rbox_lod(&CAP, sc.p + sc.n * 0.0050 + r * Vec3::new(0.0, 0.0030, 0.0), Vec3::new(0.0028, 0.0007, 0.0012), 0.0005, r);
     }
     // To the right of the trim switch, the recce event mark button.
     let ev = g.spot(0.83, 318.0);
@@ -249,10 +250,10 @@ fn stick_mesh(m: &mut Mesh) {
     // pushes forward, aft or in, in its moulded recess.
     let ws = g.spot(0.62, 186.0);
     let q = frame(ws.n, Vec3::Y);
-    m.rbox(&BOOT, ws.p - ws.n * 0.0004, Vec3::new(0.0062, 0.0085, 0.0016), 0.0014, q);
-    m.rbox(&CAP, ws.p + ws.n * 0.0022, Vec3::new(0.0040, 0.0050, 0.0030), 0.0016, q);
+    m.rbox_lod(&BOOT, ws.p - ws.n * 0.0004, Vec3::new(0.0062, 0.0085, 0.0016), 0.0014, q);
+    m.rbox_lod(&CAP, ws.p + ws.n * 0.0022, Vec3::new(0.0040, 0.0050, 0.0030), 0.0016, q);
     for k in 0..3 {
-        m.rbox(&CAP, ws.p + ws.n * 0.0050 + q * Vec3::new((k as f32 - 1.0) * 0.0022, 0.0, 0.0), Vec3::new(0.0005, 0.0040, 0.0007), 0.0003, q);
+        m.rbox_lod(&CAP, ws.p + ws.n * 0.0050 + q * Vec3::new((k as f32 - 1.0) * 0.0022, 0.0, 0.0), Vec3::new(0.0005, 0.0040, 0.0007), 0.0003, q);
     }
     // The trigger: a curved blade hinged under the head, the finger's two-stage lever.
     let tp = g.spot(0.62, 90.0);
@@ -272,9 +273,9 @@ fn stick_mesh(m: &mut Mesh) {
     let pa = g.spot(0.20, 90.0);
     let pt = g.spot(0.31, 90.0);
     let q = frame(pa.n, Vec3::Y);
-    m.rbox(&CAP, pt.p + pt.n * 0.0035, Vec3::new(0.0060, 0.0040, 0.0035), 0.0015, frame(pt.n, Vec3::Y));
-    m.rbox(&CAP, pa.p + pa.n * 0.0072 - Vec3::Y * 0.004, Vec3::new(0.0090, 0.0240, 0.0018), 0.0016, q * Quat::from_rotation_x(0.10));
-    m.rbox(&CAP_RUB, pa.p + pa.n * 0.0092 - Vec3::Y * 0.010, Vec3::new(0.0080, 0.0120, 0.0006), 0.0005, q * Quat::from_rotation_x(0.10));
+    m.rbox_lod(&CAP, pt.p + pt.n * 0.0035, Vec3::new(0.0060, 0.0040, 0.0035), 0.0015, frame(pt.n, Vec3::Y));
+    m.rbox_lod(&CAP, pa.p + pa.n * 0.0072 - Vec3::Y * 0.004, Vec3::new(0.0090, 0.0240, 0.0018), 0.0016, q * Quat::from_rotation_x(0.10));
+    m.rbox_lod(&CAP_RUB, pa.p + pa.n * 0.0092 - Vec3::Y * 0.010, Vec3::new(0.0080, 0.0120, 0.0006), 0.0005, q * Quat::from_rotation_x(0.10));
 }
 
 /// The stick (a gimbal at its foot turns fore and aft, the stick in it from
@@ -298,7 +299,7 @@ fn stick(b: &mut Builder) {
     b.add("stick", G_ENGINE, st, Anim::hinge(Drive::new(Input::Roll, -0.22)), STICK, Vec3::Z, Some(g));
     // The housing the gimbal sits in, raised off the floor.
     let mut h = Mesh::default();
-    h.rbox(&GREY_DK, Vec3::new(0.0, FLOOR + 0.006, STICK.z), Vec3::new(0.10, 0.012, 0.11), 0.008, Quat::IDENTITY);
+    h.rbox_lod(&GREY_DK, Vec3::new(0.0, FLOOR + 0.006, STICK.z), Vec3::new(0.10, 0.012, 0.11), 0.008, Quat::IDENTITY);
     b.fixed("stick housing", G_ENGINE, h);
 }
 
@@ -358,8 +359,8 @@ fn throttle(m: &mut Mesh, x: f32, left: bool) -> Option<(Vec3, Vec3)> {
     let piv = Vec3::new(x, HTHR_PIVOT.y, HTHR_PIVOT.z);
     let top = piv + Vec3::Y * 0.236;
     // The lever: a flat bar up through the slot, a boss under the grip.
-    m.rbox(&ANOD, piv + Vec3::Y * 0.17, Vec3::new(0.0045, 0.075, 0.011), 0.003, Quat::IDENTITY);
-    m.rbox(&ANOD, top - Vec3::Y * 0.004, Vec3::new(0.008, 0.008, 0.016), 0.004, Quat::IDENTITY);
+    m.rbox_lod(&ANOD, piv + Vec3::Y * 0.17, Vec3::new(0.0045, 0.075, 0.011), 0.003, Quat::IDENTITY);
+    m.rbox_lod(&ANOD, top - Vec3::Y * 0.004, Vec3::new(0.008, 0.008, 0.016), 0.004, Quat::IDENTITY);
     // The grips lean toward each other a little and sit side by side.
     let (w, h, len, dx) = if left { (0.0150, 0.064, 0.112, -0.002) } else { (0.0185, 0.074, 0.118, 0.002) };
     let c = top + Vec3::new(dx, 0.0, -0.012);
@@ -368,7 +369,7 @@ fn throttle(m: &mut Mesh, x: f32, left: bool) -> Option<(Vec3, Vec3)> {
     let f0 = on(0.86, 270.0);
     let lift = catmull(&[f0.p + Vec3::new(0.0, 0.002, 0.010), f0.p + Vec3::new(0.0, -0.008, 0.004), f0.p + Vec3::new(0.0, -0.014, -0.006), f0.p + Vec3::new(0.0, -0.012, -0.016)], 4);
     m.tube(&ANOD, &lift, &|t| 0.0030 + 0.0012 * t, 10, true);
-    m.rbox(&CAP_RUB, f0.p + Vec3::new(0.0, -0.0125, -0.0150), Vec3::new(w * 0.6, 0.0035, 0.004), 0.0025, Quat::from_rotation_x(-0.5));
+    m.rbox_lod(&CAP_RUB, f0.p + Vec3::new(0.0, -0.0125, -0.0150), Vec3::new(w * 0.6, 0.0035, 0.004), 0.0025, Quat::from_rotation_x(-0.5));
     if left {
         // RAID/FLIR FOV select: a round button on the front top, under the forefinger.
         let r = on(0.84, 120.0);
@@ -393,21 +394,21 @@ fn throttle(m: &mut Mesh, x: f32, left: bool) -> Option<(Vec3, Vec3)> {
         // on top, in a raised bezel, the thumb's force stick.
         let td = on(0.46, 74.0);
         let q = frame(td.n, Vec3::NEG_Z);
-        m.rbox(&GRIP_HEAD, td.p + td.n * 0.0012, Vec3::new(0.0090, 0.0090, 0.0026), 0.0022, q);
-        m.rbox(&BOOT, td.p + td.n * 0.0032, Vec3::new(0.0068, 0.0068, 0.0016), 0.0014, q);
-        m.rbox(&CAP_RUB, td.p + td.n * 0.0052, Vec3::new(0.0054, 0.0054, 0.0012), 0.0012, q);
+        m.rbox_lod(&GRIP_HEAD, td.p + td.n * 0.0012, Vec3::new(0.0090, 0.0090, 0.0026), 0.0022, q);
+        m.rbox_lod(&BOOT, td.p + td.n * 0.0032, Vec3::new(0.0068, 0.0068, 0.0016), 0.0014, q);
+        m.rbox_lod(&CAP_RUB, td.p + td.n * 0.0052, Vec3::new(0.0054, 0.0054, 0.0012), 0.0012, q);
         // The dispense switch forward of it, a little rocker on the top inboard edge.
         let ds = on(0.64, 48.0);
         let q = frame(ds.n, Vec3::NEG_Z);
-        m.rbox(&BOOT, ds.p + ds.n * 0.0008, Vec3::new(0.0040, 0.0060, 0.0014), 0.0012, q);
-        m.rbox(&CAP, ds.p + ds.n * 0.0030, Vec3::new(0.0028, 0.0042, 0.0018), 0.0012, q * Quat::from_rotation_x(0.25));
+        m.rbox_lod(&BOOT, ds.p + ds.n * 0.0008, Vec3::new(0.0040, 0.0060, 0.0014), 0.0012, q);
+        m.rbox_lod(&CAP, ds.p + ds.n * 0.0030, Vec3::new(0.0028, 0.0042, 0.0018), 0.0012, q * Quat::from_rotation_x(0.25));
         // The antenna elevation thumbwheel standing out of the front of the top.
         let ae = on(0.78, 92.0);
-        m.rbox(&BOOT, ae.p, Vec3::new(0.0050, 0.0018, 0.0080), 0.0012, frame(Vec3::Y, Vec3::NEG_Z) * Quat::IDENTITY);
+        m.rbox_lod(&BOOT, ae.p, Vec3::new(0.0050, 0.0018, 0.0080), 0.0012, frame(Vec3::Y, Vec3::NEG_Z) * Quat::IDENTITY);
         m.lathe(&CAP_RUB, ae.p + Vec3::new(-0.0025, 0.0020, 0.0), Vec3::X, &[[0.0, 0.0], [0.0062, 0.0], [0.0066, 0.0006], [0.0066, 0.0044], [0.0062, 0.0050], [0.0, 0.0050]], 18, false);
         // The speed brake switch: a slide low on the inboard side (a piece of its own).
         let sb = on(0.48, -18.0);
-        m.rbox(&BOOT, sb.p, Vec3::new(0.0026, 0.0040, 0.0120), 0.0014, frame(sb.n, Vec3::Y));
+        m.rbox_lod(&BOOT, sb.p, Vec3::new(0.0026, 0.0040, 0.0120), 0.0014, frame(sb.n, Vec3::Y));
         Some((sb.p + sb.n * 0.0016, sb.n))
     }
 }
@@ -415,9 +416,9 @@ fn throttle(m: &mut Mesh, x: f32, left: bool) -> Option<(Vec3, Vec3)> {
 /// The speed brake switch's thumb slide (it moves aft as the brake comes out).
 fn speedbrake_slide(m: &mut Mesh, at: Vec3, n: Vec3) {
     let q = frame(n, Vec3::Y);
-    m.rbox(&CAP, at + n * 0.0020, Vec3::new(0.0036, 0.0055, 0.0030), 0.0016, q);
+    m.rbox_lod(&CAP, at + n * 0.0020, Vec3::new(0.0036, 0.0055, 0.0030), 0.0016, q);
     for k in 0..3 {
-        m.rbox(&CAP, at + n * 0.0050 + q * Vec3::new((k as f32 - 1.0) * 0.0022, 0.0, 0.0), Vec3::new(0.0005, 0.0045, 0.0007), 0.0003, q);
+        m.rbox_lod(&CAP, at + n * 0.0050 + q * Vec3::new((k as f32 - 1.0) * 0.0022, 0.0, 0.0), Vec3::new(0.0005, 0.0045, 0.0007), 0.0003, q);
     }
 }
 
@@ -446,7 +447,7 @@ fn throttles(b: &mut Builder) {
 /// with brush seals, the detent legends, the MIL gate and the friction lever.
 pub(super) fn quadrant(m: &mut Mesh, f: &Face, u0: f32, u1: f32, v0: f32, v1: f32) {
     let (cu, cv) = ((u0 + u1) * 0.5, (v0 + v1) * 0.5);
-    m.rbox(&BLK, f.at_h(cu, cv, 0.012), Vec3::new((u1 - u0) * 0.5, (v1 - v0) * 0.5, 0.012), 0.008, f.rot());
+    m.rbox_lod(&BLK, f.at_h(cu, cv, 0.012), Vec3::new((u1 - u0) * 0.5, (v1 - v0) * 0.5, 0.012), 0.008, f.rot());
     let g = f.sub(0.0, 0.0, 0.024);
     let sgn = if f.ax.x > 0.0 { 1.0 } else { -1.0 };
     // (v runs forward along the console: v = -z)
@@ -454,10 +455,10 @@ pub(super) fn quadrant(m: &mut Mesh, f: &Face, u0: f32, u1: f32, v0: f32, v1: f3
     let (va, vb) = (-(zi + 0.034), -(zm - 0.022));
     for x in HTHR_X {
         let u = sgn * x;
-        m.rbox(&mt(mat::BLACK, 0.004, 0.004, 0.004), g.at_h(u, (va + vb) * 0.5, 0.0003), Vec3::new(0.0055, (vb - va) * 0.5, 0.0004), 0.0003, g.rot());
+        m.rbox_lod(&mt(mat::BLACK, 0.004, 0.004, 0.004), g.at_h(u, (va + vb) * 0.5, 0.0003), Vec3::new(0.0055, (vb - va) * 0.5, 0.0004), 0.0003, g.rot());
         // the brush seals either side of the slot
         for s in [-1.0f32, 1.0] {
-            m.rbox(&mt(mat::FABRIC, 0.02, 0.02, 0.022), g.at_h(u + s * 0.0035, (va + vb) * 0.5, 0.0008), Vec3::new(0.0012, (vb - va) * 0.5, 0.0008), 0.0006, g.rot());
+            m.rbox_lod(&mt(mat::FABRIC, 0.02, 0.02, 0.022), g.at_h(u + s * 0.0035, (va + vb) * 0.5, 0.0008), Vec3::new(0.0012, (vb - va) * 0.5, 0.0008), 0.0006, g.rot());
         }
     }
     // The MIL detent: a raised gate across both slots that the levers ride over, its edge white.
@@ -468,13 +469,13 @@ pub(super) fn quadrant(m: &mut Mesh, f: &Face, u0: f32, u1: f32, v0: f32, v1: f3
     for (k, s) in [(0, "OFF"), (1, "IDLE"), (2, "MIL"), (3, "MAX")] {
         let v = [-(zi + 0.022), -zi, vmil, -zm + 0.010][k];
         word(m, &g, ub + 0.020, v, 0.0034, s);
-        m.rbox(&INK, g.at_h(ub + 0.0055, v, 0.0004), Vec3::new(0.0030, 0.0005, 0.0003), 0.0002, g.rot());
+        m.rbox_lod(&INK, g.at_h(ub + 0.0055, v, 0.0004), Vec3::new(0.0030, 0.0005, 0.0003), 0.0002, g.rot());
     }
-    m.rbox(&GREY_DK, g.at_h((ua + ub) * 0.5, vmil + 0.004, 0.0012), Vec3::new((ub - ua) * 0.5, 0.0016, 0.0012), 0.0008, g.rot());
+    m.rbox_lod(&GREY_DK, g.at_h((ua + ub) * 0.5, vmil + 0.004, 0.0012), Vec3::new((ub - ua) * 0.5, 0.0016, 0.0012), 0.0008, g.rot());
     // The friction lever inboard of the right throttle, in its own short slot.
     let fu = ub + 0.004;
     let fv = vmil - 0.040;
-    m.rbox(&mt(mat::BLACK, 0.004, 0.004, 0.004), g.at_h(fu, fv, 0.0003), Vec3::new(0.0030, 0.028, 0.0004), 0.0003, g.rot());
+    m.rbox_lod(&mt(mat::BLACK, 0.004, 0.004, 0.004), g.at_h(fu, fv, 0.0003), Vec3::new(0.0030, 0.028, 0.0004), 0.0003, g.rot());
     let base = g.at_h(fu, fv - 0.012, 0.0);
     let tip = base + g.n() * 0.034 + g.ay * 0.006;
     m.tube(&ANOD, &[base, tip], &|_| 0.0026, 8, false);
@@ -495,7 +496,7 @@ pub(super) fn gear_handle(b: &mut Builder, w: &Face) {
     let root = w.at_h(0.0, 0.0, -0.004);
     let arm_end = w.at_h(0.0, 0.0, 0.056);
     // A flat lever, thicker at its root, a collar where it leaves the slot.
-    gh.rbox(&STEEL, (root + arm_end) * 0.5, Vec3::new(0.0038, 0.0060, 0.030), 0.0025, w.rot());
+    gh.rbox_lod(&STEEL, (root + arm_end) * 0.5, Vec3::new(0.0038, 0.0060, 0.030), 0.0025, w.rot());
     gh.lathe(&ANOD, w.at_h(0.0, 0.0, 0.002), w.n(), &[[0.0075, 0.0], [0.0075, 0.004], [0.0060, 0.006], [0.0, 0.006]], 14, false);
     // The wheel: a white tyre with moulded treads round a red lens hub,
     // its axle across the panel.
@@ -506,7 +507,7 @@ pub(super) fn gear_handle(b: &mut Builder, w: &Face) {
     for k in 0..18 {
         let a = k as f32 / 18.0 * TAU;
         let d = Quat::from_axis_angle(ax, a) * w.n();
-        gh.rbox(&WHITE_PL, c + d * 0.0203, Vec3::new(0.0105, 0.0016, 0.0012), 0.0006, Quat::from_mat3(&glam::Mat3::from_cols(ax, ax.cross(d), d)));
+        gh.rbox_lod(&WHITE_PL, c + d * 0.0203, Vec3::new(0.0105, 0.0016, 0.0012), 0.0006, Quat::from_mat3(&glam::Mat3::from_cols(ax, ax.cross(d), d)));
     }
     for s in [-1.0f32, 1.0] {
         gh.lathe(&GEAR_LAMP, c + ax * s * 0.0118, ax * s, &[[0.0090, 0.0], [0.0090, 0.0012], [0.0060, 0.0022], [0.0, 0.0025]], 18, false);
@@ -545,18 +546,18 @@ pub(super) fn brake_handle(b: &mut Builder, f: &Face) {
 /// vertical slot with an L-shaped hook grip and the HOOK light above it.
 /// (No hook is simulated: the handle stays UP.)
 pub(super) fn hook_handle(m: &mut Mesh, f: &Face) {
-    m.rbox(&BLK, f.at_h(0.0, 0.0, 0.0006), Vec3::new(0.0055, 0.040, 0.0008), 0.0004, f.rot());
+    m.rbox_lod(&BLK, f.at_h(0.0, 0.0, 0.0006), Vec3::new(0.0055, 0.040, 0.0008), 0.0004, f.rot());
     let root = f.at_h(0.0, 0.030, -0.002);
     let out = f.at_h(0.0, 0.030, 0.040);
-    m.rbox(&STEEL, (root + out) * 0.5, Vec3::new(0.0035, 0.0055, 0.021), 0.0022, f.rot());
+    m.rbox_lod(&STEEL, (root + out) * 0.5, Vec3::new(0.0035, 0.0055, 0.021), 0.0022, f.rot());
     // The grip: a black bar bent down like a hook's shank, a ball at its end.
     let pts = catmull(&[out - f.n() * 0.004, out + f.n() * 0.004, out + f.n() * 0.012 - f.ay * 0.008, out + f.n() * 0.013 - f.ay * 0.032], 5);
     m.tube(&KNOB, &pts, &|t| 0.0068 - 0.0010 * t, 14, true);
     m.dome(&KNOB, out + f.n() * 0.013 - f.ay * 0.032, -f.ay, 0.0062, 0.004, 12, 0.0);
     word(m, &f.sub(0.0, 0.052, 0.0), 0.0, 0.0, 0.0034, "HOOK");
     let lf = f.sub(0.0, 0.066, 0.0);
-    m.rbox(&BEZEL, lf.at_h(0.0, 0.0, 0.0025), Vec3::new(0.012, 0.0065, 0.0025), 0.0012, lf.rot());
-    m.rbox(&mt(mat::PLASTIC, 0.02, 0.02, 0.02), lf.at_h(0.0, 0.0, 0.0050), Vec3::new(0.0100, 0.0050, 0.0004), 0.0003, lf.rot());
+    m.rbox_lod(&BEZEL, lf.at_h(0.0, 0.0, 0.0025), Vec3::new(0.012, 0.0065, 0.0025), 0.0012, lf.rot());
+    m.rbox_lod(&mt(mat::PLASTIC, 0.02, 0.02, 0.02), lf.at_h(0.0, 0.0, 0.0050), Vec3::new(0.0100, 0.0050, 0.0004), 0.0003, lf.rot());
     rect(m, &legend_mat(style::BUTTON, sid("HOOK"), Vec3::new(0.03, 0.02, 0.02)), lf.at_h(0.0, 0.0, 0.0059), lf.ax, lf.ay, 0.0095, 0.0045);
 }
 
@@ -572,15 +573,15 @@ fn pedals(b: &mut Builder, adj: f32) {
         // the arm: a box section, tapering, with a lightening hole's rim
         let dir = (pc - pv).normalize();
         let arm_q = Quat::from_rotation_arc(Vec3::NEG_Y, dir);
-        p.rbox(&GREY_DK, (pv + pc) * 0.5 + Vec3::new(0.0, 0.0, 0.004), Vec3::new(0.012, (pc - pv).length() * 0.5, 0.008), 0.004, arm_q);
+        p.rbox_lod(&GREY_DK, (pv + pc) * 0.5 + Vec3::new(0.0, 0.0, 0.004), Vec3::new(0.012, (pc - pv).length() * 0.5, 0.008), 0.004, arm_q);
         p.lathe(&STEEL, pv - Vec3::X * 0.016, Vec3::X, &[[0.0, 0.0], [0.016, 0.0], [0.016, 0.032], [0.0, 0.032]], 14, false);
         let tilt = Quat::from_rotation_x(-0.42);
         // the pedal plate with a raised rim
-        p.rbox(&GREY_DK, pc + Vec3::new(0.0, 0.0, 0.012), Vec3::new(0.050, 0.080, 0.008), 0.006, tilt);
+        p.rbox_lod(&GREY_DK, pc + Vec3::new(0.0, 0.0, 0.012), Vec3::new(0.050, 0.080, 0.008), 0.006, tilt);
         let face = Face::new(pc + tilt * Vec3::new(0.0, 0.0, 0.020), Vec3::X, tilt * Vec3::Y);
-        p.rbox(&GREY_DK, face.at_h(0.0, -0.078, 0.004), Vec3::new(0.050, 0.004, 0.006), 0.003, face.rot());
+        p.rbox_lod(&GREY_DK, face.at_h(0.0, -0.078, 0.004), Vec3::new(0.050, 0.004, 0.006), 0.003, face.rot());
         for e in [-1.0f32, 1.0] {
-            p.rbox(&GREY_DK, face.at_h(e * 0.047, 0.0, 0.0025), Vec3::new(0.003, 0.078, 0.0035), 0.002, face.rot());
+            p.rbox_lod(&GREY_DK, face.at_h(e * 0.047, 0.0, 0.0025), Vec3::new(0.003, 0.078, 0.0035), 0.002, face.rot());
         }
         // ribbed rubber tread: bars across, the toe brake part above a gap
         for k in 0..11 {
@@ -588,10 +589,10 @@ fn pedals(b: &mut Builder, adj: f32) {
             if (0.020..0.030).contains(&v) {
                 continue;
             }
-            p.rbox(&TREAD, face.at_h(0.0, v, 0.0018), Vec3::new(0.040, 0.0038, 0.0018), 0.0012, face.rot());
+            p.rbox_lod(&TREAD, face.at_h(0.0, v, 0.0018), Vec3::new(0.040, 0.0038, 0.0018), 0.0012, face.rot());
         }
         // the heel rest under it
-        p.rbox(&GREY_DK, pc + Vec3::new(0.0, -0.078, 0.036), Vec3::new(0.052, 0.012, 0.006), 0.004, Quat::from_rotation_x(0.6));
+        p.rbox_lod(&GREY_DK, pc + Vec3::new(0.0, -0.078, 0.036), Vec3::new(0.052, 0.012, 0.006), 0.004, Quat::from_rotation_x(0.6));
         let piece = b.add("rudder pedal", G_ENGINE, p, Anim::hinge2(Drive::new(Input::Yaw, s * 0.16), Drive::new(Input::Brake(s), 0.14)), pv, Vec3::X, None);
         // The lower half of the tread is what shows below the panel's lip.
         let pad = pc + Vec3::new(0.0, 0.003, 0.021) + tilt * Vec3::new(0.0, -0.035, 0.002);
@@ -599,7 +600,7 @@ fn pedals(b: &mut Builder, adj: f32) {
     }
     let mut pb = Mesh::default();
     pb.tube(&GREY_DK, &[Vec3::new(-0.20, 0.40, -5.66 + adj), Vec3::new(0.20, 0.40, -5.66 + adj)], &|_| 0.014, 12, true);
-    pb.rbox(&GREY_DK, Vec3::new(0.0, 0.42, -5.75 + adj), Vec3::new(0.22, 0.04, 0.10), 0.01, Quat::IDENTITY);
+    pb.rbox_lod(&GREY_DK, Vec3::new(0.0, 0.42, -5.75 + adj), Vec3::new(0.22, 0.04, 0.10), 0.01, Quat::IDENTITY);
     for s in [-1.0f32, 1.0] {
         pb.bolt(&STEEL, Vec3::new(s * 0.205, 0.40, -5.66 + adj), Vec3::X * s, 0.006);
     }
@@ -637,26 +638,26 @@ pub(super) fn seat(m: &mut Mesh) {
     let pan_rot = Quat::from_rotation_x(0.10);
     for s in [-1.0f32, 1.0] {
         // The bucket's side plates, their top edges rolled, a row of rivets.
-        m.rbox(&SEAT_GREY, pan(s * 0.232, 0.22, -0.055), Vec3::new(0.008, 0.11, 0.25), 0.004, pan_rot);
-        m.rbox(&SEAT_GREY, back(s * 0.222, 0.30, -0.045), Vec3::new(0.008, 0.33, 0.05), 0.004, tilt);
+        m.rbox_lod(&SEAT_GREY, pan(s * 0.232, 0.22, -0.055), Vec3::new(0.008, 0.11, 0.25), 0.004, pan_rot);
+        m.rbox_lod(&SEAT_GREY, back(s * 0.222, 0.30, -0.045), Vec3::new(0.008, 0.33, 0.05), 0.004, tilt);
         m.tube(&SEAT_GREY, &[pan(s * 0.232, -0.02, 0.058), pan(s * 0.232, 0.46, 0.058)], &|_| 0.008, 10, true);
         for k in 0..9 {
             m.screw(&SCREW_PAINT, pan(s * 0.2405, 0.02 + k as f32 * 0.05, 0.0), Vec3::X * s, 0.0020, k as f32 + s);
         }
         // The guide rails behind.
-        m.rbox(&GREY_DK, back(s * 0.13, 0.48, -0.17), Vec3::new(0.018, 0.55, 0.022), 0.005, tilt);
+        m.rbox_lod(&GREY_DK, back(s * 0.13, 0.48, -0.17), Vec3::new(0.018, 0.55, 0.022), 0.005, tilt);
     }
     // Survival kit under the pan cushion; the cushions; the back plate.
-    m.rbox(&CUSHION_DK, pan(0.0, 0.22, -0.10), Vec3::new(0.21, 0.06, 0.23), 0.02, pan_rot);
-    m.rbox(&CUSHION, pan(0.0, 0.23, -0.028), Vec3::new(0.212, 0.030, 0.225), 0.022, pan_rot);
-    m.rbox(&CUSHION, back(0.0, 0.17, 0.028), Vec3::new(0.19, 0.14, 0.028), 0.022, tilt);
-    m.rbox(&CUSHION, back(0.0, 0.47, 0.024), Vec3::new(0.18, 0.15, 0.026), 0.022, tilt);
-    m.rbox(&SEAT_GREY, back(0.0, 0.32, -0.02), Vec3::new(0.215, 0.33, 0.012), 0.006, tilt);
+    m.rbox_lod(&CUSHION_DK, pan(0.0, 0.22, -0.10), Vec3::new(0.21, 0.06, 0.23), 0.02, pan_rot);
+    m.rbox_lod(&CUSHION, pan(0.0, 0.23, -0.028), Vec3::new(0.212, 0.030, 0.225), 0.022, pan_rot);
+    m.rbox_lod(&CUSHION, back(0.0, 0.17, 0.028), Vec3::new(0.19, 0.14, 0.028), 0.022, tilt);
+    m.rbox_lod(&CUSHION, back(0.0, 0.47, 0.024), Vec3::new(0.18, 0.15, 0.026), 0.022, tilt);
+    m.rbox_lod(&SEAT_GREY, back(0.0, 0.32, -0.02), Vec3::new(0.215, 0.33, 0.012), 0.006, tilt);
     // The headbox: the parachute container, the headpad, the inertia reel's
     // housing under it, the two canopy breakers on top.
-    m.rbox(&SEAT_BLK, back(0.0, 0.79, -0.075), Vec3::new(0.180, 0.17, 0.105), 0.035, tilt);
-    m.rbox(&CUSHION_DK, back(0.0, 0.74, 0.036), Vec3::new(0.110, 0.095, 0.034), 0.026, tilt);
-    m.rbox(&SEAT_GREY, back(0.0, 0.60, -0.050), Vec3::new(0.150, 0.035, 0.070), 0.012, tilt);
+    m.rbox_lod(&SEAT_BLK, back(0.0, 0.79, -0.075), Vec3::new(0.180, 0.17, 0.105), 0.035, tilt);
+    m.rbox_lod(&CUSHION_DK, back(0.0, 0.74, 0.036), Vec3::new(0.110, 0.095, 0.034), 0.026, tilt);
+    m.rbox_lod(&SEAT_GREY, back(0.0, 0.60, -0.050), Vec3::new(0.150, 0.035, 0.070), 0.012, tilt);
     for s in [-1.0f32, 1.0] {
         m.lathe(&STEEL, back(s * 0.11, 0.955, -0.06), up, &[[0.012, 0.0], [0.012, 0.010], [0.007, 0.028], [0.0, 0.048]], 12, false);
         // the stowed pitot tubes on the headbox's sides
@@ -671,11 +672,11 @@ pub(super) fn seat(m: &mut Mesh) {
         let sh: Vec<Vec3> = catmull(&[back(s * 0.07, 0.66, 0.05), back(s * 0.075, 0.50, 0.054), back(s * 0.09, 0.26, 0.060), back(s * 0.11, 0.08, 0.06), pan(s * 0.14, 0.05, 0.004), pan(s * 0.15, 0.14, 0.003)], 5);
         super::pit::strap(m, &WEB, &sh, 0.044, &|p| if p.y > SRP.y + 0.04 { Vec3::new(0.0, up.z, -up.y) } else { Vec3::Y });
         let end = pan(s * 0.15, 0.15, 0.006);
-        m.rbox(&ALU, end, Vec3::new(0.022, 0.005, 0.03), 0.003, pan_rot);
-        m.rbox(&STEEL, end + Vec3::new(0.0, 0.004, -0.032), Vec3::new(0.02, 0.004, 0.006), 0.002, pan_rot);
+        m.rbox_lod(&ALU, end, Vec3::new(0.022, 0.005, 0.03), 0.003, pan_rot);
+        m.rbox_lod(&STEEL, end + Vec3::new(0.0, 0.004, -0.032), Vec3::new(0.02, 0.004, 0.006), 0.002, pan_rot);
         let lap: Vec<Vec3> = catmull(&[pan(s * 0.235, 0.06, 0.03), pan(s * 0.22, 0.10, 0.004), pan(s * 0.17, 0.24, 0.002), pan(s * 0.10, 0.30, 0.002)], 5);
         super::pit::strap(m, &WEB, &lap, 0.05, &|_| Vec3::Y);
-        m.rbox(&ALU, pan(s * 0.09, 0.31, 0.006), Vec3::new(0.025, 0.005, 0.02), 0.003, pan_rot);
+        m.rbox_lod(&ALU, pan(s * 0.09, 0.31, 0.006), Vec3::new(0.025, 0.005, 0.02), 0.003, pan_rot);
         // Leg restraint lines: red, from the floor to the front of the seat.
         let leg: Vec<Vec3> = catmull(&[Vec3::new(s * 0.20, FLOOR + 0.005, -4.92), Vec3::new(s * 0.21, FLOOR + 0.04, -4.88), pan(s * 0.205, 0.46, -0.05), pan(s * 0.20, 0.40, 0.004)], 5);
         super::pit::strap(m, &WEB_RED, &leg, 0.022, &|p| if p.z < -4.86 { Vec3::new(0.0, 0.3, 1.0).normalize() } else { Vec3::Y });
@@ -684,7 +685,7 @@ pub(super) fn seat(m: &mut Mesh) {
     // The ejection control handle: a loop, yellow and black, standing up
     // out of its housing on the front of the pan between the legs.
     let c = pan(0.0, 0.468, -0.012);
-    m.rbox(&SEAT_BLK, c + Vec3::new(0.0, -0.010, 0.004), Vec3::new(0.062, 0.014, 0.022), 0.006, Quat::IDENTITY);
+    m.rbox_lod(&SEAT_BLK, c + Vec3::new(0.0, -0.010, 0.004), Vec3::new(0.062, 0.014, 0.022), 0.006, Quat::IDENTITY);
     let loop_: Vec<Vec3> = (0..=24).map(|i| {
         let a = PI * i as f32 / 24.0;
         // a squarish loop: flat on top for the fingers
@@ -696,21 +697,21 @@ pub(super) fn seat(m: &mut Mesh) {
     // The SAFE/ARMED handle forward on the right armrest: a lever, rotated
     // aft and down (armed), its yellow and black face toward the pilot.
     let sa = pan(0.242, 0.40, 0.068);
-    m.rbox(&SEAT_BLK, sa + Vec3::new(0.0, -0.006, 0.0), Vec3::new(0.012, 0.010, 0.020), 0.004, pan_rot);
+    m.rbox_lod(&SEAT_BLK, sa + Vec3::new(0.0, -0.006, 0.0), Vec3::new(0.012, 0.010, 0.020), 0.004, pan_rot);
     let lever = Quat::from_rotation_x(-0.35);
-    m.rbox(&stripes(0.006, false), sa + Vec3::new(0.0, 0.010, 0.012), Vec3::new(0.010, 0.010, 0.030), 0.004, lever);
+    m.rbox_lod(&stripes(0.006, false), sa + Vec3::new(0.0, 0.010, 0.012), Vec3::new(0.010, 0.010, 0.030), 0.004, lever);
     // The manual override handle just aft of it, the same colours.
     let mo = pan(0.244, 0.25, 0.064);
-    m.rbox(&SEAT_BLK, mo + Vec3::new(0.0, -0.006, 0.0), Vec3::new(0.010, 0.008, 0.030), 0.004, pan_rot);
+    m.rbox_lod(&SEAT_BLK, mo + Vec3::new(0.0, -0.006, 0.0), Vec3::new(0.010, 0.008, 0.030), 0.004, pan_rot);
     m.tube(&rings(0.008), &catmull(&[mo + Vec3::new(0.0, 0.0, 0.035), mo + Vec3::new(0.004, 0.012, 0.010), mo + Vec3::new(0.004, 0.014, -0.020), mo + Vec3::new(0.0, 0.006, -0.040)], 4), &|_| 0.0055, 10, true);
     // On the left: the shoulder harness lock/unlock handle and, forward of
     // it, the seat bucket position switch.
     let sh = pan(-0.244, 0.20, 0.060);
-    m.rbox(&SEAT_BLK, sh, Vec3::new(0.008, 0.008, 0.022), 0.003, pan_rot);
+    m.rbox_lod(&SEAT_BLK, sh, Vec3::new(0.008, 0.008, 0.022), 0.003, pan_rot);
     m.tube(&KNOB, &[sh + Vec3::new(-0.002, 0.004, 0.0), sh + Vec3::new(-0.006, 0.030, -0.010)], &|_| 0.0042, 10, false);
     m.dome(&KNOB, sh + Vec3::new(-0.006, 0.030, -0.010), Vec3::new(-0.2, 1.0, -0.3), 0.0070, 0.006, 12, 0.0);
     let bs = pan(-0.244, 0.34, 0.055);
-    m.rbox(&SEAT_BLK, bs, Vec3::new(0.008, 0.012, 0.016), 0.003, pan_rot);
+    m.rbox_lod(&SEAT_BLK, bs, Vec3::new(0.008, 0.012, 0.016), 0.003, pan_rot);
     m.tube(&CHROME, &[bs + Vec3::new(-0.006, 0.002, 0.0), bs + Vec3::new(-0.012, 0.014, 0.0)], &|t| 0.0018 + 0.0006 * t, 8, true);
     // The oxygen and comm hose from the seat's left, drooping over the console.
     let hose = catmull(&[pan(-0.22, 0.05, 0.05), pan(-0.24, 0.12, 0.10), Vec3::new(-0.26, CON_Y + 0.025, -4.38), Vec3::new(-0.30, CON_Y + 0.018, -4.25), Vec3::new(-0.36, CON_Y + 0.03, -4.10)], 8);
