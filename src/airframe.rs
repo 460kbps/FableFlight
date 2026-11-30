@@ -623,6 +623,9 @@ pub enum Input {
     FuelValve,
     PropControl,
     CowlFlaps,
+    /// the carburettor heat and pitot heat switches (0 off, 1 on): the C172's knob and rocker
+    CarbHeat,
+    PitotHeat,
     /// thrust reversers, 0 stowed .. 1 deployed
     Reverser,
     /// the Mach number (inlet spikes follow it)

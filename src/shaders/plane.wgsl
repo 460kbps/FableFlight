@@ -1034,6 +1034,12 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       arcs[2] = vec4f(45.0, 85.0, 0.79, 0.85); arc_col[2] = vec3f(0.6);
       redline = 163.0;
       nd[0] = vec4f(dial(P0.x, 0.0, 200.0, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      if (kind() == 0u) {
+        // The 172RG's own markings, KIAS (1981 POH figure 2-2): white 42-100,
+        // green 50-145, yellow 145-164, the red line at 164.
+        arcs[0] = vec4f(50.0, 145.0, 0.86, 0.95); arcs[1] = vec4f(145.0, 164.0, 0.86, 0.95); arcs[2] = vec4f(42.0, 100.0, 0.79, 0.85);
+        redline = 164.0;
+      }
       if (kind() == 1u) {
         // The 747's standby airspeed: 60 to 450 kt, no arcs, the barber pole at Vmo.
         a0 = rad(10.0); vmin = 60.0; vmax = 450.0; tn = 39.0; tper = 3.0;
@@ -1166,6 +1172,8 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 3500.0; tn = 35.0; tper = 5.0;
       ln = 8.0; lfirst = 0.0; lstep = 500.0; ldiv = 100.0;
       arcs[0] = vec4f(2100.0, 2700.0, 0.86, 0.95); arc_col[0] = green;
+      // (The 172RG's: a wide green arc 2100-2500, a narrow one 2500-2700 for 7,500 ft and above; POH figure 2-3.)
+      if (kind() == 0u) { arcs[0] = vec4f(2100.0, 2500.0, 0.86, 0.95); arcs[1] = vec4f(2500.0, 2700.0, 0.90, 0.95); arc_col[1] = green; }
       redline = 2700.0;
       nd[0] = vec4f(dial(P2.x, 0.0, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
       let hb = abs(uv - vec2f(0.0, -0.45)) - vec2f(0.2, 0.065);
@@ -1194,6 +1202,15 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       // (fuel flow, US gal/h: the Bonanza's, main.rs `cockpit_globals` row 3 w)
       if (id == 34u) { v = G.cockpit[3].w; vmax = 30.0; g0 = 6.0; g1 = 27.0; }
       if (id == 18u) { v = select(P3.x * 1.6 + 30.0, G.cockpit[2].x, kind() == 0u || kind() == 10u); vmin = 200.0; vmax = 500.0; g0 = 200.0; g1 = 460.0; }
+      // The 172RG's markings (POH figure 2-3): oil temperature green 100-245 F,
+      // red line 245; oil pressure green 60-90 psi, red lines 25 and 115; CHT
+      // green 200-500 F, red line 500; suction green 4.5-5.4 in Hg.
+      if (kind() == 0u) {
+        if (id == 10u) { vmax = 260.0; g1 = 245.0; redline = 245.0; }
+        if (id == 11u) { vmax = 120.0; redline = 115.0; arcs[1] = vec4f(0.0, 25.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01); }
+        if (id == 18u) { vmax = 520.0; g1 = 500.0; redline = 500.0; }
+        if (id == 13u) { g1 = 5.4; }
+      }
       arcs[0] = vec4f(g0, g1, 0.86, 0.95); arc_col[0] = green;
       if (id == 8u || id == 9u) {
         arcs[1] = vec4f(vmin, 2.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01);

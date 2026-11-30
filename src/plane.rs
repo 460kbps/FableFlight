@@ -1101,6 +1101,8 @@ impl Plane {
             Input::FuelValve => self.fuel_selector as u8 as f32,
             Input::PropControl => self.propeller as f32,
             Input::CowlFlaps => self.cowl_flaps as f32,
+            Input::CarbHeat => self.carb_heat as u8 as f32,
+            Input::PitotHeat => self.pitot_heat as u8 as f32,
             Input::Reverser => self.reverser as f32,
             Input::Mach => self.mach() as f32,
             Input::Canopy => self.canopy as f32,
