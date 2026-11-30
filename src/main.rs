@@ -2486,6 +2486,11 @@ impl Game {
             let _ = x;
             let u = p.pos.normalize();
             let gs = (p.vel - u * p.vel.dot(u)).length() * 1.94384;
+            // (The Phantom shows neither: its accelerometer and angle of attack
+            // indicator read the load factor and AOA units there instead; units
+            // = 5.5 + 0.95 x alpha in degrees, an estimate putting 19.2 units
+            // on-speed near 14 degrees and 30 at the stall.)
+            let (gs, tat) = if self.spec.id == 3 { (p.g_load, 5.5 + 0.95 * p.alpha.to_degrees()) } else { (gs, tat) };
             return [
                 g[0],
                 g[1],

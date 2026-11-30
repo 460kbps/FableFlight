@@ -1106,6 +1106,12 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       arcs[0] = vec4f(60.0, 100.0, 0.88, 0.95); arc_col[0] = green;
       redline = 103.0;
       nd[0] = vec4f(dial(P2.x * 100.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      // (The F-4E's PERCENT RPM: 0 at the top, clockwise to 100 at nine o'clock, a red mark past it; no arcs.)
+      if (kind() == 3u) {
+        a0 = 0.0; a1 = rad(297.0); tn = 22.0; ln = 10.0; lfirst = 10.0; lstep = 10.0; ldiv = 1.0; lr = 0.64; lh = 0.14;
+        arcs[0] = vec4f(0.0); redline = 102.0; title = S_RPM; tpos = vec2f(0.12, -0.30); tsz = 0.12;
+        nd[0] = vec4f(dial(P2.x * 100.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
+      }
     }
     case 23u: { // exhaust gas temperature, degrees C x 100
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 1000.0; tn = 20.0; tper = 2.0;
@@ -1113,6 +1119,12 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       arcs[0] = vec4f(200.0, 650.0, 0.88, 0.95); arc_col[0] = green;
       redline = 700.0;
       nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      // (The F-4E's TEMP C x 100: 0 to 12 clockwise from five o'clock round to one, a red mark at 7; no arcs.)
+      if (kind() == 3u) {
+        a0 = rad(150.0); a1 = rad(390.0); vmax = 1200.0; tn = 24.0; ln = 12.0; lfirst = 100.0; lstep = 100.0; ldiv = 100.0; lr = 0.64; lh = 0.15;
+        arcs[0] = vec4f(0.0); redline = 685.0; title = S_TEMP; tpos = vec2f(0.0, 0.25); tsz = 0.12;
+        nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
+      }
     }
     case 24u: { // fuel flow of one engine, lb/h x 1000, the afterburner's included (a J79: 10 at military power, 35 lit)
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 40.0; tn = 40.0; tper = 5.0;
@@ -1120,12 +1132,27 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
       // (Concorde's: kg/h x 1000; an Olympus burns 16 flat out, 23 with reheat.)
       if (kind() == 6u) { vmax = 30.0; tn = 30.0; nd[0] = vec4f(dial(P2.z / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); }
+      // (The F-4E's FUEL FLOW PPH x 1000: 0 to 12 round from the top, the dry flow only (in
+      // afterburner about a quarter of the total, Heatblur manual).)
+      if (kind() == 3u) {
+        a0 = 0.0; a1 = rad(330.0); vmax = 12.0; tn = 24.0; tper = 2.0; ln = 12.0; lfirst = 0.0; lstep = 1.0; ldiv = 1.0; lr = 0.64; lh = 0.15;
+        title = S_PPH_X_1000; tpos = vec2f(0.0, -0.30); tsz = 0.10;
+        nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0 / (1.0 + 3.0 * burner()), vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
+      }
     }
     case 25u: { // nozzle position: wide open idling, closing to military power, open again as the burners light
       a0 = rad(-120.0); a1 = rad(120.0); vmax = 4.0; tn = 8.0; tper = 2.0;
       ln = 5.0; lfirst = 0.0; lstep = 1.0; lr = 0.58; lh = 0.2;
       let open = max(1.0 - smoothstep(0.05, 0.9, dry_power()), burner());
       nd[0] = vec4f(dial(0.6 + 3.2 * open, vmin, vmax, a0, a1), 0.84, 0.045, 0.15); nn = 1;
+      // (The F-4E's JET NOZZLE POSITION: OPEN on the left, 3/4, 1/2, 1/4, CLOSE on the right, over the top.)
+      if (kind() == 3u) {
+        a0 = rad(-70.0); a1 = rad(70.0); tn = 4.0; tper = 1.0; ln = 0.0;
+        q = uv + vec2f(0.0, 0.25);
+        nd[0] = vec4f(dial(4.0 - 3.6 * open, vmin, vmax, a0, a1), 0.80, 0.05, 0.0);
+        ink = max(str_at(uv, vec2f(-0.56, 0.05), S_OPEN, 0.15, px, 0.0), str_at(uv, vec2f(0.54, 0.05), S_CLOSE, 0.15, px, 0.0));
+        ink = max(ink, str_at(uv, vec2f(0.0, -0.18), S_NOZZLE, 0.13, px, 0.0));
+      }
     }
     case 26u: { // fuel on board, lb x 1000
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 14.0; tn = 28.0; tper = 2.0;
@@ -1134,6 +1161,19 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       // (The Blackbird carries 80,000 lb: its scale runs to 90.)
       if (kind() == 7u) { vmax = 90.0; tn = 18.0; ln = 10.0; lstep = 10.0; arcs[0] = vec4f(0.0, 10.0, 0.88, 0.95); }
       nd[0] = vec4f(dial(P2.w * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      // (The F-4E's: the fuselage cells' 0 to 10 x 1000 lb over the top half, the total
+      // internal fuel in the counter below (LBS TOTAL INTERNAL); the fuel is pooled here, so
+      // the fuselage's share is taken as the total less the 3,100 lb of the wings' cells.)
+      if (kind() == 3u) {
+        let lb = P2.w * 2.20462;
+        a0 = rad(-90.0); a1 = rad(90.0); vmax = 10.0; tn = 20.0; tper = 2.0; ln = 6.0; lstep = 2.0; lr = 0.66; lh = 0.15;
+        arcs[0] = vec4f(0.0);
+        nd[0] = vec4f(dial(max(lb - 3100.0, 0.0) / 1000.0, vmin, vmax, a0, a1), 0.80, 0.04, 0.0);
+        let cb = abs(uv - vec2f(0.0, -0.30)) - vec2f(0.34, 0.11);
+        if (max(cb.x, cb.y) < 0.0) { bg = vec3f(0.0); }
+        tc = vec2f(0.0, -0.30); let nc = num_code(u32(lb / 10.0)); tcode = nc.x; tlen = nc.y; th = 0.17;
+        hub = false;
+      }
       // (Concorde's: tonnes, 96 of them with the tanks full.)
       if (kind() == 6u) {
         vmax = 100.0; tn = 20.0; ln = 6.0; lstep = 20.0;
@@ -1239,6 +1279,16 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       let fixed_ = max(max(tri, wing), 1.0 - smoothstep(0.04, 0.04 + px, r));
       col = vec3f(0.75, 0.35, 0.02) * fixed_;
       cov = fixed_;
+      if (kind() == 3u) {
+        // The F-4E's ADI: a ball, light grey above the horizon and black below,
+        // its pitch lines black on the grey; a white miniature aircraft.
+        let sky = smoothstep(hz - px, hz + px, qq.y) * step(r, 0.74);
+        bg = mix(vec3f(0.012), vec3f(0.46, 0.46, 0.43), sky);
+        let dark = ink * sky;
+        ink = ink * (1.0 - sky);
+        col = vec3f(0.85, 0.85, 0.82) * fixed_;
+        cov = max(fixed_, dark);
+      }
       hub = false;
     }
     case 4u: { // heading indicator: the card turns under a fixed lubber line
@@ -1509,6 +1559,21 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 10.0; tn = 20.0; tper = 5.0;
       ln = 6.0; lfirst = 0.0; lstep = 2.0; lr = 0.6; lh = 0.17;
       nd[0] = vec4f(dial(0.0, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
+    }
+    // The Phantom's own (aircraft/f4; main.rs `instruments` puts its AOA units and load factor in row 3).
+    case 63u: { // angle of attack, units 0 to 30: the approach (on-speed) index at 19.2
+      a0 = rad(-150.0); a1 = rad(60.0); vmax = 30.0; tn = 30.0; tper = 5.0;
+      ln = 4.0; lfirst = 0.0; lstep = 10.0; lr = 0.62; lh = 0.16;
+      arcs[0] = vec4f(18.7, 19.7, 0.86, 0.97); arc_col[0] = vec3f(0.75, 0.75, 0.72);
+      nd[0] = vec4f(dial(P3.w, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
+      title = S_AOA; tpos = vec2f(0.0, -0.40); tsz = 0.12;
+    }
+    case 64u: { // accelerometer, g: -4 to 10, the limits marked red
+      a0 = rad(-210.0); a1 = rad(210.0); vmin = -4.0; vmax = 10.0; tn = 28.0; tper = 2.0;
+      ln = 8.0; lfirst = -4.0; lstep = 2.0; lr = 0.62; lh = 0.16;
+      arcs[0] = vec4f(8.5, 10.0, 0.86, 0.97); arc_col[0] = vec3f(0.6, 0.02, 0.01);
+      arcs[1] = vec4f(-4.0, -3.0, 0.86, 0.97); arc_col[1] = vec3f(0.6, 0.02, 0.01);
+      nd[0] = vec4f(dial(P3.y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
     }
     default: {}
   }
