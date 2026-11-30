@@ -3341,7 +3341,7 @@ impl Game {
             "athr_disc" => format!("A/THR {}", on_off(self.ap.at)),
             "nd_range_up" => if p.nd_range == 0 { "ZOOM".into() } else { format!("{:.0} NM", ND_RANGES[p.nd_range.min(7) as usize]) },
             "speedbrake" if self.spec.chute.is_none() => if p.speedbrake > 0.0 { t!("game.extended") } else { t!("game.retracted") }.into(),
-            "ap" | "ap_disc" => on_off(self.ap.on).into(),
+            "ap" => on_off(self.ap.on).into(),
             "ap_hdg" | "ap_hdg_right" => format!("HDG {:03.0}°", self.ap.hdg.rem_euclid(360.0)),
             "ap_alt" | "ap_alt_up" => format!("ALT {:.0} ft", self.ap.alt * 3.28084),
             "ap_nav" | "ap_apr" => {
@@ -5050,8 +5050,6 @@ impl Game {
             "landing_lights" => self.plane.landing_lights = !self.plane.landing_lights,
             "ap_vs" if !self.crashed => self.ap_vert(autopilot::Vert::Vs),
             "ap_at" => self.ap_at_toggle(),
-            // (a yoke's AP DISC button, the G650's: off only, never on)
-            "ap_disc" => if self.ap.on { self.ap_toggle() },
             "ap_vs_up" | "ap_vs_down" => self.ap_vs_step(id == "ap_vs_up"),
             "ap_spd_up" | "ap_spd_down" => self.ap_spd_step(id == "ap_spd_up"),
             "fuel_control_l" | "fuel_control_r" | "battery_l" | "battery_r" => self.pair_switch(id),
@@ -5063,9 +5061,10 @@ impl Game {
             "nd_range_up" => self.plane.nd_range = (self.plane.nd_range + 1).min(7),
             "nd_range_down" => self.plane.nd_range = self.plane.nd_range.saturating_sub(1),
             "bat_2" => self.pair_switch("battery_r"),
-            // The A350's sidestick take-over pushbuttons and the A/THR
-            // instinctive disconnect pushbuttons on its thrust levers: they
-            // only ever disconnect (the FCU's AP and A/THR engage).
+            // A yoke's AP DISC button (the G650's), the A350's sidestick
+            // take-over pushbuttons and the A/THR instinctive disconnect
+            // pushbuttons on its thrust levers: they only ever disconnect
+            // (the guidance panel's or FCU's AP and A/THR engage).
             "ap_disc" => if self.ap.on { self.ap_disconnect(None) },
             "athr_disc" => self.ap.at = false,
             // The A350's ENG MODE selector: to IGN START the starter (the

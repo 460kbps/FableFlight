@@ -980,7 +980,6 @@ action.bat_2 = "Bouton-poussoir batterie BAT 2"
 action.eng_mode = "Sélecteur ENG MODE (IGN START / NORM)"
 action.nd_range_up = "Portée du ND plus grande"
 action.nd_range_down = "Portée du ND plus petite"
-action.ap_disc = "Bouton de priorité du mini-manche (déconnexion AP)"
 action.athr_disc = "Bouton de déconnexion instinctive A/THR"
 
 # ---- joystick presets
