@@ -161,6 +161,7 @@ fn shaders_validate() {
         ("contrails", include_str!("../src/shaders/contrails.wgsl")),
         ("scenery", include_str!("../src/shaders/scenery.wgsl")),
         ("vr_hand", include_str!("../src/shaders/vr_hand.wgsl")),
+        ("wires", include_str!("../src/shaders/wires.wgsl")),
     ] {
         ok &= check(name, &format!("{common}\n{src}"));
     }

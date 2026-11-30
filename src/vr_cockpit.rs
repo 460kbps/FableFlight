@@ -302,7 +302,7 @@ impl VrCockpit {
     pub fn new(_spec: &Spec, pieces: &[Piece]) -> Self {
         let mut controls = Vec::new();
         for (i, p) in pieces.iter().enumerate() {
-            if p.name != "yoke" && p.name != "stick" {
+            if !matches!(p.name, "yoke" | "stick" | "sidestick") {
                 continue;
             }
             if p.mesh.v.is_empty() {

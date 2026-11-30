@@ -51,7 +51,7 @@ struct Globals {
   // it was begun. The looked-up one is a cross-fade of two maps, with their sun and
   // drift blended the same way.
   cs: array<vec4f, 12>,
-  alto: vec4f,       // mid-level cloud: amount 0..1, height (m)
+  alto: vec4f,       // mid-level cloud: amount 0..1, height (m); the season (season.rs): z the leaves' turn, w dormancy
   // The ocean (ocean.rs): offset of its coordinates + direction the wind blows
   // toward (east, north); wind (m/s), significant wave height (m), whitecap
   // cover, 1; slope covariance (east-east, north-north, east-north) of the
@@ -97,18 +97,20 @@ struct Globals {
   // camera-relative position + intensity (0 = off); the beam's direction +
   // cosine of its half-angle.
   spot: array<vec4f, 3>,
-  // The flown aircraft's NAV 1 (main.rs `nav_globals`): course needle -1..1
+  // The flown aircraft's NAV 1 (game/scene.rs `nav_globals`): course needle -1..1
   // (+ fly right), glide slope needle -1..1 (+ fly up), OBS (deg), flags (1
   // alive, 2 TO, 4 FROM, 8 glide slope alive).
   nav: vec4f,
-  // Rows 0-7: the Cessna's instruments, radios and navigation plot (main.rs
+  // Rows 0-7: the Cessna's instruments, radios and navigation plot (game/scene.rs
   // cockpit_globals). Rows 8-11, for the glass cockpits (deck650.wgsl): the
   // autopilot (mode bits, heading bug deg, preselected altitude ft, speed kt;
   // V/S target fpm, trim deg, speedbrake lever, spoilers 0..1); reversers,
   // flags (1 running, 2 starter, 4 fuel on, 8 bus powered, 16 on the ground,
   // 32 park brake), toe brakes 0..1, angle of attack / stall angle; battery
-  // volts and amps, cabin altitude ft, airspeed trend (kt in 6 s).
-  cockpit: array<vec4f, 12>,
+  // volts and amps, cabin altitude ft, airspeed trend (kt in 6 s). Rows
+  // 12-21: what only the A350's displays show (game/scene.rs `a350_globals`,
+  // deck350.wgsl's header lists them).
+  cockpit: array<vec4f, 22>,
   // Snow lying on the ground (snow.rs `globals`): snow line under the camera
   // (m), its change northwards (m per m), +1 / -1 for the north / south pole,
   // 1 when there is any snow.
@@ -125,7 +127,7 @@ struct Globals {
   flakes: vec4f,
   flakes_v: vec4f,
   // Fresh snow where it has snowed (snow.rs Fresh): its snow line (m), how
-  // far it has settled 0..1.
+  // far it has settled 0..1, and the freezing level (m, 1e6 when snow is off).
   fresh: vec4f,
   // Dynamic snow tracks (snowtrack.rs, t_snowtrack): SW corner of the active
   // window relative to the camera + side length in m (0 = none); its east axis
@@ -1850,7 +1852,7 @@ fn cloud_density(pp: vec3f, h: f32, cheap: bool) -> f32 {
 // thinner cloud lets through); closed: the deck overhead, for points under it.
 // hq: smooth (cubic B-spline) filtering, for surfaces; the haze marches, which
 // call it many times a pixel, take one bilinear fetch.
-struct CloudSun { vis: f32, closed: f32 };
+struct CloudSun { vis: f32, closed: f32, dir: f32 };
 const CS_RES = 1024.0;
 fn cs_fetch(uv: vec2f, layer: i32, hq: bool) -> vec4f {
   if (!hq) { return textureSampleLevel(t_cshadow, s_clamp, uv, layer, 0.0); }
@@ -1872,7 +1874,7 @@ fn cs_fetch(uv: vec2f, layer: i32, hq: bool) -> vec4f {
        + g1.y * (g0.x * textureSampleLevel(t_cshadow, s_clamp, vec2f(c0.x, c1.y), layer, 0.0) + g1.x * textureSampleLevel(t_cshadow, s_clamp, c1, layer, 0.0));
 }
 fn cloud_sun_at(pc: vec3f, r: f32, h: f32, hq: bool) -> CloudSun {
-  var o = CloudSun(1.0, 0.0);
+  var o = CloudSun(1.0, 0.0, 1.0);
   let base = G.cs[3].x;
   let top = G.cs[3].y;
   if (G.cs[4].w < 0.5 || G.start.x > 0.0 || h >= top) { return o; }
@@ -1912,6 +1914,8 @@ fn cloud_sun_at(pc: vec3f, r: f32, h: f32, hq: bool) -> CloudSun {
   // (The forward-scattered glow fades out under really thick cloud: a storm.)
   o.vis = mix(t + (1.0 - t) * 0.22 / (1.0 + 0.12 * od + 0.01 * od * od), 1.0, fade);
   o.closed = v.w * (1.0 - fade) * (1.0 - smoothstep(base, base + 600.0, h));
+  // Direct un-scattered sunlight only (for optical phenomena like rainbows).
+  o.dir = mix(t, 1.0, fade);
   return o;
 }
 fn cloud_sun(pc: vec3f, hq: bool) -> CloudSun {
@@ -2682,4 +2686,39 @@ fn shade_lit(P: vec3f, N: vec3f, albedo: vec3f, l: Light, sh: f32) -> vec3f {
   let bounce = vec3f(0.15, 0.14, 0.12) * (l.sun * mu * 0.8 / PI + l.amb) * (0.5 - 0.5 * dot(N, l.upn));
   g_amb = albedo * (l.amb * sky + bounce);
   return albedo * ((l.sun * ndl * sh + moon) / PI + l.amb * sky + bounce + point_light(P, N));
+}
+
+// the season on the vegetation (season.rs, G.alto.zw): z the broadleaf trees'
+// turn (-1 fresh spring green, 0 summer, 1 full autumn), w dormancy (1 bare
+// and brown). broadleaf greens are told from the conifers' by their hue: the
+// conifers keep their dark blue green all year.
+fn season_leaf(albedo: vec3f, seed: f32) -> vec3f {
+  let turn = G.alto.z;
+  let dorm = G.alto.w;
+  if (abs(turn) < 0.001 && dorm < 0.001) { return albedo; }
+  let g = max(albedo.g, 1e-4);
+  let broad = smoothstep(0.42, 0.62, albedo.r / g) * (1.0 - smoothstep(0.62, 0.85, albedo.b / g));
+  let lum = dot(albedo, vec3f(0.3, 0.59, 0.11));
+  var c = albedo;
+  if (turn > 0.0) {
+    // yellow, orange and red by stand of trees, browning late on.
+    let hue = fract(seed * 7.31);
+    let warm = mix(mix(vec3f(1.25, 0.95, 0.18), vec3f(1.45, 0.62, 0.12), smoothstep(0.3, 0.7, hue)), vec3f(1.3, 0.32, 0.12), smoothstep(0.75, 0.95, hue));
+    c = mix(c, warm * lum * 1.6, broad * smoothstep(0.0, 0.6, turn) * (0.55 + 0.45 * fract(seed * 3.7)));
+  } else {
+    c = mix(c, c * vec3f(1.12, 1.18, 0.75), broad * (-turn) * 0.7);
+  }
+  // bare twigs, grey brown.
+  return mix(c, vec3f(0.32, 0.27, 0.22) * max(lum, 0.03) * 1.4, broad * dorm * 0.85);
+}
+
+// grass and crops going to straw and olive brown when dormant, and browning a little in autumn.
+fn season_ground(c: vec3f) -> vec3f {
+  let dorm = G.alto.w;
+  let turn = max(G.alto.z, 0.0);
+  if (dorm < 0.001 && turn < 0.001) { return c; }
+  let green = smoothstep(0.02, 0.18, (c.g - max(c.r, c.b)) / max(c.g, 1e-4));
+  let lum = dot(c, vec3f(0.3, 0.59, 0.11));
+  let o = mix(c, vec3f(1.15, 1.0, 0.62) * lum, green * dorm * 0.7);
+  return mix(o, vec3f(1.1, 0.95, 0.6) * lum, green * turn * 0.25);
 }
