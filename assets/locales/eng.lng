@@ -980,6 +980,8 @@ action.bat_2 = "BAT 2 battery pushbutton"
 action.eng_mode = "ENG MODE selector (IGN START / NORM)"
 action.nd_range_up = "ND range up"
 action.nd_range_down = "ND range down"
+action.ap_disc = "Sidestick take-over pushbutton (AP disconnect)"
+action.athr_disc = "A/THR instinctive disconnect pushbutton"
 
 # ---- joystick presets
 preset.velocityone = "Turtle Beach VelocityOne Flightstick"
