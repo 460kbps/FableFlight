@@ -1932,7 +1932,7 @@ const KNOB: Mat = mt(mat::PLASTIC, 0.66, 0.61, 0.49);
 const LEVER_BODY: Mat = mt(mat::PLASTIC, 0.016, 0.015, 0.015);
 const STRAP: Mat = mt(mat::STEEL, 0.62, 0.62, 0.63);
 /// The control wheel's dark brown moulding.
-const WHEEL_BROWN: Mat = mt(mat::PLASTIC, 0.062, 0.035, 0.025);
+const WHEEL_BROWN: Mat = mt(mat::PLASTIC, 0.034, 0.021, 0.016);
 
 /// Marks the vertices added since `from` as handled, `w` 0..1: plane.wgsl
 /// polishes and greys them (worn paint and plastic where hands go).
@@ -2152,7 +2152,7 @@ fn control_wheel(y: &mut Mesh, ap: &mut Mesh, hub: Vec3, rot: Quat, outboard: f3
         y.tube(&WHEEL_BROWN, &path, &|t| {
             let grip = smoothstep(0.50, 0.62, t);
             let fingers = if t > 0.6 && t < 0.95 { 0.0016 * ((t - 0.6) / 0.35 * 4.0 * TAU).cos().max(0.0) } else { 0.0 };
-            0.0145 + 0.0045 * grip + fingers
+            0.0135 + 0.0040 * grip + fingers
         }, 16, false);
         worn(y, w0 + (y.v.len() - w0) / 2, 0.6);
         // The rounded horn top.
