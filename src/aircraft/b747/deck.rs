@@ -2051,10 +2051,11 @@ fn levers(b: &mut Builder) {
         b.pieces[piece].hotspot = Some(Hotspot::wheel(kc - piv, 0.018, "throttle_up", "throttle_down"));
 
         // The reverse thrust lever riding on the body's front: its knurled
-        // grip on the forward shoulder, lifted up and aft about a pivot in
-        // the body (only at idle on the real aircraft).
+        // grip just proud of the front face, lifted up and aft about a pivot
+        // in the body (only at idle on the real aircraft). (Kept low enough
+        // that from the captain's eye no knob hides it at idle or full power.)
         let rp = piv + Vec3::new(0.0, 0.240, -0.012);
-        let gp = piv + Vec3::new(0.0, 0.300, -0.046);
+        let gp = piv + Vec3::new(0.0, 0.265, -0.070);
         let mut r = Mesh::default();
         let dir = (gp - rp).normalize();
         r.rbox(&LEVER_BODY, (rp + gp) * 0.5, Vec3::new(0.0045, (gp - rp).length() * 0.5, 0.0032), 0.0015, Quat::from_rotation_arc(Vec3::Y, dir));
@@ -2091,7 +2092,9 @@ fn levers(b: &mut Builder) {
     worn(&mut fl, f0, 0.85);
     rect(&mut fl, &legend_mat(style::ENGRAVED, sid("FLAP"), KNOB.col), fp + Vec3::new(0.0, vc + yt(0.3) + 0.0004, -0.022 + chord * 0.3), Vec3::X, Vec3::NEG_Z, 0.012, 0.0042);
     let piece = b.add("flap lever", G_ENGINE, fl, Anim::hinge(Drive::new(Input::FlapLever, 0.78).offset(-0.38)), fp, Vec3::X, None);
-    b.pieces[piece].hotspot = Some(Hotspot::wheel(Vec3::Y * vc, 0.020, "flaps_up", "flaps_down"));
+    // (The target on the handle's upper aft part, where the No. 4 knob at
+    // full power does not hide it.)
+    b.pieces[piece].hotspot = Some(Hotspot::wheel(Vec3::new(0.0, vc + 0.009, 0.012), 0.018, "flaps_up", "flaps_down"));
 
     // The gear lever: the wheel-shaped knob (a tyre with its tread round a
     // hub, Boeing's shape code for the gear) on an arm out of its slot.
