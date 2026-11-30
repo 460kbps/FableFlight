@@ -948,7 +948,9 @@ pub const MOUSE_ACTIONS: &[&str] = &["prop_up", "prop_down", "cowl_open", "cowl_
     // (the A350's ENG MASTER 1/2 levers, BAT 1/2 pushbuttons and ENG MODE selector: the same pairs and the starter)
     "eng_master_1", "eng_master_2", "bat_1", "bat_2", "eng_mode",
     // (the A350's EFIS range selector)
-    "nd_range_up", "nd_range_down"];
+    "nd_range_up", "nd_range_down",
+    // (the A350's sidestick take-over and A/THR instinctive disconnect pushbuttons)
+    "ap_disc", "athr_disc"];
 
 pub fn action_label(id: &str) -> &str {
     crate::i18n::try_tr(&format!("action.{id}")).unwrap_or(id)
