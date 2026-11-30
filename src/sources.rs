@@ -773,6 +773,74 @@ pub fn mip_chain(mut data: Vec<u8>, mut size: usize, ch: usize) -> Vec<Vec<u8>> 
 
 /// Rasterise the water polygons covering `id` into an RG mask
 /// (R = coverage, G = water class * 80).
+/// Lake water in `mask` (a tile at (`ox`, `oy`), `scale` of data tile `did`)
+/// that joins the ocean, there or in the data tiles around, becomes ocean
+/// (coast.rs `harbours`).
+/// G of a harbour basin open to the sea: ocean to the code that rounds the
+/// class (G / 80), sheltered water to the shaders (common.wgsl `water_class`).
+const HARBOUR: u8 = 100;
+fn open_to_sea(src: &Sources, did: TileId, ox: f64, oy: f64, scale: f64, mask: &mut [u8]) {
+    let lake = |m: &[u8], i: usize| m[i * 4] > 127 && (m[i * 4 + 1] as f32 / 80.0).round() as u8 == 2;
+    if !(0..MASK * MASK).any(|i| lake(mask, i)) {
+        return;
+    }
+    // The water classes of the data tile and its eight neighbours.
+    let n = 3 * MASK;
+    let side = 1i64 << did.z;
+    let mut tiles = Vec::new();
+    for dy in -1i64..=1 {
+        for dx in -1i64..=1 {
+            let y = did.y as i64 + dy;
+            if !(0..side).contains(&y) {
+                continue;
+            }
+            let x = (did.x as i64 + dx).rem_euclid(side);
+            if let Ok(vt) = src.vector(TileId::new(did.z, x as u32, y as u32)) {
+                tiles.push(((dx + 1) as usize, (dy + 1) as usize, vt));
+            }
+        }
+    }
+    if !tiles.iter().any(|t| t.2.water.iter().any(|w| w.0 == 1)) {
+        return;
+    }
+    let mut cls = vec![0u8; n * n];
+    for (tx, ty, vt) in &tiles {
+        let w = water_mask(vt, 0.0, 0.0, 1.0);
+        for y in 0..MASK {
+            for x in 0..MASK {
+                let i = y * MASK + x;
+                if w[i * 2] > 127 {
+                    cls[(ty * MASK + y) * n + tx * MASK + x] = (w[i * 2 + 1] as f32 / 80.0).round() as u8;
+                }
+            }
+        }
+    }
+    let before = cls.clone();
+    if !crate::coast::harbours(&mut cls, n) {
+        return;
+    }
+    // Lake the flood reached.
+    let reached = |u: i64, v: i64| (0..n as i64).contains(&u) && (0..n as i64).contains(&v) && {
+        let j = v as usize * n + u as usize;
+        before[j] == 2 && cls[j] == 1
+    };
+    // Back onto the tile's own (possibly finer) mask: a lake texel on, or
+    // (where the grids disagree) beside, a reached cell.
+    for y in 0..MASK {
+        for x in 0..MASK {
+            let i = y * MASK + x;
+            if !lake(mask, i) {
+                continue;
+            }
+            let gx = ((ox + (x as f64 + 0.5) / MASK as f64 * scale) * MASK as f64) as i64 + MASK as i64;
+            let gy = ((oy + (y as f64 + 0.5) / MASK as f64 * scale) * MASK as f64) as i64 + MASK as i64;
+            if (-1..=1).any(|j| (-1..=1).any(|k| reached(gx + k, gy + j))) {
+                mask[i * 4 + 1] = HARBOUR;
+            }
+        }
+    }
+}
+
 fn water_mask(vt: &VecTile, ox: f64, oy: f64, scale: f64) -> Vec<u8> {
     const SS: usize = MASK * 2;
     let mut cls = vec![0u8; SS * SS];
@@ -1125,6 +1193,8 @@ pub fn build_tile(src: &Sources, id: TileId) -> Result<TileData> {
     let mask = match src.vector(did) {
         Ok(vt) => {
             let mut m = ground_mask(&vt, ox, oy, sc, id.width_m());
+            // Harbour basins open to the sea are sea (coast.rs).
+            open_to_sea(src, did, ox, oy, sc, &mut m);
             // The polygons and the photo rarely agree to the metre: move the
             // water's edge to where the photo shows water (coast.rs).
             crate::coast::fit(&mut m, img.as_raw(), img_size as usize, id.width_m() / MASK as f64);

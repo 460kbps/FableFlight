@@ -34,7 +34,34 @@ const MIN_ACC: f32 = 0.92;
 const LLR_MAX: f32 = 4.0;
 
 /// Water classes (sources.rs `water_mask`, G = class * 80).
+const OCEAN: u8 = 1;
+const LAKE: u8 = 2;
 const RIVER: u8 = 3;
+
+/// Harbour basins, marinas and lagoons open to the sea are mapped as plain
+/// water ("lake" in the vector tiles' classes) beside the ocean's polygon, and
+/// would be coloured and stirred as a lake with a hard edge where they meet
+/// the sea. In `cls` (n x n water classes, 0 dry), any lake joined to the
+/// ocean becomes ocean. The grid should reach past the tile being built
+/// (sources.rs `open_to_sea`): a basin often meets the sea in the next tile.
+/// Returns whether anything changed.
+pub fn harbours(cls: &mut [u8], n: usize) -> bool {
+    if cls.len() != n * n {
+        return false;
+    }
+    let mut seen: Vec<bool> = cls.iter().map(|&c| c == OCEAN).collect();
+    let mut q: VecDeque<usize> = (0..n * n).filter(|&i| seen[i]).collect();
+    if q.is_empty() {
+        return false;
+    }
+    let lake: Vec<bool> = cls.iter().map(|&c| c == LAKE).collect();
+    let mut moved = false;
+    flood(&mut q, &mut seen, n, |j| lake[j], |_, j| {
+        cls[j] = OCEAN;
+        moved = true;
+    });
+    moved
+}
 
 /// Moves the water's edge in `mask` (RGBA, MASK x MASK: R coverage, G class * 80)
 /// to the water in `img` (RGBA, `img_size` square, the same footprint).
@@ -447,5 +474,27 @@ mod tests {
         }
         fit(&mut m, &img, MASK, 4.0);
         assert!(wet(&m, 162, 100));
+    }
+
+    #[test]
+    fn a_basin_by_the_sea_is_sea_and_a_lake_inland_stays_a_lake() {
+        let n = 64;
+        let mut c = vec![0u8; n * n];
+        let mut put = |x0: usize, x1: usize, y0: usize, y1: usize, v: u8| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    c[y * n + x] = v;
+                }
+            }
+        };
+        put(0, 20, 0, n, 1); // the sea
+        put(20, 30, 5, 15, 2); // a harbour basin against it
+        put(40, 50, 40, 50, 2); // a lake well inland
+        put(52, 56, 0, n, 3); // a river
+        assert!(harbours(&mut c, n));
+        assert_eq!(c[10 * n + 25], 1);
+        assert_eq!(c[45 * n + 45], 2);
+        assert_eq!(c[45 * n + 54], 3);
+        assert!(!harbours(&mut c, n));
     }
 }

@@ -202,24 +202,31 @@ fn sea_glint(Ls: vec3f, V: vec3f, N: vec3f, Tx: vec3f, Ty: vec3f, cv: vec3f) -> 
 }
 
 // ------------------------------------------------------------ breakers
-struct ShoreAt { d0: f32, d: f32, dir: vec2f, w: f32, hb: f32 };
+// cliff: how steep the coast is (0 a beach .. 1 a cliff; shore.wgsl `cliff`)
+struct ShoreAt { d0: f32, d: f32, dir: vec2f, w: f32, hb: f32, cliff: f32 };
 fn shore_at(P: vec3f) -> ShoreAt {
-  var o = ShoreAt(G.shore.z, G.shore.z, vec2f(0.0), 0.0, 0.0);
+  var o = ShoreAt(G.shore.z, G.shore.z, vec2f(0.0), 0.0, 0.0, 0.0);
   if (G.shore.x < 0.5) { return o; }
   let q = G.shore_vp * vec4f(P, 1.0);
   let uv = q.xy * vec2f(0.5, -0.5) + 0.5;
   let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * G.shore.w;
   if (edge <= 0.0) { return o; }
-  let f0 = textureSampleLevel(t_shore, s_clamp, uv, 0.0);
+  // The texture holds two squares side by side (shore.rs): kept half a
+  // texel of the level read from the seam between them.
+  let n = f32(textureDimensions(t_shore).y);
+  let f0 = textureSampleLevel(t_shore, s_clamp, vec2f(clamp(uv.x, 0.5 / n, 1.0 - 0.5 / n) * 0.5, uv.y), 0.0);
   if (f0.x >= G.shore.z - 2.0) { return o; }
   let lod = clamp(log2((0.35 * f0.x + 15.0) / G.shore.y), 0.0, 6.0);
-  let f = textureSampleLevel(t_shore, s_clamp, uv, lod);
+  let hm = 0.5 * exp2(ceil(lod)) / n;
+  let ux = clamp(uv.x, hm, 1.0 - hm) * 0.5;
+  let f = textureSampleLevel(t_shore, s_clamp, vec2f(ux, uv.y), lod);
   let sl = length(f.yz);
   o.d0 = f0.x;
   o.d = f.x;
   o.dir = select(vec2f(0.0), f.yz / sl, sl > 1e-3);
   o.w = 1.0 - smoothstep(edge * 0.75, edge, f0.x);
   o.hb = max(f.w, 0.0);
+  o.cliff = clamp(textureSampleLevel(t_shore, s_clamp, vec2f(ux + 0.5, uv.y), max(lod, 2.0)).x, 0.0, 1.0);
   return o;
 }
 
@@ -254,7 +261,7 @@ fn breakers(wc: vec2f, sh: ShoreAt, wclass: f32, fp: f32, t: f32) -> Surf {
   var fk: f32;
   var wmax: f32;
   if (wclass > 2.5) { H0 = min(0.03 + 0.005 * wind, sh.hb + 0.01); T = 1.3 + 0.08 * wind; s = 0.08; fk = 0.3; wmax = 0.3; }
-  else if (wclass > 1.5) { H0 = min(0.05 + 0.014 * wind, sh.hb + 0.01); T = 1.6 + 0.13 * wind; s = 0.06; fk = 0.55; wmax = 0.6; }
+  else if (wclass > 1.1) { H0 = min(0.05 + 0.014 * wind, sh.hb + 0.01); T = 1.6 + 0.13 * wind; s = 0.06; fk = 0.55; wmax = 0.6; }
   else {
     H0 = sh.hb;
     T = min(2.0 + 6.5 * sqrt(H0), 14.0);
@@ -268,6 +275,14 @@ fn breakers(wc: vec2f, sh: ShoreAt, wclass: f32, fp: f32, t: f32) -> Surf {
   let nb = textureSampleLevel(t_noise, s_repeat, vec3f(wc / 2600.0, 0.43), 0.0);
   let na = textureSampleLevel(t_noise, s_repeat, vec3f(wc / 1100.0, 0.77), 0.0);
   s *= mix(0.55, 1.7, smoothstep(0.25, 0.75, nb.r));
+  // Off a cliff the seabed drops about as steeply as the land rises.
+  s = mix(s, 0.5, sh.cliff);
+  // The surf similarity (Iribarren) number: on a steep enough shore the
+  // waves do not break but surge up it and fall back (Battjes 1974: surging
+  // beyond about 3.3), so there is no surf zone, only a wash at the foot.
+  let L0 = 9.81 * T * T / (2.0 * PI);
+  let surge = smoothstep(2.0, 3.3, s / sqrt(max(H0, 0.01) / L0));
+  wmax = mix(wmax, 0.6 + 1.2 * H0, sh.cliff);
   let psi = (na.r - 0.5) * 5.0;
 
   let h0 = 0.08;
@@ -308,6 +323,7 @@ fn breakers(wc: vec2f, sh: ShoreAt, wclass: f32, fp: f32, t: f32) -> Surf {
   let mean = smoothstep(dbm * 1.15 + 0.5, dbm * 0.7, d) * 0.22;
   foam = mix(foam, mean, far);
   foam += 0.18 * smoothstep(dbm * 1.2 + 0.5, dbm * 0.3, d);
+  foam *= 1.0 - 0.85 * surge;
   let us = fract(psi / (2.0 * PI) + t / T);
   let ws = wmax * (0.25 + 0.75 * pow(1.0 - us, 2.0)) * (0.7 + 0.6 * surf_hash(i32(floor(psi / (2.0 * PI) + t / T))));
   let fringe = smoothstep(ws + 0.4 + fp, ws * 0.4, sh.d0);
@@ -316,7 +332,7 @@ fn breakers(wc: vec2f, sh: ShoreAt, wclass: f32, fp: f32, t: f32) -> Surf {
 
   if (env > 0.0) {
     let Hb = mix(H_0, H_1, smoothstep(0.55, 0.85, u));
-    let Hl = min(Hb, 0.78 * h) * env;
+    let Hl = min(Hb, 0.78 * h) * env * (1.0 - 0.6 * surge);
     let back = u < 0.7;
     let wu = select(0.5 + 0.5 * (u - 0.7) / 0.3, 0.5 * u / 0.7, back);
     let dw = select(0.5 / 0.3, 0.5 / 0.7, back);
