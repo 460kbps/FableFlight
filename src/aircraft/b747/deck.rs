@@ -139,6 +139,8 @@ pub const STRINGS: &[&str] = &[
     "FIRE EXT SHOT 2", "LDG GEAR IND", "LDG GEAR CTRL 2", "OUTBD BRAKE", "CTRL", "APU CTRL 2", "APU PWR 2", "R GCU PWR", "ATC 2", "NAV RCVR 2",
     "VHF COMM 2", "L SSPC CH 2", "R SSPC CH 2", "BATT BUS CONT", "TRU CTRL 2", "COPILOT ACP", "OBSERVER ACP", "FLT INSTRUMENTS", "FLT CTRL/LDG",
     "ENG SYS/FUEL", "COM/NAV",
+    // (the G650 cockpit pass: the autobrake selector, the engine strip's EPR/TGT/LP/HP)
+    "LOW", "MED", "HIGH", "TGT", "LP", "HP",
     // The A350's flight deck and displays (a350/deck.rs, deck350.wgsl).
     "1/2", "100", "1000", "160", "2 LIFE VESTS", "320", "640", "80", "A/BRK", "A/THR", "A350", "AC ESS FEED", "ADIRS", "AGENT", "AIR", "AIR DATA",
     "ALL", "ANN LT", "ANTI SKID", "AP2", "APU BLEED", "ARC", "ATC MSG", "AVAIL", "AVNCS", "BAT 1", "BAT 2", "BAT EMER 1", "BAT EMER 2", "BOTH 1",
