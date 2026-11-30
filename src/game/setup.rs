@@ -99,7 +99,13 @@ impl Game {
             Some(a) => a - ground_elev(&src, lat, lon),
             None => args.agl.unwrap_or(450.0),
         };
-        let spec = args.aircraft.as_deref().and_then(aircraft::by_key).unwrap_or(aircraft::BUILTIN[0]);
+        // If we will restore the last flight's aircraft on the start screen, build
+        // that one up front instead of building the default C172RG and immediately
+        // swapping it out on the first menu frames (which stalls the menu for seconds).
+        let last_spec = (args.aircraft.is_none() && !args.pos_set && args.menu_view.is_none() && args.airport.is_none() && args.place.is_none() && args.menu != Some(false))
+            .then(|| prefs.last.as_ref().and_then(|l| aircraft::by_key(&l.aircraft)))
+            .flatten();
+        let spec = args.aircraft.as_deref().and_then(aircraft::by_key).or(last_spec).unwrap_or(aircraft::BUILTIN[0]);
         let mut plane = Plane::spawn(spec, lat.to_radians(), lon.to_radians(), alt, args.heading.to_radians(), args.speed.map(|kt| kt / 1.94384).unwrap_or(spec.cruise));
         if args.ship {
             plane.rocket_return();

@@ -16,6 +16,7 @@ impl Game {
             let ctx = &root.ctx().clone();
             self.pad_pass(ctx);
             self.toasts_ui(ctx);
+            self.shader_compile_badge(ctx);
             // a fade between screens and their tabs.
             let tab = match self.menu.screen {
                 menu::Screen::Career => self.career.view.tab as u64,
