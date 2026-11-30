@@ -167,10 +167,10 @@ pub(super) fn sidestick(b: &mut Builder, sx: f32) {
     let secs = along(&pts, Vec3::X);
     loft(&mut s, &GLOSS_BLK, &secs, 28, true);
     // The head's top faces up and aft: its dark inset pad.
-    let top = secs[secs.len() - 2];
+    let top = secs[secs.len() - 1];
     let tn = top.x.cross(top.y).normalize();
     let tr = Quat::from_mat3(&glam::Mat3::from_cols(top.x, tn, -top.y));
-    s.rbox(&GREY_IN, top.c + tn * 0.0004, Vec3::new(0.0105, 0.0010, 0.0125), 0.0009, tr);
+    s.rbox(&GREY_IN, top.c + tn * 0.0002, Vec3::new(0.0095, 0.0008, 0.0115), 0.0007, tr);
     // A thin parting line round the head.
     let pl = secs[6];
     let mut pr = ring(&Sec { w: pl.w + 0.0003, h: pl.h + 0.0003, ..pl }, 28);
@@ -210,11 +210,11 @@ pub(super) fn armrest(m: &mut Mesh, x: f32, d: f32, h: f32, sx: f32) {
         m.tube(&mt(mat::FABRIC, 0.06, 0.062, 0.07).pat(pat::WEBBING), &s, &|_| 0.0011, 4, false);
     }
     // The adjustment: a knurled thumbwheel under the front, on the inboard
-    // side, and the position window on the front face with its scale.
+    // side, and the position window on its inboard side with its scale.
     let inb = -sx;
     let wc = q + Vec3::new(inb * 0.024, -0.026, -0.120);
     m.lathe(&KNOB_DK.pat(pat::KNURL), wc - Vec3::X * 0.006, Vec3::X, &[[0.0, 0.0], [0.013, 0.0], [0.014, 0.002], [0.014, 0.010], [0.013, 0.012], [0.0, 0.012]], 20, false);
-    let ff = Face::new(q + Vec3::new(0.0, -0.004, -0.1585), Vec3::X, Vec3::Y);
+    let ff = Face::new(q + Vec3::new(inb * 0.0312, -0.002, -0.092), -Vec3::Z * inb, Vec3::Y);
     m.rbox_lod(&MASK, ff.at_h(0.0, 0.0, 0.0), Vec3::new(0.013, 0.0045, 0.0012), 0.001, ff.rot());
     for k in 0..7 {
         let u = -0.010 + k as f32 * (0.020 / 6.0);
@@ -300,7 +300,7 @@ pub(super) fn quadrant_plates(m: &mut Mesh, piv: Vec3, qw: f32) {
         // The detents engraved on its outer face: a notch line and the name.
         let side = Face::new(Vec3::new(x + sx * 0.0032, piv.y, piv.z), Vec3::Z * -sx, Vec3::Y);
         for (s, a) in DETENTS {
-            let dir = Vec2::new(-a.sin(), a.cos());
+            let dir = Vec2::new(a.sin(), a.cos());
             let q = dir * (rr - 0.020);
             let u = if sx > 0.0 { -q.x } else { q.x };
             let r = side.rot() * Quat::from_rotation_z(if sx > 0.0 { a } else { -a });
@@ -332,8 +332,9 @@ pub(super) fn thrust_lever(b: &mut Builder, pv: Vec3, s: f32) {
     // (where the blade meets the bar, a rounded block)
     m.rbox(&SATIN_BLK, gc - Vec3::Y * 0.010, Vec3::new(0.0080, 0.0085, 0.0165), 0.004, Quat::IDENTITY);
     let k = b.add("thrust lever", G_ENGINE, m, Anim::hinge2(Drive::new(Input::Throttle, -0.80).offset(0.14), Drive::new(Input::Reverser, 0.38)), pv, Vec3::X, None);
-    // (The grip's target on the bar's inboard half, clear of the red button.)
-    b.pieces[k].hotspot = Some(Hotspot::wheel(Vec3::new(-s * 0.010, THR_ARM + 0.004, 0.004), 0.020, "throttle_up", "throttle_down"));
+    // (The grip's target on the bar's right half, clear of the red button
+    // and of the captain's line of sight down to the reverse latches.)
+    b.pieces[k].hotspot = Some(Hotspot::wheel(Vec3::new(0.010, THR_ARM + 0.006, 0.004), 0.018, "throttle_up", "throttle_down"));
     // The red A/THR instinctive disconnect pushbutton in the bar's outboard end.
     let bc = gc + Vec3::X * (s * (half + 0.0004));
     let mut r = Mesh::default();
