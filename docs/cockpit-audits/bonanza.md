@@ -77,4 +77,8 @@ All changes are in `src/aircraft/bonanza/cabin.rs`, except one line in a shared 
 
 ## Verification
 
-See the final report of this pass for the commands and results. Screenshots are `before_*.png` and `after_*.png` in the session scratchpad under `shots/bonanza/`.
+- `cargo check --release`: clean.
+- `cargo test --release --bin fablegame -- hotspot bonanza layout_tests geometry_tests`: all pass. These cover the hotspot reachability and pick tests, the Bonanza layout, flight and dimension tests, and the finite-vertex and bounds test. `cockpit_mesh_budget` is new; it prints the cabin's vertex and triangle counts and caps them.
+- `cargo test --release --test shaders`, for the new lamp case.
+- Screenshots from the seat, before and after: views ahead, of the yoke, the quadrant, the left subpanel, the floor and the trim wheel. All controls sit inside the cabin. The new columns are horizontal and come out under the flight instruments, clear of the switch row. The grips first rendered pale in sunlight; they were changed to a dark satin plastic.
+- In-game hover check: the scripted screenshots (`--cursor` pinned on the trim rocker, and on the gear knob as a control) did not show the hover ring for either control, including one this pass did not move. So the scripted-shot method, not the targets, is suspect. **Remaining**: hover over each control from the seat in an interactive session.

@@ -1247,7 +1247,7 @@ const TRIM_WHEEL: Vec3 = Vec3::new(PED[0] - PED[1] - 0.009, -0.31, PANEL_Z + 0.0
 const HUB: Vec3 = Vec3::new(-0.27, 0.065, -0.47);
 const HUB2: Vec3 = Vec3::new(0.27, 0.065, -0.47);
 /// The rubber-grained grips and the wheel's moulded body.
-const GRIP: Mat = mt(mat::RUBBER, 0.035, 0.034, 0.036);
+const GRIP: Mat = mt(mat::PLASTIC, 0.016, 0.016, 0.017);
 const WHEEL_BODY: Mat = mt(mat::PLASTIC, 0.03, 0.03, 0.032);
 
 /// A control wheel and its column. The Beech wheel of the period: two
@@ -1314,7 +1314,7 @@ fn yoke(b: &mut Builder, hub: Vec3, pilot: bool) {
         (rsec(a, d, w) + Vec2::new(a.cos() * d, a.sin() * w)) * 0.5
     };
     let mut y = Mesh::default();
-    sweep(&mut y, &GRIP.pat(pat::KNURL), &pts, Vec3::Z, &sec, 20, true);
+    sweep(&mut y, &GRIP, &pts, Vec3::Z, &sec, 20, true);
     // The hub: a moulded body over the bar, its face plate (the factory
     // emblem's place, left plain here) and the screws that hold it.
     y.rbox(&WHEEL_BODY, c + Vec3::new(0.0, -0.014, 0.004), Vec3::new(0.056, 0.031, 0.021), 0.016, Quat::IDENTITY);
@@ -1444,7 +1444,7 @@ fn controls(b: &mut Builder) {
             0 => {
                 // The throttle: a wide roller across the lever, 34 mm wide.
                 let (r, w) = (0.0145, 0.017);
-                lv.lathe(&KNOB, kc - Vec3::X * w, Vec3::X, &[[0.0, 0.0], [r * 0.82, 0.0], [r * 0.97, 0.0015], [r, 0.004], [r, 2.0 * w - 0.004], [r * 0.97, 2.0 * w - 0.0015], [r * 0.82, 2.0 * w], [0.0, 2.0 * w]], 28, true);
+                lv.lathe(&mt(mat::PLASTIC, 0.012, 0.012, 0.013), kc - Vec3::X * w, Vec3::X, &[[0.0, 0.0], [r * 0.82, 0.0], [r * 0.97, 0.0015], [r, 0.004], [r, 2.0 * w - 0.004], [r * 0.97, 2.0 * w - 0.0015], [r * 0.82, 2.0 * w], [0.0, 2.0 * w]], 28, true);
                 // a ferrule where the blade goes in
                 lv.lathe(&mt(mat::STEEL, 0.6, 0.6, 0.62).x(1.0), kc - d * (r + 0.006), d, &[[0.0055, 0.0], [0.0055, 0.0065], [0.0045, 0.0075]], 12, false);
             }
@@ -1745,6 +1745,24 @@ mod layout_tests {
         assert!(cushion > floor_y(0.10), "front seat cushion bottom {cushion} under the floor {}", floor_y(0.10));
         let sitting = EYE.y - (-0.075);
         assert!(sitting > 0.58 && sitting < 0.80, "eye {sitting} m over the cushion");
+    }
+
+    /// The cockpit stays a sane size for a mesh drawn every frame: the
+    /// detailed controls (wheels, quadrant, switches) within a budget.
+    #[test]
+    fn cockpit_mesh_budget() {
+        let mut b = Builder::default();
+        build(&mut b);
+        let (mut v, mut t, mut cv) = (0usize, 0usize, 0usize);
+        for p in &b.pieces {
+            v += p.mesh.v.len();
+            t += p.mesh.i.len() / 3;
+            if p.anim != Anim::Fixed {
+                cv += p.mesh.v.len();
+            }
+        }
+        println!("bonanza cabin: {} pieces, {v} vertices, {t} triangles; moving controls {cv} vertices", b.pieces.len());
+        assert!(v < 900_000 && cv < 120_000, "cabin {v} vertices, controls {cv}");
     }
 
     /// No part of any seat goes through the lining (and so the skin) where
