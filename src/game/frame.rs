@@ -980,6 +980,7 @@ impl Game {
         let calt = geo::pos_to_lla(cam).2;
         let agl = calt - ground.unwrap_or(0.0);
         // Storms around the camera: the rain falling there, the lightning.
+        let mut cam_fz = 1.0e6f32;
         if in_menu {
             self.cam_rain = 0.0;
             self.cam_hail = 0.0;
@@ -1004,7 +1005,8 @@ impl Game {
                 (snow::Mode::Always, _) | (_, None) => snow::freezing_guess(self.snow, lat_d, self.doy),
                 (_, Some(f)) => f,
             };
-            self.cam_snow = snow::snow_share(calt, fz) as f32;
+            cam_fz = if self.snow == snow::Mode::Off { 1.0e6 } else { fz as f32 };
+            self.cam_snow = if self.snow == snow::Mode::Off { 0.0 } else { snow::snow_share(calt, fz) as f32 };
             let at_ground = self.wx.rain_at(geo::lla_to_pos(clat, clon, gh), 0.0, self.time) * snow::snow_share(gh, fz);
             if self.snow == snow::Mode::Off {
                 self.fresh = snow::Fresh::default();
@@ -1291,7 +1293,7 @@ impl Game {
             let (o, v) = (self.snow_field.off, self.snow_field.rel);
             g.flakes = [o.x as f32, o.y as f32, o.z as f32, self.cam_snow];
             g.flakes_v = [v.x as f32, v.y as f32, v.z as f32, self.cam_blow];
-            g.fresh = [self.fresh_line, self.fresh.k as f32, 0.0, 0.0];
+            g.fresh = [self.fresh_line, self.fresh.k as f32, cam_fz, 0.0];
         }
         if !self.crashed && !in_menu {
             // The aircraft keeps pace with the camera, so its pixels are found

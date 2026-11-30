@@ -222,7 +222,8 @@ pub struct Globals {
     pub flakes: [f32; 4],
     pub flakes_v: [f32; 4],
     /// fresh snow lying where it has snowed (snow.rs `Fresh`): its snow line
-    /// (m), how far it has settled (0..1)
+    /// (m), how far it has settled (0..1), and the freezing level (m, 1e6 when
+    /// snow is off) for separating liquid rain from snow aloft
     pub fresh: [f32; 4],
     /// dynamic snow tracks (snowtrack.rs `SnowTrack::globals`): SW corner of
     /// the active window relative to the camera + side length in m (0 = none);
