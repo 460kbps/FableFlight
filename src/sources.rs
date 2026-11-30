@@ -1123,7 +1123,13 @@ pub fn build_tile(src: &Sources, id: TileId) -> Result<TileData> {
         elev.as_ref().map(|t| t.sample(ox + u * sc, oy + v * sc)).unwrap_or(0.0)
     };
     let mask = match src.vector(did) {
-        Ok(vt) => ground_mask(&vt, ox, oy, sc, id.width_m()),
+        Ok(vt) => {
+            let mut m = ground_mask(&vt, ox, oy, sc, id.width_m());
+            // The polygons and the photo rarely agree to the metre: move the
+            // water's edge to where the photo shows water (coast.rs).
+            crate::coast::fit(&mut m, img.as_raw(), img_size as usize, id.width_m() / MASK as f64);
+            m
+        }
         // No vector data: fall back to "below sea level is ocean".
         Err(_) => {
             let mut m = vec![0u8; MASK * MASK * 4];

@@ -356,6 +356,8 @@ struct WaterPre {
   wclass: f32,
   wdir: vec2f,
   wn: vec2f,
+  // distance to the nearest land (m; G.shore.z when none is near)
+  coast: f32,
 };
 
 fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
@@ -392,7 +394,8 @@ fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
   let ruffle = smoothstep(0.28, 0.72, g1r * 0.65 + g2g * 0.45 - 0.02 + 0.2 * (1.0 - st.z) - 0.3 * calm);
   st.z *= mix(0.3, 1.2, ruffle);
   st.y *= mix(0.8, 1.1, ruffle);
-  let surf = breakers(wc, shore_at(P), wclass, fp, t);
+  let sh = shore_at(P);
+  let surf = breakers(wc, sh, wclass, fp, t);
 
   let xo = ocean_coord(P);
   var lod = vec3f(0.0);
@@ -491,10 +494,10 @@ fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
   let ks = mix(0.5, 0.12, smoothstep(250.0, 2500.0, dist));
   var Rs = reflect(V, normalize(upn + (Nw - upn) * ks));
   Rs = normalize(Rs + upn * max(0.03 - dot(Rs, upn), 0.0));
-  return WaterPre(l, e, n, N, Tx, Ty, cv, refl, Rs, F, ndv, wc, xo, x0, fp, hgt, surf.h, surf.foam, st, lod[0], J01, wd, wclass, wdir, wn);
+  return WaterPre(l, e, n, N, Tx, Ty, cv, refl, Rs, F, ndv, wc, xo, x0, fp, hgt, surf.h, surf.foam, st, lod[0], J01, wd, wclass, wdir, wn, sh.d0);
 }
 
-fn water_post(P: vec3f, V: vec3f, dist: f32, tint: vec3f, wp: WaterPre, ssr_hit: vec4f) -> vec3f {
+fn water_post(P: vec3f, V: vec3f, dist: f32, wp: WaterPre, ssr_hit: vec4f) -> vec3f {
   let plain = G.lite.x < 0.5;
   let l = wp.l;
   let upn = l.upn;
@@ -516,8 +519,17 @@ fn water_post(P: vec3f, V: vec3f, dist: f32, tint: vec3f, wp: WaterPre, ssr_hit:
   var weedy = mix(1.0, 0.82, trop);
   if (wp.wclass > 2.5) { turb = 3.2; body = vec3f(0.045, 0.048, 0.022); weedy = 0.9; }
   else if (wp.wclass > 1.5) { turb = 1.5; body = vec3f(0.012, 0.03, 0.022); weedy = 1.1; }
-  let tl = max(luma(tint), 0.015);
-  body = mix(body, tint / tl * luma(body), 0.4);
+  // The colour is all ours (the satellite photo's sea is a still picture with
+  // its own sun glints, boats and seams): broad patches of clearer and
+  // murkier water, and near the shore the sediment the waves stir up, more
+  // the rougher the sea.
+  let blots = textureSampleLevel(t_noise, s_repeat, vec3f(wp.wc / 4096.0, 0.91), 0.0);
+  turb *= 0.75 + 0.5 * blots.r;
+  body *= 0.85 + 0.3 * blots.g;
+  let stirred = (1.0 - smoothstep(25.0, 420.0, wp.coast)) * (1.0 - smoothstep(5.0, 30.0, wp.wd)) * step(wp.wclass, 1.5);
+  let silt = stirred * (0.4 + 0.12 * min(wind, 15.0));
+  turb += silt * 1.4;
+  body = mix(body, vec3f(0.02, 0.042, 0.03), clamp(silt * 0.35, 0.0, 0.6));
   let ext = vec3f(0.36, 0.052, 0.024) + vec3f(0.22, 0.2, 0.3) * turb;
 
   let Rf = refract(V, wp.N, 0.75);
@@ -526,7 +538,7 @@ fn water_post(P: vec3f, V: vec3f, dist: f32, tint: vec3f, wp: WaterPre, ssr_hit:
   let mu = max(dot(upn, G.sun_dir.xyz), 0.0);
   var under = body * (l.sun * (0.3 + 0.7 * mu) / PI + l.amb) * 3.2 * (vec3f(1.0) - Tv);
   if (plain && luma(Tv) > 0.01) {
-    let bed = mix(vec3f(0.58, 0.51, 0.37), tint * 2.4, 0.4);
+    let bed = vec3f(0.58, 0.51, 0.37);
     let Td = exp(-ext * wp.wd / max(mu, 0.35));
     under += bed * (l.sun * mu * Td / PI + l.amb * Td) * Tv;
   } else if (luma(Tv) > 0.01) {
@@ -546,7 +558,6 @@ fn water_post(P: vec3f, V: vec3f, dist: f32, tint: vec3f, wp: WaterPre, ssr_hit:
       weed = smoothstep(0.52, 0.66, wA.r * weedy) * smoothstep(0.35, 0.6, wB.g + wB.b * 0.4) * smoothstep(0.6, 2.5, wp.wd) * near;
       bed = mix(bed, vec3f(0.02, 0.07, 0.022) * (0.5 + 1.0 * wB.b), weed * 0.92);
     }
-    bed = mix(bed, tint * 2.4, 0.4 * (1.0 - weed));
     var ca = 0.0;
     if (near > 0.0 && wp.wd > 0.1) {
       let c1 = wtex(bp / 6.3 + vec2f(0.03, 0.02) * t, 6.3, wp.fp).b;
@@ -643,18 +654,18 @@ fn water_post(P: vec3f, V: vec3f, dist: f32, tint: vec3f, wp: WaterPre, ssr_hit:
   return max(col, vec3f(0.0));
 }
 
-fn water(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
+fn water(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> vec3f {
   let wp = water_pre(P, V, dist, aux);
   var hit = vec4f(0.0);
   if (G.misc.z > 0.5) { hit = ssr(P, wp.Rs, 0.5); }
-  return water_post(P, V, dist, tint, wp, hit);
+  return water_post(P, V, dist, wp, hit);
 }
 
-fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
+fn water_hiz(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> vec3f {
   let wp = water_pre(P, V, dist, aux);
   var hit = vec4f(0.0);
   if (G.misc.z > 0.5) { hit = ssr_hiz(P, wp.Rs, 0.5); }
-  return water_post(P, V, dist, tint, wp, hit);
+  return water_post(P, V, dist, wp, hit);
 }
 
 // ------------------------------------------------------------ split passes
@@ -764,7 +775,7 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
   let rd = normalize(ray);
   let P = ray / z;
   let dist = length(P);
-  var col = water_hiz(P, rd, dist, c0.rgb / cov, a0 / cov);
+  var col = water_hiz(P, rd, dist, a0 / cov);
   col = apply_ap(col, in.uv, dist);
   return vec4f(clamp(col, vec3f(0.0), vec3f(3000.0)), 1.0);
 }
@@ -803,7 +814,7 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
       if (!done_water) {
         let P = ray / z;
         let dist = length(P);
-        var wc = water(P, rd, dist, c0.rgb / cov, aux);
+        var wc = water(P, rd, dist, aux);
         if (dist > 150.0) {
           let top = ray_sphere(oc, rd, G.planet.w + ATM_H);
           let t0 = max(top.x, 0.0);
@@ -886,7 +897,7 @@ fn composite_sample(in: FsIn, z: f32, c0: vec4f, a0: vec4f, amb: f32) -> vec3f {
     col *= 1.0 - share * (1.0 - textureLoad(t_ao, px, 0).r);
   }
   if (aux.a > 0.996) {
-    col = water(P, rd, dist, col, aux);
+    col = water(P, rd, dist, aux);
   }
   else if (aux.a < -0.01 && G.misc.z > 0.5) {
     let Ng = normalize(aux.xyz);
