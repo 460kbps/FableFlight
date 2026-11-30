@@ -2173,6 +2173,13 @@ fn surface(in: VOut) -> Shaded {
         // (The Blackbird's in red, as the Phantom's.)
         if (kind() == 7u) { emit *= vec3f(1.0, 0.22, 0.12); }
       }
+      if (pt == 0u && kind() == 1u && in.wear > 0.0) {
+        // The 747's knobs, grips and handles (b747/deck.rs `worn`): polished
+        // smooth and greyed by hands where they are held.
+        let w = in.wear * smoothstep(0.3, 0.75, nz(L * 140.0).r);
+        rough = mix(rough, 0.2, w);
+        albedo = mix(albedo, albedo * vec3f(0.82, 0.80, 0.76) + vec3f(0.004), w * 0.55);
+      }
       if (pt == P_LINING && kind() == 1u) {
         // The flight deck's lining: matte, stippled plastic.
         rough = 0.8 + 0.08 * fine.b;
