@@ -3339,7 +3339,7 @@ impl Game {
             "eng_mode" => if p.starter_on || p.cranking { "IGN START" } else { "NORM" }.into(),
             "nd_range_up" => if p.nd_range == 0 { "ZOOM".into() } else { format!("{:.0} NM", ND_RANGES[p.nd_range.min(7) as usize]) },
             "speedbrake" if self.spec.chute.is_none() => if p.speedbrake > 0.0 { t!("game.extended") } else { t!("game.retracted") }.into(),
-            "ap" => on_off(self.ap.on).into(),
+            "ap" | "ap_disc" => on_off(self.ap.on).into(),
             "ap_hdg" | "ap_hdg_right" => format!("HDG {:03.0}°", self.ap.hdg.rem_euclid(360.0)),
             "ap_alt" | "ap_alt_up" => format!("ALT {:.0} ft", self.ap.alt * 3.28084),
             "ap_nav" | "ap_apr" => {
@@ -5048,6 +5048,8 @@ impl Game {
             "landing_lights" => self.plane.landing_lights = !self.plane.landing_lights,
             "ap_vs" if !self.crashed => self.ap_vert(autopilot::Vert::Vs),
             "ap_at" => self.ap_at_toggle(),
+            // (a yoke's AP DISC button, the G650's: off only, never on)
+            "ap_disc" => if self.ap.on { self.ap_toggle() },
             "ap_vs_up" | "ap_vs_down" => self.ap_vs_step(id == "ap_vs_up"),
             "ap_spd_up" | "ap_spd_down" => self.ap_spd_step(id == "ap_spd_up"),
             "fuel_control_l" | "fuel_control_r" | "battery_l" | "battery_r" => self.pair_switch(id),

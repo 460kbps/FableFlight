@@ -945,6 +945,8 @@ pub const MOUSE_ACTIONS: &[&str] = &["prop_up", "prop_down", "cowl_open", "cowl_
     "ap_vs", "ap_vs_up", "ap_vs_down", "ap_at", "ap_spd_up", "ap_spd_down",
     // (a twin jet's L and R fuel control and battery switches: the G650's)
     "fuel_control_l", "fuel_control_r", "battery_l", "battery_r",
+    // (a yoke's AP DISC button: the G650's)
+    "ap_disc",
     // (the A350's ENG MASTER 1/2 levers, BAT 1/2 pushbuttons and ENG MODE selector: the same pairs and the starter)
     "eng_master_1", "eng_master_2", "bat_1", "bat_2", "eng_mode",
     // (the A350's EFIS range selector)
