@@ -187,13 +187,135 @@ fn rwr(p: vec2f, aa: f32) -> f32 {
   return a;
 }
 
+// The Hornet's IFEI (pit.rs: two tall windows either side of its button
+// column, 0.030 x 0.052 m). The left: RPM, TEMP, FF (pph x 100), NOZ, OIL,
+// the labels down the middle between the left and right engines' columns
+// (the simulator runs both engines alike, so both columns read the same).
+fn ifei_eng18(uv: vec2f, aa: f32) -> f32 {
+  let q = uv * vec2f(0.577, 1.0);
+  let P2 = O.params[2];
+  let x = sat((P2.x - 0.62) / 0.38);
+  let ab = burner();
+  let vals = array<f32, 5>(round(70.0 + 30.0 * x + ab * 2.0), round(P2.y + ab * 60.0), round(P2.z * 2.2046 / 100.0 * (1.0 + ab * 2.5)), round(mix(78.0, 4.0, x) + ab * 70.0), round(42.0 + 48.0 * x));
+  let names = array<u32, 5>(S_RPM, S_TEMP, S_FF, S_NOZ, S_OIL);
+  var a = 0.0;
+  for (var i = 0; i < 5; i++) {
+    let y = 0.78 - f32(i) * 0.39;
+    a = max(a, str_at(q, vec2f(0.0, y - 0.12), names[i], 0.075, aa, 0.0));
+    a = max(a, num_at(q, vec2f(-0.07, y + 0.02), vals[i], 0u, 1u, 0.13, aa, 1.0));
+    a = max(a, num_at(q, vec2f(0.53, y + 0.02), vals[i], 0u, 1u, 0.13, aa, 1.0));
+  }
+  return a;
+}
+// The right: total and internal fuel (lb), the bingo setting, the time of day.
+fn ifei_fuel18(uv: vec2f, aa: f32) -> f32 {
+  let q = uv * vec2f(0.577, 1.0);
+  let P4 = O.params[4];
+  let lb = round(O.params[2].w * 2.2046 / 10.0) * 10.0;
+  var a = num_at(q, vec2f(0.38, 0.76), lb, 0u, 1u, 0.15, aa, 1.0);
+  a = max(a, str_at(q, vec2f(0.48, 0.76), S_T, 0.10, aa, 0.0));
+  a = max(a, num_at(q, vec2f(0.38, 0.46), lb, 0u, 1u, 0.15, aa, 1.0));
+  a = max(a, str_at(q, vec2f(0.48, 0.46), S_I, 0.10, aa, 0.0));
+  a = max(a, str_at(q, vec2f(0.0, 0.16), S_BINGO, 0.08, aa, 0.0));
+  a = max(a, num_at(q, vec2f(0.38, -0.08), 3000.0, 0u, 1u, 0.13, aa, 1.0));
+  let t = P4.y;
+  let hh = floor(t / 3600.0) % 24.0;
+  let mm = floor(t / 60.0) % 60.0;
+  let ss = floor(t) % 60.0;
+  let tv = array<f32, 3>(hh, mm, ss);
+  for (var i = 0; i < 3; i++) {
+    let v = tv[i];
+    a = max(a, num_at(q, vec2f(-0.36 + f32(i) * 0.36, -0.68), v, 0u, 2u, 0.12, aa, 0.0));
+  }
+  for (var i = 0; i < 2; i++) {
+    let x = -0.18 + f32(i) * 0.36;
+    a = max(a, max(aa_fill(length(q - vec2f(x, -0.65)) - 0.012, aa), aa_fill(length(q - vec2f(x, -0.71)) - 0.012, aa)));
+  }
+  return a;
+}
+
+// The Hornet's left DDI: the EADI page (A1-F18AC-NFM-000 figure 2-23 and
+// 2.13.4.3, MC OFP 13C and up): the attitude ball, its ground hatched, the
+// pitch scale every 10 degrees across the horizon, the zenith circle and the
+// nadir's crossed circle; airspeed and altitude boxed at the top, the
+// climb rate over the altitude; the turn indicator's boxes under the ball;
+// INS, MENU and STBY (boxed) along the bottom.
+fn ddi_eadi18(p: vec2f, aa: f32) -> f32 {
+  let P0 = O.params[0];
+  let P1 = O.params[1];
+  let pitch = P1.x;
+  let bank = P1.y;
+  let c = vec2f(0.0, 0.02);
+  let R = 0.60;
+  var a = 0.0;
+  let d = p - c;
+  let r = length(d);
+  a = max(a, aa_line(r - R, 0.006, aa));
+  if (r < R) {
+    let q = rot2(d, rad(bank));
+    // the height on the ball of a line `l` degrees up, seen from the front
+    let hy = R * sin(rad(clamp(0.0 - pitch, -90.0, 90.0)));
+    // ground: hatched below the horizon
+    if (q.y < hy && abs(pitch) < 90.0) {
+      a = max(a, aa_line(fract((q.x - q.y) * 14.0) - 0.5, 0.11, aa * 14.0) * 0.8);
+    }
+    a = max(a, aa_line(q.y - hy, 0.006, aa));
+    // the pitch scale: a line square to the horizon, ticked and numbered every 10 degrees
+    for (var i = -9; i <= 9; i++) {
+      let l = f32(i) * 10.0;
+      let e = l - pitch;
+      if (abs(e) >= 89.0) { continue; }
+      let y = R * sin(rad(e));
+      let half = select(0.035, 0.07, i == 0);
+      a = max(a, aa_line(q.y - y, 0.005, aa) * step(abs(q.x), half));
+      if (i != 0) { a = max(a, num_at(q, vec2f(0.055, y + 0.025), abs(l), 0u, 1u, 0.05, aa, -1.0)); }
+    }
+    let ylo = R * sin(rad(clamp(-90.0 - pitch, -89.0, 89.0)));
+    let yhi = R * sin(rad(clamp(90.0 - pitch, -89.0, 89.0)));
+    a = max(a, aa_line(q.x, 0.005, aa) * step(ylo, q.y) * step(q.y, yhi) * step(abs(q.y - hy), 0.42));
+    // zenith and nadir
+    let zy = R * sin(rad(90.0 - pitch));
+    if (90.0 - pitch < 89.0) { a = max(a, aa_line(length(q - vec2f(0.0, zy)) - 0.03, 0.005, aa)); }
+    let ny = R * sin(rad(-90.0 - pitch));
+    if (-90.0 - pitch > -89.0) {
+      let nq = q - vec2f(0.0, ny);
+      a = max(a, aa_line(length(nq) - 0.03, 0.005, aa));
+      a = max(a, max(aa_line(nq.x - nq.y, 0.005, aa), aa_line(nq.x + nq.y, 0.005, aa)) * step(length(nq), 0.03));
+    }
+  }
+  // the aircraft: a fixed waterline symbol in the middle
+  let w = array<vec2f, 6>(vec2f(-0.14, 0.0), vec2f(-0.07, 0.0), vec2f(-0.035, -0.045), vec2f(0.0, 0.0), vec2f(0.035, -0.045), vec2f(0.07, 0.0));
+  for (var i = 0; i < 5; i++) { a = max(a, seg_line(p - c, w[i], w[i + 1], 0.006, aa)); }
+  a = max(a, seg_line(p - c, vec2f(0.07, 0.0), vec2f(0.14, 0.0), 0.006, aa));
+  // airspeed and altitude, the climb rate over the altitude
+  a = max(a, box_line(p, vec2f(-0.58, 0.70), vec2f(0.12, 0.045), 0.004, aa));
+  a = max(a, num_at(p, vec2f(-0.58, 0.70), round(P0.x), 0u, 1u, 0.055, aa, 0.0));
+  a = max(a, box_line(p, vec2f(0.56, 0.70), vec2f(0.14, 0.045), 0.004, aa));
+  a = max(a, num_at(p, vec2f(0.56, 0.70), round(P0.y / 10.0) * 10.0, 0u, 1u, 0.055, aa, 0.0));
+  a = max(a, num_at(p, vec2f(0.69, 0.79), round(P0.z / 10.0) * 10.0, 0u, 1u, 0.045, aa, 1.0));
+  // the turn indicator: three boxes, the lower one sliding under an end one at a standard rate turn
+  for (var i = -1; i <= 1; i++) {
+    a = max(a, box_line(p, vec2f(f32(i) * 0.12, -0.645), vec2f(0.045, 0.022), 0.004, aa));
+  }
+  let tr = clamp(P1.z / 3.0, -1.4, 1.4) * 0.12;
+  a = max(a, box_line(p, vec2f(tr, -0.70), vec2f(0.045, 0.022), 0.004, aa));
+  a = max(a, ddi_labels(p, aa, array<u32, 5>(0u, 0u, 0u, 0u, 0u), array<u32, 5>(S_INS, 0u, S_MENU, 0u, S_STBY),
+                        array<u32, 5>(0u, 0u, 0u, 0u, 0u), array<u32, 5>(0u, 0u, 0u, 0u, 0u)));
+  a = max(a, box_line(p, vec2f(0.75, -0.87), vec2f(0.11, 0.05), 0.004, aa));
+  return a;
+}
+
 fn display18(id: u32, uv: vec2f, px: f32) -> vec3f {
   let aa = max(px * 1.1, 0.004);
   let P2 = O.params[2];
   let P4 = O.params[4];
   let bg = vec3f(0.0, 0.010, 0.004);
   switch id {
-    case 40u: { return mix(bg, G18, ddi_adi(uv, aa)); }
+    case 40u: {
+      // (The Hornet's own EADI page; the Raptor and Blackbird keep ddi_adi.)
+      if (kind() == 2u) { return mix(bg, G18, ddi_eadi18(uv, aa)); }
+      return mix(bg, G18, ddi_adi(uv, aa));
+    }
     case 41u: { return mix(bg, G18, ddi_radar(uv, aa)); }
     case 42u: { return ampcd(uv, aa); }
     case 43u: {
@@ -213,6 +335,8 @@ fn display18(id: u32, uv: vec2f, px: f32) -> vec3f {
     case 49u: { return mix(vec3f(0.0, 0.02, 0.006), LCD18, num_at(uv, vec2f(0.0), 2.0, 0u, 1u, 1.3, aa * 2.0, 0.0)); }
     case 50u: { return mix(vec3f(0.0, 0.02, 0.006), LCD18, str_at(uv, vec2f(0.0), S_M, 1.3, aa * 2.0, 0.0)); }
     case 51u: {
+      // (The Hornet's IFEI windows are taller and narrower: ifei_eng18.)
+      if (kind() == 2u) { return mix(vec3f(0.006), IFEI18, ifei_eng18(uv, aa)); }
       // IFEI, engines: RPM, exhaust temperature, fuel flow (pph x 100), nozzle position, oil pressure.
       let q = uv * vec2f(0.84, 1.0);
       let n1 = P2.x;
@@ -230,6 +354,7 @@ fn display18(id: u32, uv: vec2f, px: f32) -> vec3f {
       return mix(vec3f(0.006), IFEI18, a);
     }
     case 52u: {
+      if (kind() == 2u) { return mix(vec3f(0.006), IFEI18, ifei_fuel18(uv, aa)); }
       // IFEI, fuel: total and internal (lb), the bingo setting, the time of day.
       let q = uv * vec2f(0.84, 1.0);
       let lb = round(P2.w * 2.2046 / 10.0) * 10.0;
@@ -260,75 +385,129 @@ fn display18(id: u32, uv: vec2f, px: f32) -> vec3f {
 
 // ---------------------------------------------------------------- HUD
 
-// The symbology, in degrees from the boresight (x right, y up): conformal
-// pitch ladder and velocity vector, heading along the top, airspeed and
-// altitude in boxes either side of the waterline.
+// The legacy Hornet's NAV master mode symbology (A1-F18AC-NFM-000, figure
+// 2-26 and 2.13.4.8.11), in degrees from the waterline (x right, y up): the
+// 30 degree heading scale on top with its caret; airspeed and altitude boxes
+// whose tops sit on the waterline, the climb rate over the altitude box;
+// angle of attack, Mach and g down the left; the velocity vector, the
+// flight path/pitch ladder turning about it, every 5 degrees, solid above
+// the horizon and dashed below, its lines bent toward the horizon by half
+// their angle with their ends ticked toward it and numbered at both ends;
+// the bank scale at the bottom. Gear down: Mach and g go, the waterline
+// symbol, the AOA bracket and the extended horizon appear. (Only the Hornet
+// draws this: plane.wgsl calls hud18 for kind 2.)
+
+// The pitch ladder at r: the point in the frame centred on the velocity
+// vector and turned with the bank; gamma the flight path angle.
+fn hud_ladder(r: vec2f, gamma: f32, ext: bool, w: f32, aa: f32) -> f32 {
+  var a = 0.0;
+  let ax = abs(r.x);
+  let base = round((r.y + gamma) / 5.0);
+  let xin = 1.9;
+  let xout = 4.8;
+  for (var k = -2; k <= 2; k++) {
+    let L = (base + f32(k)) * 5.0;
+    if (abs(L) > 90.0) { continue; }
+    let y0 = L - gamma;
+    if (abs(L) < 0.1) {
+      a = max(a, aa_line(r.y - y0, w, aa) * step(xin, ax) * step(ax, select(7.0, 10.5, ext)));
+      continue;
+    }
+    let slope = tan(rad(abs(L) * 0.5)) * sign(L);
+    let ly = y0 - slope * (ax - xin);
+    var seg = aa_line(r.y - ly, w, aa) * step(xin, ax) * step(ax, xout);
+    if (L < 0.0) { seg *= step(0.38, fract((ax - xin) / 1.45)); }
+    a = max(a, seg);
+    // The tick at the outer end, toward the horizon, and the number beyond it.
+    let ye = y0 - slope * (xout - xin);
+    let tick = -sign(L) * 0.55;
+    a = max(a, aa_line(ax - xout, w, aa) * step(min(ye, ye + tick), r.y) * step(r.y, max(ye, ye + tick)));
+    a = max(a, num_at(r, vec2f(sign(r.x) * (xout + 0.95), ye + tick * 0.5), abs(L), 0u, 1u, 0.40, aa, 0.0));
+  }
+  return a;
+}
+
+// An alpha, drawn as the HUD draws it: an open loop and two strokes.
+fn hud_alpha(q: vec2f, c: vec2f, w: f32, aa: f32) -> f32 {
+  let p = q - c;
+  let e = length(p / vec2f(0.15, 0.13)) - 1.0;
+  var a = aa_line(e * 0.14, w, aa) * step(p.x, 0.04);
+  a = max(a, seg_line(p, vec2f(0.02, 0.0), vec2f(0.24, 0.17), w, aa));
+  a = max(a, seg_line(p, vec2f(0.02, 0.0), vec2f(0.24, -0.17), w, aa));
+  return a;
+}
+
 fn hud_ink(q: vec2f, aa: f32) -> f32 {
   let P0 = O.params[0];
   let P1 = O.params[1];
   let P3 = O.params[3];
+  let P4 = O.params[4];
   let pitch = P1.x;
   let bank = P1.y;
+  let gear = P4.z > 0.5;
   let w = 0.028;
   var a = 0.0;
   // The velocity vector: where the aircraft is going (flight path angle from
-  // the climb rate and ground speed; the angle of attack is the difference).
+  // the climb rate and ground speed; the angle of attack is the difference),
+  // held within 8 degrees of the optical centre, 4 degrees under the waterline.
   let gamma = degrees(atan2(P0.z / 196.85, max(P3.y, 30.0) * 0.5144));
-  let alpha = clamp((pitch - gamma) / max(cos(rad(bank)), 0.4), -6.0, 20.0);
-  let fpm = vec2f(0.0, -alpha);
+  let alpha = clamp((pitch - gamma) / max(cos(rad(bank)), 0.4), -6.0, 30.0);
+  let fpm = vec2f(0.0, max(-alpha, -12.0));
   let f = q - fpm;
   a = max(a, aa_line(length(f) - 0.45, w, aa));
   a = max(a, seg_line(f, vec2f(0.45, 0.0), vec2f(1.25, 0.0), w, aa));
   a = max(a, seg_line(f, vec2f(-0.45, 0.0), vec2f(-1.25, 0.0), w, aa));
   a = max(a, seg_line(f, vec2f(0.0, 0.45), vec2f(0.0, 0.95), w, aa));
-  // The ladder, centred on the velocity vector, turning with the bank.
-  let r = rot2(q - vec2f(0.0, fpm.y), rad(bank));
-  let v = r.y + fpm.y + pitch;  // pitch angle of this point, near enough
-  let st = round(v / 5.0) * 5.0;
-  let dy = v - st;
-  if (abs(st) < 0.1) {
-    a = max(a, aa_line(dy, w, aa) * step(1.8, abs(r.x)) * step(abs(r.x), 9.0));
-  } else if (abs(r.x) < 6.0) {
-    let dash = select(1.0, step(0.4, fract(abs(r.x) * 1.6)), st < 0.0);
-    a = max(a, aa_line(dy, w, aa) * step(1.8, abs(r.x)) * step(abs(r.x), 4.0) * dash);
-    // The ends bend toward the horizon.
-    let tick = select(-0.5, 0.5, st < 0.0);
-    a = max(a, aa_line(abs(r.x) - 4.0, w, aa) * step(min(0.0, tick), dy) * step(dy, max(0.0, tick)));
-    a = max(a, num_at(vec2f(abs(r.x), r.y), vec2f(4.7, st - pitch - fpm.y + 0.0), abs(st), 0u, 1u, 0.42, aa, 0.0));
+  // The flight path/pitch ladder, turning about the velocity vector.
+  a = max(a, hud_ladder(rot2(f, rad(bank)), pitch + fpm.y, gear, w, aa));
+  if (gear) {
+    // The waterline symbol, and the AOA bracket beside the velocity vector:
+    // centred on it at the optimum 8.1 degrees, lower as the AOA grows.
+    let wl = array<vec2f, 6>(vec2f(-1.1, 0.0), vec2f(-0.55, 0.0), vec2f(-0.28, -0.45), vec2f(0.0, 0.0), vec2f(0.28, -0.45), vec2f(0.55, 0.0));
+    for (var i = 0; i < 5; i++) { a = max(a, seg_line(q, wl[i], wl[i + 1], w, aa)); }
+    a = max(a, seg_line(q, vec2f(0.55, 0.0), vec2f(1.1, 0.0), w, aa));
+    let bc = fpm + vec2f(-1.55, clamp(8.1 - alpha, -6.0, 6.0));
+    a = max(a, seg_line(q, bc + vec2f(0.0, -1.2), bc + vec2f(0.0, 1.2), w, aa));
+    a = max(a, seg_line(q, bc + vec2f(0.0, 1.2), bc + vec2f(0.38, 1.2), w, aa));
+    a = max(a, seg_line(q, bc + vec2f(0.0, -1.2), bc + vec2f(0.38, -1.2), w, aa));
   }
-  // The waterline at the boresight.
-  let wl = array<vec2f, 6>(vec2f(-1.4, 0.0), vec2f(-0.7, 0.0), vec2f(-0.35, -0.45), vec2f(0.0, 0.0), vec2f(0.35, -0.45), vec2f(0.7, 0.0));
-  for (var i = 0; i < 5; i++) { a = max(a, seg_line(q, wl[i], wl[i + 1], w, aa)); }
-  a = max(a, seg_line(q, vec2f(0.7, 0.0), vec2f(1.4, 0.0), w, aa));
-  // Heading scale along the top: a tick every 5 degrees, numbered every 10, the caret under it.
+  // The heading scale: a tick every 5 degrees, longer and numbered (three
+  // digits) every 10, 30 degrees of it in view, the caret under it.
   let hdg = P0.w;
   let hy = 1.25;
-  let s = 0.45;
+  let s = 0.40;
   let hx = q.x / s + hdg;
   let h5 = round(hx / 5.0) * 5.0;
-  if (abs(q.x) < 4.5) {
+  if (abs(q.x) < 6.2) {
     let tall = abs(h5 / 10.0 - round(h5 / 10.0)) < 0.01;
-    a = max(a, aa_line((hx - h5) * s, w, aa) * step(hy, q.y) * step(q.y, hy + select(0.22, 0.4, tall)));
+    a = max(a, aa_line((hx - h5) * s, w, aa) * step(hy, q.y) * step(q.y, hy + select(0.22, 0.42, tall)));
     if (tall) {
       let hv = (h5 + 360.0) % 360.0;
-      a = max(a, num_at(q, vec2f((h5 - hdg) * s, hy + 0.85), round(hv / 10.0), 0u, 2u, 0.42, aa, 0.0));
+      a = max(a, num_at(q, vec2f((h5 - hdg) * s, hy + 0.80), round(hv), 0u, 3u, 0.38, aa, 0.0));
     }
   }
-  a = max(a, seg_line(q, vec2f(0.0, hy - 0.05), vec2f(-0.2, hy - 0.35), w, aa));
-  a = max(a, seg_line(q, vec2f(0.0, hy - 0.05), vec2f(0.2, hy - 0.35), w, aa));
-  // Airspeed and altitude in boxes, Mach and the climb rate under them.
-  a = max(a, box_line(q, vec2f(-4.8, -1.0), vec2f(0.8, 0.34), w, aa));
-  a = max(a, num_at(q, vec2f(-4.8, -1.0), round(P0.x), 0u, 1u, 0.45, aa, 0.0));
-  a = max(a, box_line(q, vec2f(4.8, -1.0), vec2f(1.0, 0.34), w, aa));
-  a = max(a, num_at(q, vec2f(4.8, -1.0), round(P0.y / 10.0) * 10.0, 0u, 1u, 0.45, aa, 0.0));
-  a = max(a, str_at(q, vec2f(-5.4, -2.0), S_M, 0.38, aa, 0.0));
-  a = max(a, num_at(q, vec2f(-4.6, -2.0), P3.x, 2u, 1u, 0.38, aa, 0.0));
-  a = max(a, num_at(q, vec2f(4.8, -2.0), round(P0.z / 10.0) * 10.0, 0u, 1u, 0.38, aa, 0.0));
-  a = max(a, str_at(q, vec2f(-5.4, -2.8), S_G, 0.38, aa, 0.0));
-  a = max(a, num_at(q, vec2f(-4.6, -2.8), 1.0 / max(cos(rad(bank)), 0.15), 1u, 1u, 0.38, aa, 0.0));
-  // Bank angle scale under it all: ticks at 0, 5, 10, 15, 20, 30, 45, the pointer.
-  let bc = vec2f(0.0, 2.0);
-  let br = q - bc;
+  a = max(a, seg_line(q, vec2f(0.0, hy - 0.06), vec2f(-0.2, hy - 0.36), w, aa));
+  a = max(a, seg_line(q, vec2f(0.0, hy - 0.06), vec2f(0.2, hy - 0.36), w, aa));
+  // Airspeed and altitude in boxes with their tops on the waterline, the
+  // climb rate over the altitude.
+  a = max(a, box_line(q, vec2f(-4.8, -0.38), vec2f(0.85, 0.34), w, aa));
+  a = max(a, num_at(q, vec2f(-4.8, -0.38), round(P0.x), 0u, 1u, 0.45, aa, 0.0));
+  a = max(a, box_line(q, vec2f(4.8, -0.38), vec2f(1.05, 0.34), w, aa));
+  a = max(a, num_at(q, vec2f(4.8, -0.38), round(P0.y / 10.0) * 10.0, 0u, 1u, 0.45, aa, 0.0));
+  a = max(a, num_at(q, vec2f(5.7, 0.42), round(P0.z / 10.0) * 10.0, 0u, 1u, 0.36, aa, 1.0));
+  // Angle of attack, Mach and g down the left (Mach and g not with the gear down).
+  let lx = -5.55;
+  a = max(a, hud_alpha(q, vec2f(lx, -1.55), w, aa));
+  a = max(a, num_at(q, vec2f(lx + 0.45, -1.55), alpha, 1u, 1u, 0.36, aa, -1.0));
+  if (!gear) {
+    a = max(a, str_at(q, vec2f(lx, -2.25), S_M, 0.36, aa, 0.0));
+    a = max(a, num_at(q, vec2f(lx + 0.45, -2.25), P3.x, 2u, 1u, 0.36, aa, -1.0));
+    a = max(a, str_at(q, vec2f(lx, -2.95), S_G, 0.36, aa, 0.0));
+    a = max(a, num_at(q, vec2f(lx + 0.45, -2.95), 1.0 / max(cos(rad(bank)), 0.15), 1u, 1u, 0.36, aa, -1.0));
+  }
+  // The bank angle scale at the bottom: ticks at 0, 5, 10, 15, 20, 30, 45, the pointer.
+  let bc2 = vec2f(0.0, 2.0);
+  let br = q - bc2;
   let bl = length(br);
   let ba = atan2(br.x, -br.y) * 57.29578;
   if (bl > 9.6 && bl < 10.3 && abs(ba) < 50.0) {
@@ -338,11 +517,11 @@ fn hud_ink(q: vec2f, aa: f32) -> f32 {
       a = max(a, aa_line((abs(ba) - ticks[i]) * 0.01745 * bl, w, aa) * step(bl, 9.6 + len));
     }
   }
-  let pa = rad(clamp(-bank, -50.0, 50.0));
-  let tip = bc + vec2f(sin(pa), -cos(pa)) * 9.5;
+  let pa = rad(clamp(-bank, -45.0, 45.0));
+  let tip = bc2 + vec2f(sin(pa), -cos(pa)) * 9.5;
   let side = vec2f(cos(pa), sin(pa)) * 0.25;
-  a = max(a, seg_line(q, tip, tip + (tip - bc) * -0.05 + side, w, aa));
-  a = max(a, seg_line(q, tip, tip + (tip - bc) * -0.05 - side, w, aa));
+  a = max(a, seg_line(q, tip, tip + (tip - bc2) * -0.05 + side, w, aa));
+  a = max(a, seg_line(q, tip, tip + (tip - bc2) * -0.05 - side, w, aa));
   return a;
 }
 

@@ -3378,6 +3378,8 @@ impl Game {
             "nav_next" => self.radios.nav.as_ref().map(|s| format!("{} {}", s.freq_text(), s.label())).unwrap_or_else(|| "OFF".into()),
             "adf_next" => self.radios.adf.as_ref().map(|s| format!("{} {}", s.freq_text(), s.label())).unwrap_or_else(|| "OFF".into()),
             "baro_qnh" => format!("{:.0} hPa", self.radios.setting(self.wx.qnh)),
+            // (The Hornet's MASTER ARM switch.)
+            "master_arm" => if self.weapons.armed { "ARM" } else { "SAFE" }.into(),
             _ => return None,
         })
     }
