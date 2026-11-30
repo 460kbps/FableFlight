@@ -1821,8 +1821,8 @@ fn yoke(b: &mut Builder, sx: f32, column: usize) {
     y.rbox(&mt(mat::PAINT, 0.05, 0.05, 0.055), l(0.0, -0.006, 0.0345), Vec3::new(0.039, 0.047, 0.0016), 0.002, rot);
     rect(&mut y, &legend_mat(style::TEXT, sid("GULFSTREAM"), Vec3::new(0.05, 0.05, 0.055)), l(0.0, -0.012, 0.0363), rot * Vec3::X, rot * Vec3::Y, 0.028, 0.0055);
     // The chart clip: a light grey bar across the hub's top, its spring lip in front.
-    y.rbox(&mt(mat::PLASTIC, 0.26, 0.262, 0.265), l(0.0, 0.066, 0.004), Vec3::new(0.050, 0.0055, 0.030), 0.004, rot);
-    y.rbox(&mt(mat::PLASTIC, 0.20, 0.202, 0.205), l(0.0, 0.060, 0.0335), Vec3::new(0.046, 0.0035, 0.0025), 0.0015, rot * Quat::from_rotation_x(0.35));
+    y.rbox(&mt(mat::PLASTIC, 0.15, 0.152, 0.156), l(0.0, 0.066, 0.004), Vec3::new(0.050, 0.0055, 0.030), 0.004, rot);
+    y.rbox(&mt(mat::PLASTIC, 0.12, 0.122, 0.125), l(0.0, 0.060, 0.0335), Vec3::new(0.046, 0.0035, 0.0025), 0.0015, rot * Quat::from_rotation_x(0.35));
     for s in [-1.0f32, 1.0] {
         y.screw(&SCREW_BLACK, l(s * 0.050, -0.058, 0.0345), rot * Vec3::Z, 0.0016, 7.0 + s);
         // The horn: out level from the hub's foot, round the corner and up into the grip.

@@ -441,7 +441,7 @@ fn pfd650(p: vec2f, aa: f32) -> vec3f {
     c = fma650(c, p, 0.40, 0u, 0u, aa);
   }
   if (ap_on) { c = put(c, PV_G, str_at(p, vec2f(0.70, 0.945), S_AP1, 0.052, aa, 0.0)); }
-  if ((fl & 9u) == 9u) { c = put(c, PV_G, str_at(p, vec2f(0.70, 0.865), S_YD, 0.046, aa, 0.0)); }
+  // (No YD annunciation: the fly-by-wire G650 has no yaw damper to engage.)
 
   // ---- HSI
   let hc = vec2f(0.0, -0.98);
