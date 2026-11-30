@@ -7,7 +7,8 @@ use glam::{Mat3, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub const PANEL_Z: f32 = -1.30;
-pub const GEAR_PIVOT: Vec3 = Vec3::new(-0.185, -0.185, PANEL_Z);
+/// The gear lever's pivot in its slot, right of the pilot's control wheel hub (Figure 7-2).
+pub const GEAR_PIVOT: Vec3 = Vec3::new(-0.125, -0.185, PANEL_Z);
 const FLOOR_Y: f32 = -0.585;
 
 /// Instrument ids (vertex `mat.w` on GAUGE); keep in step with plane.wgsl.
