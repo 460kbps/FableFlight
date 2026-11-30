@@ -127,7 +127,7 @@ struct Globals {
   flakes: vec4f,
   flakes_v: vec4f,
   // Fresh snow where it has snowed (snow.rs Fresh): its snow line (m), how
-  // far it has settled 0..1.
+  // far it has settled 0..1, and the freezing level (m, 1e6 when snow is off).
   fresh: vec4f,
   // Dynamic snow tracks (snowtrack.rs, t_snowtrack): SW corner of the active
   // window relative to the camera + side length in m (0 = none); its east axis
@@ -1849,7 +1849,7 @@ fn cloud_density(pp: vec3f, h: f32, cheap: bool) -> f32 {
 // thinner cloud lets through); closed: the deck overhead, for points under it.
 // hq: smooth (cubic B-spline) filtering, for surfaces; the haze marches, which
 // call it many times a pixel, take one bilinear fetch.
-struct CloudSun { vis: f32, closed: f32 };
+struct CloudSun { vis: f32, closed: f32, dir: f32 };
 const CS_RES = 1024.0;
 fn cs_fetch(uv: vec2f, layer: i32, hq: bool) -> vec4f {
   if (!hq) { return textureSampleLevel(t_cshadow, s_clamp, uv, layer, 0.0); }
@@ -1871,7 +1871,7 @@ fn cs_fetch(uv: vec2f, layer: i32, hq: bool) -> vec4f {
        + g1.y * (g0.x * textureSampleLevel(t_cshadow, s_clamp, vec2f(c0.x, c1.y), layer, 0.0) + g1.x * textureSampleLevel(t_cshadow, s_clamp, c1, layer, 0.0));
 }
 fn cloud_sun_at(pc: vec3f, r: f32, h: f32, hq: bool) -> CloudSun {
-  var o = CloudSun(1.0, 0.0);
+  var o = CloudSun(1.0, 0.0, 1.0);
   let base = G.cs[3].x;
   let top = G.cs[3].y;
   if (G.cs[4].w < 0.5 || G.start.x > 0.0 || h >= top) { return o; }
@@ -1911,6 +1911,8 @@ fn cloud_sun_at(pc: vec3f, r: f32, h: f32, hq: bool) -> CloudSun {
   // (The forward-scattered glow fades out under really thick cloud: a storm.)
   o.vis = mix(t + (1.0 - t) * 0.22 / (1.0 + 0.12 * od + 0.01 * od * od), 1.0, fade);
   o.closed = v.w * (1.0 - fade) * (1.0 - smoothstep(base, base + 600.0, h));
+  // Direct un-scattered sunlight only (for optical phenomena like rainbows).
+  o.dir = mix(t, 1.0, fade);
   return o;
 }
 fn cloud_sun(pc: vec3f, hq: bool) -> CloudSun {
