@@ -22,7 +22,7 @@ The front-panel and overhead legends, bezels and switches include representative
 
 | Aircraft | Now clickable | Still not clickable |
 | --- | --- | --- |
-| F/A-18C | Battery switch (right console electrical panel, forward is on), engine crank switch (left console APU panel, held to crank), emergency and parking brake T-handle (lower left panel, inboard of the gear handle) | APU, generators, fuel and avionics switches (decorative) |
+| F/A-18C | Battery switch (middle of the right console's ELEC panel, forward is on), engine crank switch (outboard on the left console's APU panel, held to crank), EMERG/PARK brake handle (bottom of the left vertical console), flap switch (left vertical console), speed brake switch (right throttle grip), MASTER ARM switch (left of the left DDI; it does not move) | APU, generators, fuel, launch bar, hook, wing fold and avionics switches (decorative); see `docs/cockpit-audits/fa18.md` |
 | F-4E, SR-71A, F-22A | Parking brake T-handle beside the gear handle | Battery and engine start switches (use `Insert`, `I` and `O`, or `F4` for an automatic start) |
 | Concorde | Parking brake lever on the pedestal's aft step between the seats | Engine start, fuel and electrical systems, which are the flight engineer's panel (use `F4`) |
 

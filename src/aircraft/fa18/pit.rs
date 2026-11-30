@@ -59,7 +59,7 @@ pub const FLOOR: f32 = 0.16;
 /// Side consoles: height of their tops, inner edge, front and back.
 pub(crate) const CON_Y: f32 = 0.415;
 pub(crate) const CON_X: f32 = 0.235;
-const CON_Z0: f32 = -5.13;
+const CON_Z0: f32 = -5.02;
 const CON_Z1: f32 = -3.80;
 /// The seat reference point: where the back and pan cushions meet.
 pub(crate) const SRP: Vec3 = Vec3::new(0.0, 0.27, -4.42);
@@ -1078,8 +1078,8 @@ fn consoles(m: &mut Mesh, b: &mut Builder) {
     // throttle quadrant with the exterior lights outboard of it, fuel, APU,
     // FCS, communication; right: electrical, environment, interior lights,
     // sensors, KY-58, the map case.
-    let left: [(f32, f32, &str); 7] = [(-5.12, -4.92, "GND PWR"), (-4.92, -4.48, ""), (-4.48, -4.33, "FUEL"), (-4.33, -4.19, "APU"), (-4.19, -4.05, "FCS"), (-4.05, -3.90, "COMM"), (-3.90, -3.81, "")];
-    let right: [(f32, f32, &str); 6] = [(-5.12, -4.97, "ELEC"), (-4.97, -4.78, "ECS"), (-4.78, -4.58, "INTR LT"), (-4.58, -4.36, "SNSR"), (-4.36, -4.16, "KY-58"), (-4.16, -3.81, "")];
+    let left: [(f32, f32, &str); 7] = [(-5.02, -4.92, "GND PWR"), (-4.92, -4.48, ""), (-4.48, -4.33, "FUEL"), (-4.33, -4.19, "APU"), (-4.19, -4.05, "FCS"), (-4.05, -3.90, "COMM"), (-3.90, -3.81, "")];
+    let right: [(f32, f32, &str); 6] = [(-5.02, -4.88, "ELEC"), (-4.88, -4.72, "ECS"), (-4.72, -4.56, "INTR LT"), (-4.56, -4.36, "SNSR"), (-4.36, -4.16, "KY-58"), (-4.16, -3.81, "")];
     let mut seed = 50.0;
     for (s, list) in [(-1.0f32, &left[..]), (1.0, &right[..])] {
         for &(z0, z1, title) in list {
@@ -1123,10 +1123,10 @@ fn consoles(m: &mut Mesh, b: &mut Builder) {
     // (BATT ON forward), and the engine crank switch on the APU panel,
     // outboard on the left console (L, OFF, R; held to crank).
     let deck = Face::new(Vec3::new(0.0, CON_Y, 0.0), Vec3::X, -Vec3::Z);
-    let batt_u = (CON_X + wall_x(-5.045, CON_Y)) * 0.5;
+    let batt_u = (CON_X + wall_x(-4.95, CON_Y)) * 0.5;
     let crank_u = -(wall_x(-4.26, CON_Y) - 0.045);
     for (u, v, name, drive, hot) in [
-        (batt_u, 5.045f32, "battery switch", Drive::new(Input::Master, -0.74).offset(0.74), Hotspot::click(Vec3::ZERO, 0.012, "master")),
+        (batt_u, 4.95f32, "battery switch", Drive::new(Input::Master, -0.74).offset(0.74), Hotspot::click(Vec3::ZERO, 0.012, "master")),
         (crank_u, 4.255, "engine crank switch", Drive::new(Input::Ignition, -0.49).offset(0.74), Hotspot::hold(Vec3::ZERO, 0.012, "starter")),
     ] {
         let sf = deck.sub(u, v, 0.0052);
@@ -1137,7 +1137,7 @@ fn consoles(m: &mut Mesh, b: &mut Builder) {
         let piece = b.add(name, G_ENGINE, sw, Anim::hinge(drive), pivot, sf.ax, None);
         b.pieces[piece].hotspot = Some(Hotspot { at: (sf.n() * 0.0145 + sf.ay * 0.0055).to_array(), ..hot });
     }
-    word(m, &deck.sub(batt_u, 5.045, 0.0043), 0.0, 0.016, 0.0028, "BATT");
+    word(m, &deck.sub(batt_u, 4.95, 0.0043), 0.0, 0.016, 0.0028, "BATT");
     word(m, &deck.sub(crank_u, 4.255, 0.0043), 0.0, 0.016, 0.0026, "CRANK");
     // On the left wall forward: the canopy internal jettison handle, yellow and black, by the hood.
     let lz = -5.13;
