@@ -851,6 +851,11 @@ struct Game {
     turbine_insts: usize,
     balloons_level: Option<graphics::Level>,
     balloon_view: Option<[f64; 4]>,
+    /// scripted camera moves and fixed cameras (cli.rs `CamMove`, `CamFixed`),
+    /// and where the fixed camera in use stands (its index, the spot)
+    cam_moves: Vec<cli::CamMove>,
+    cam_fixed: Vec<cli::CamFixed>,
+    cam_fixed_at: Option<(usize, DVec3)>,
     /// the flown aircraft's shape for bird strikes, and which type it is of
     bird_shape: (&'static str, birds::Shape),
     /// an airport start being prepared: (airport, the airfield if it could be put together, runway, on approach, keep the local time)

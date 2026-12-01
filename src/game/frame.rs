@@ -1014,6 +1014,20 @@ impl Game {
                 dir = if rocket { (at - cam).normalize() } else { (self.plane.pos + u * (1.2 * sz) + self.plane.forward() * (6.0 * sz) - cam).normalize() };
                 upv = if rocket { u } else { (u + self.plane.up() * 0.25).normalize() };
             }
+            // (--cam-fixed: a camera standing by the aircraft's path.)
+            if let Some(k) = self.cam_fixed.iter().position(|c| self.real >= c.t0 && self.real < c.t1) {
+                if self.cam_fixed_at.is_none_or(|(i, _)| i != k) {
+                    let c = self.cam_fixed[k];
+                    let ahead = (self.plane.forward() - u * self.plane.forward().dot(u)).normalize_or_zero();
+                    let right = ahead.cross(u);
+                    self.cam_fixed_at = Some((k, self.plane.centre() + ahead * c.at[0] + right * c.at[1] + u * c.at[2]));
+                }
+                if let Some((_, p)) = self.cam_fixed_at {
+                    cam = p;
+                    dir = (self.plane.centre() - cam).normalize();
+                    upv = cam.normalize();
+                }
+            }
             // (--balloon-view: looking at the nearest balloon instead.)
             if let Some([yaw, pitch, dist, h]) = self.balloon_view {
                 if let Some(b) = self.balloons.list.iter().min_by(|a, b| a.p.distance(self.plane.pos).total_cmp(&b.p.distance(self.plane.pos))) {
@@ -1737,6 +1751,11 @@ impl Game {
         // Scripted shots can pre-position the chase camera for the next capture.
         if let Some((_, _, Some((y, p, d)))) = self.shots.first() {
             (self.cam_yaw, self.cam_pitch, self.cam_dist) = (y.to_radians(), *p, *d);
+        }
+        // ... and scripted moves glide it (the latest begun holds where it ended).
+        if let Some(m) = self.cam_moves.iter().rev().find(|m| self.real >= m.t0) {
+            let (y, p, d) = m.at(self.real);
+            (self.cam_yaw, self.cam_pitch, self.cam_dist) = (y.to_radians(), p, d);
         }
         let had_shots = shot.is_some() && self.shots.is_empty();
         let (skin_slots, skins) = if in_menu { (Vec::new(), Vec::new()) } else { self.destr.skin_draws() };
