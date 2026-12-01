@@ -314,7 +314,8 @@ fn throttle(m: &mut Mesh, x: f32, outboard: bool) -> Vec3 {
 /// slots, OFF, IDLE, MIL and MAX along them, the friction lever.
 fn quadrant(m: &mut Mesh) {
     let (x0, x1) = (THR_X[0] - 0.028, THR_X[1] + 0.025);
-    let (z0, z1) = (thr_slot_z(-THR_TRAVEL * 1.12 + THR_IDLE) - 0.03, thr_slot_z(THR_OFF) + 0.04);
+    // (From the front to the back of the engine control panels either side.)
+    let (z0, z1) = (-5.42f32, -5.10f32);
     let f = Face::new(Vec3::new((x0 + x1) * 0.5, CON_Y + 0.006, (z0 + z1) * 0.5), Vec3::X, -Vec3::Z);
     let (hu, hv) = ((x1 - x0) * 0.5, (z1 - z0) * 0.5);
     let outline = hp::wind(vec![Vec2::new(-hu, -hv), Vec2::new(hu, -hv), Vec2::new(hu, hv), Vec2::new(-hu, hv)], false);

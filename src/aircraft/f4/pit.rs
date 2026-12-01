@@ -304,7 +304,7 @@ fn sub_faces(f: &Face) -> (Face, Face) {
 
 /// A square instrument case (the flight director group's), its round face set in.
 fn case(m: &mut Mesh, f: &Face, u: f32, v: f32, h: f32, r: f32, id: f32, seed: f32) {
-    m.rbox(&BLK, f.at_h(u, v, 0.006), Vec3::new(h, h, 0.006), 0.004, f.rot());
+    m.rbox(&BLK, f.at_h(u, v, 0.0045), Vec3::new(h, h, 0.0045), 0.003, f.rot());
     for (k, (du, dv)) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().enumerate() {
         m.screw(&SCREW_BLACK, f.at_h(u + du * (h - 0.006), v + dv * (h - 0.006), 0.012), f.n(), 0.0019, seed + k as f32);
     }
