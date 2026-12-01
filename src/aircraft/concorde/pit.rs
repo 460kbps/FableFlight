@@ -36,7 +36,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 const LINER: Mat = mt(mat::SATIN, 0.30, 0.31, 0.32).pat(pat::PIT);
 const LINER_DK: Mat = mt(mat::SATIN, 0.12, 0.125, 0.13).pat(pat::PIT);
 const CARPET: Mat = mt(mat::FABRIC, 0.035, 0.038, 0.045).pat(pat::CARPET);
-const CHECK_CLOTH: Mat = mt(mat::FABRIC, 0.16, 0.16, 0.165).pat(pat::MESH);
+const CHECK_CLOTH: Mat = mt(mat::FABRIC, 0.075, 0.075, 0.078).pat(pat::SEAT);
 const SEAT_SIDE: Mat = mt(mat::PLASTIC, 0.045, 0.045, 0.048).pat(pat::SEAT);
 const SEAT_SHELL: Mat = mt(mat::PLASTIC, 0.09, 0.09, 0.095);
 const COLUMN: Mat = mt(mat::SATIN, 0.030, 0.030, 0.032);
@@ -796,9 +796,9 @@ fn overhead(m: &mut Mesh) {
         let u = -0.135 + k as f32 * 0.09;
         let p = f.at_h(u, -0.165, 0.0);
         m.lathe(&PANEL_DK, p, f.n(), &[[0.012, 0.0], [0.012, 0.004], [0.0, 0.005]], 12, false);
-        m.tube(&CHROME, &[p, p + f.n() * 0.030], &|_| 0.0035, 8, false);
-        m.rbox(&mt(mat::PLASTIC, 0.42, 0.03, 0.02), p + f.n() * 0.036, Vec3::new(0.030, 0.008, 0.007), 0.005, f.rot());
-        rect(m, &legend_mat(style::TEXT, sid(["1", "2", "3", "4"][k]), Vec3::new(0.42, 0.03, 0.02)), p + f.n() * 0.0432, f.ax, f.ay, 0.006, 0.006);
+        m.tube(&CHROME, &[p, p + f.n() * 0.016], &|_| 0.0030, 8, false);
+        m.rbox(&mt(mat::PLASTIC, 0.42, 0.03, 0.02), p + f.n() * 0.021, Vec3::new(0.022, 0.006, 0.0055), 0.004, f.rot());
+        rect(m, &legend_mat(style::TEXT, sid(["1", "2", "3", "4"][k]), Vec3::new(0.42, 0.03, 0.02)), p + f.n() * 0.0267, f.ax, f.ay, 0.005, 0.005);
         hp::light(m, &f, u + 0.034, -0.140, 0.008, 0.006, sid("DISCH"), &AMBER_LENS);
     }
     // The strip light down the roof's middle, aft of the side windows.
