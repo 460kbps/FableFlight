@@ -180,6 +180,8 @@ pub const STRINGS: &[&str] = &[
     "MAX REVERSE", "GROUND STOP", "FEATHER", "KNOTS", "TORQUE", "IN LB X 1000", "TIT", "FUEL FLOW", "PPH X 1000", "PSI",
     "GEARBOX OIL", "OIL QTY", "GALS", "COOLER FLAP", "RADIO ALT", "FT X 100", "UTILITY", "BOOSTER", "AUXILIARY", "BRAKES",
     "RUDDER BOOST", "PSI X 1000", "RUDDER TAB", "LBS X 1000", "RAMP/DOOR", "OPEN", "CLOSE",
+    // The Raptor's cockpit and its displays (f22/pit.rs, pit18.wgsl `display22`).
+    "JETT", "MARK", "COM1", "COM2", "STPT", "OTHR", "HUD", "CANOPY JETT", "AB", "TSD", "SMS", "ASD", "DSD", "FTIT", "THRUST", "CHAFF", "FLARE", "SFG", "KCAS", "ICAWS", "BULL",
 ];
 
 /// Index of a string in `STRINGS` (panics if it is missing: a typo in the layout).
