@@ -981,6 +981,32 @@ fn c130_ra_ft(a: f32) -> f32 {
   if (a <= rad(180.0)) { return 500.0 * a / rad(180.0); }
   return 500.0 * exp((a - rad(180.0)) / rad(77.0));
 }
+// The small vernier dial on the C-130H's torquemeter, tachometer and TIT
+// indicator (photograph "USCG Lockheed HC-130H 1704 cockpit 3"): a ring of
+// ten graduations round centre c, radius r, its pointer one turn per main
+// dial step (`turns`, the fraction of a turn). Ink.
+fn c130_sub(uv: vec2f, c: vec2f, r: f32, turns: f32, px: f32) -> f32 {
+  let p = uv - c;
+  let d = length(p);
+  let ring = 1.0 - smoothstep(0.0, px, abs(d - r) - 0.008);
+  let th = ang_of(p);
+  let k = round(th / rad(36.0)) * rad(36.0);
+  let tk = (1.0 - smoothstep(0.0, px, abs(wrapa(th - k)) * d - 0.008)) * smoothstep(r * 0.62 - px, r * 0.62 + px, d) * step(d, r);
+  return max(max(ring, tk), needle(p, turns * 6.2831853, r * 0.85, 0.016, 0.0, px));
+}
+// The C-130H's fuel flow dial (lb/h x 1000) is not linear (same photograph):
+// 1 at about 2 o'clock, 2 at 5, 3 at 7, then 4 to 10 crowded up the left to
+// 10 o'clock. Angle (clockwise from the top) of a reading, and its inverse.
+fn c130_ff_ang(k: f32) -> f32 {
+  if (k <= 1.0) { return rad(60.0) * k; }
+  if (k <= 3.0) { return rad(60.0) + rad(75.0) * (k - 1.0); }
+  return rad(210.0) + rad(90.0) * min(k - 3.0, 7.0) / 7.0;
+}
+fn c130_ff_val(a: f32) -> f32 {
+  if (a <= rad(60.0)) { return a / rad(60.0); }
+  if (a <= rad(210.0)) { return 1.0 + (a - rad(60.0)) / rad(75.0); }
+  return 3.0 + (a - rad(210.0)) / rad(90.0) * 7.0;
+}
 
 // The face of an instrument: rgb albedo, a = how much of it is luminous paint.
 fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
@@ -1024,6 +1050,8 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
   // (The C-130's dials print their name and units: strings from b747::deck::STRINGS, 0 none.)
   var title = 0u; var tpos = vec2f(0.0, -0.32); var units = 0u; var upos = vec2f(0.0, 0.34); var tsz = 0.13;
   let green = vec3f(0.05, 0.4, 0.08);
+  // The lettering's and the needles' colour (the C-130's fuel and oil dials are printed in yellow).
+  var ink_c = vec3f(0.78, 0.78, 0.74); var ndl_c = vec3f(0.82, 0.82, 0.78);
   switch id {
     case 0u: { // airspeed
       a0 = 0.0; a1 = rad(330.0); vmax = 200.0; tn = 40.0; tper = 4.0;
@@ -1460,35 +1488,62 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
     // ---- The C-130H's instruments (aircraft/c130/deck.rs `gauge_id`), all
     // from the one simulated engine (`c130_eng`) and the jet readings
     // game/scene.rs `instruments` sends (row 3.x carries the pitch trim for it).
-    case 40u: { // torquemeter, in-lb x 1000 (T56-A-15: 19,600 the take-off limit)
-      a0 = rad(-150.0); a1 = rad(150.0); vmin = -5.0; vmax = 25.0; tn = 30.0; tper = 5.0;
-      ln = 7.0; lfirst = -5.0; lstep = 5.0; lr = 0.6; lh = 0.16;
-      arcs[0] = vec4f(0.0, 19.6, 0.88, 0.95); arc_col[0] = green;
+    case 40u: { // torquemeter, in-lb x 1000 (T56-A-15: 19,600 the take-off limit), as the HC-130H's:
+      // -5 at 1 o'clock clockwise through 0 at 3 to 25 at 11; no coloured arcs, a red
+      // mark at the limit; the vernier (one turn a thousand) top right.
+      a0 = rad(40.0); a1 = rad(340.0); vmin = -5.0; vmax = 25.0; tn = 30.0; tper = 5.0;
+      ln = 7.0; lfirst = -5.0; lstep = 5.0; lr = 0.62; lh = 0.15;
       redline = 19.6;
-      nd[0] = vec4f(dial(c130_eng().x / 1000.0, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
-      title = S_TORQUE;
+      let tq = c130_eng().x / 1000.0;
+      nd[0] = vec4f(dial(tq, vmin, vmax, a0, a1), 0.86, 0.03, 0.2); nn = 1;
+      ink = max(ink, c130_sub(uv, vec2f(0.30, 0.47), 0.2, fract(tq), px));
+      title = S_TORQUE; tpos = vec2f(0.0, -0.22);
     }
-    case 41u: { // tachometer, percent RPM (100% = 13,820 rpm): the simulated speed, 72% at ground idle (c130_eng)
-      a0 = rad(-150.0); a1 = rad(150.0); vmax = 110.0; tn = 22.0; tper = 2.0;
-      ln = 6.0; lfirst = 0.0; lstep = 20.0; ldiv = 10.0; lr = 0.6; lh = 0.16;
-      arcs[0] = vec4f(98.0, 102.0, 0.86, 0.95); arc_col[0] = green;
+    case 41u: { // tachometer, percent RPM (100% = 13,820 rpm): the simulated speed, 72% at ground idle (c130_eng).
+      // As the HC-130H's: 0 at the top clockwise to 100 at half past nine, the vernier (one
+      // turn ten percent) top left, a red mark at the overspeed limit.
+      a0 = 0.0; a1 = rad(285.0); vmax = 100.0; tn = 50.0; tper = 5.0;
+      ln = 11.0; lfirst = 0.0; lstep = 10.0; lr = 0.63; lh = 0.14;
       redline = 103.5;
-      nd[0] = vec4f(dial(c130_eng().y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
+      let rpm = c130_eng().y;
+      nd[0] = vec4f(a0 + rpm / 100.0 * (a1 - a0), 0.86, 0.03, 0.2); nn = 1;
+      ink = max(ink, c130_sub(uv, vec2f(-0.30, 0.45), 0.19, fract(rpm / 10.0), px));
       title = S_RPM;
     }
-    case 42u: { // turbine inlet temperature, deg C x 100 (1,083 the take-off limit)
-      a0 = rad(-150.0); a1 = rad(150.0); vmax = 1200.0; tn = 24.0; tper = 2.0;
-      ln = 7.0; lfirst = 0.0; lstep = 200.0; ldiv = 100.0; lr = 0.6; lh = 0.16;
-      arcs[0] = vec4f(400.0, 1010.0, 0.88, 0.95); arc_col[0] = green;
+    case 42u: { // turbine inlet temperature, deg C x 100 (1,083 the take-off limit), as the HC-130H's:
+      // 0 at 1 o'clock clockwise to 12 at half past ten, a blue-green band round the
+      // working range, the broad white pointer, the vernier (one turn a hundred) at
+      // the top and the red flag window low (an estimate of its legend: not drawn).
+      a0 = rad(30.0); a1 = rad(315.0); vmax = 1200.0; tn = 24.0; tper = 2.0;
+      ln = 13.0; lfirst = 0.0; lstep = 100.0; ldiv = 100.0; lr = 0.63; lh = 0.14;
+      arcs[0] = vec4f(300.0, 1050.0, 0.79, 0.84); arc_col[0] = vec3f(0.04, 0.42, 0.48);
       redline = 1083.0;
-      nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
-      title = S_TIT;
+      nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.80, 0.055, 0.12); nn = 1;
+      ink = max(ink, c130_sub(uv, vec2f(0.0, 0.46), 0.17, fract(P2.y / 100.0), px));
+      let flag = step(abs(uv.x), 0.11) * step(abs(uv.y + 0.40), 0.045);
+      col += vec3f(0.55, 0.03, 0.02) * flag; cov = max(cov, flag);
+      title = S_TIT; tpos = vec2f(0.0, -0.22);
     }
-    case 43u: { // fuel flow, lb/h x 1000
-      a0 = rad(-150.0); a1 = rad(150.0); vmax = 4.0; tn = 20.0; tper = 5.0;
-      ln = 5.0; lfirst = 0.0; lstep = 1.0; lr = 0.6; lh = 0.17;
-      nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
-      title = S_FUEL_FLOW;
+    case 43u: { // fuel flow, lb/h x 1000, on the HC-130H's non-linear dial (c130_ff_ang), printed in yellow
+      let ff = P2.z * 2.20462 / 1000.0;
+      nd[0] = vec4f(c130_ff_ang(clamp(ff, 0.0, 10.0)), 0.86, 0.035, 0.18); nn = 1;
+      let ta = unwrap(ang_of(q), -0.05);
+      let hv = c130_ff_val(ta);
+      // Graduations every 100 lb/h to 3,000, every 500 on; long at each thousand.
+      var tk = clamp(round(hv * 10.0) / 10.0, 0.0, 3.0);
+      var major = abs(tk - round(tk)) < 0.01;
+      if (hv > 3.0) { tk = clamp(round(hv * 2.0) / 2.0, 3.0, 10.0); major = abs(tk - round(tk)) < 0.01; }
+      let in_scale = step(ta, rad(302.0));
+      let tlen_ = select(0.085, 0.17, major);
+      let tw = select(0.011, 0.022, major);
+      let dd = abs(wrapa(ta - c130_ff_ang(tk))) * r;
+      ink = max(ink, in_scale * smoothstep(0.95 - tlen_ - px, 0.95 - tlen_ + px, r) * smoothstep(0.95 + px, 0.95 - px, r) * (1.0 - smoothstep(tw - px, tw + px, dd)));
+      let lv = clamp(round(hv), 0.0, 10.0);
+      let la = c130_ff_ang(lv);
+      let nc = num_code(u32(lv));
+      if (in_scale > 0.5 || lv < 0.5) { tp = q; tc = vec2f(sin(la), cos(la)) * 0.62; tcode = nc.x; tlen = nc.y; th = 0.15; }
+      title = S_FUEL_FLOW; tpos = vec2f(0.0, 0.2);
+      ink_c = vec3f(0.80, 0.62, 0.22); ndl_c = vec3f(0.85, 0.66, 0.24);
     }
     case 44u, 45u, 46u, 47u, 48u: { // the oil: temperature, pressure, gearbox pressure, quantity; the oil cooler flap
       a0 = rad(-135.0); a1 = rad(135.0); tn = 20.0; tper = 5.0; lr = 0.6; lh = 0.17;
@@ -1499,8 +1554,13 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       if (id == 45u) { vmax = 100.0; ln = 6.0; lstep = 20.0; arcs[0] = vec4f(50.0, 60.0, 0.88, 0.95); redline = 75.0; v = 55.0 * turn * turn; title = S_OIL_PRESS; }
       if (id == 46u) { vmax = 300.0; tn = 30.0; ln = 4.0; lstep = 100.0; ldiv = 100.0; arcs[0] = vec4f(150.0, 250.0, 0.88, 0.95); v = 210.0 * turn * turn; title = S_GEARBOX_OIL; }
       if (id == 47u) { vmax = 12.0; tn = 12.0; tper = 2.0; ln = 7.0; lstep = 2.0; arcs[0] = vec4f(0.0, 4.0, 0.88, 0.95); arc_col[0] = vec3f(0.6, 0.02, 0.01); v = 9.6; title = S_OIL_QTY; }
-      if (id == 48u) { vmax = 100.0; ln = 6.0; lstep = 20.0; ldiv = 10.0; v = e.z * (15.0 + 55.0 * e.w); title = S_COOLER_FLAP; }
+      if (id == 48u) { a0 = rad(190.0); a1 = rad(340.0); vmax = 100.0; tn = 10.0; ln = 2.0; lstep = 50.0; v = e.z * (15.0 + 55.0 * e.w); title = S_COOLER_FLAP; }
       if (id != 47u) { arc_col[0] = green; }
+      // (As in the HC-130H photograph: the gearbox oil and oil quantity dials
+      // carry blue-green bands; the oil dials are printed in yellow.)
+      if (id == 46u) { arc_col[0] = vec3f(0.04, 0.42, 0.48); }
+      if (id == 47u) { arcs[1] = vec4f(4.0, 12.0, 0.90, 0.96); arc_col[1] = vec3f(0.04, 0.42, 0.48); }
+      if (id != 45u) { ink_c = vec3f(0.80, 0.62, 0.22); ndl_c = vec3f(0.85, 0.66, 0.24); }
       nd[0] = vec4f(dial(v, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
     }
     case 49u: { // radar altimeter, ft x 100, on its non-linear dial (c130_ra_ang); the needle stops at 2,500 ft
@@ -1667,8 +1727,8 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
     cov = max(cov, hb);
   }
   var c = mix(bg, col / max(cov, 1e-3), sat(cov));
-  c = mix(c, vec3f(0.78, 0.78, 0.74), ink * (1.0 - cov * 0.5));
-  c = mix(c, vec3f(0.82, 0.82, 0.78), ndl);
+  c = mix(c, ink_c, ink * (1.0 - cov * 0.5));
+  c = mix(c, ndl_c, ndl);
   c *= 1.0 - 0.6 * smoothstep(0.8, 1.0, r) * step(r, 1.01) * select(1.0, 0.0, id == 17u);
   return vec4f(c, max(ink, ndl) * 0.8 + cov * 0.2);
 }
