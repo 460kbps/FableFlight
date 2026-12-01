@@ -92,6 +92,7 @@ mod rain;
 mod storm;
 mod wake;
 mod contrails;
+mod heathaze;
 mod weather;
 mod weapons;
 mod mvt;
@@ -316,6 +317,8 @@ impl Loaded {
             }
             None => (spec.build)(),
         };
+        let mut model = model;
+        heathaze::add(spec, &mut model);
         log::info!("{}: {} pieces, {} vertices, built in {:.0} ms", spec.name, model.pieces.len(), model.pieces.iter().map(|p| p.mesh.v.len()).sum::<usize>(), t0.elapsed().as_secs_f64() * 1000.0);
         crate::progress::step("aircraft");
         model
