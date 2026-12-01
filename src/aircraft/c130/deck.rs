@@ -141,7 +141,7 @@
 //! deck: the switch here is a stand-in. Decorative: the fire handles and
 //! agent discharge, every overhead panel but the battery and start switches,
 //! the autopilot controller (the keys work it), the control wheels' AP
-//! disconnect button and interphone rocker, the synchrophaser, TD
+//! disconnect button (`ap_disc`, the pilot's) and interphone rocker, the synchrophaser, TD
 //! valves, aileron and rudder trim knobs, radios, nav station, the second
 //! pair of rudder pedals' brakes, the nose wheel steering wheel (it turns
 //! with the steering but is not a mouse target: there is no steering
@@ -2117,9 +2117,9 @@ fn columns(b: &mut Builder) {
             }
             let top = |dx: f32, dz: f32| cc + rot * Vec3::new(s * dx, 0.0125, dz);
             if s == sx {
-                // Outboard: the red autopilot disconnect button, aft on the cap (decorative).
+                // Outboard: the red autopilot disconnect button's bezel, aft on
+                // the cap (the button is its own piece below, with its target).
                 y.lathe(&BEZEL, top(-0.002, 0.012), rot * Vec3::Y, &[[0.0072, 0.0], [0.0072, 0.0015], [0.0058, 0.0022], [0.0, 0.0022]], 14, false);
-                y.dome(&RED, top(-0.002, 0.012) + rot * Vec3::Y * 0.0021, rot * Vec3::Y, 0.0056, 0.0038, 14, 0.0);
             } else {
                 // Inboard: the interphone / radio rocker and a small button (decorative).
                 y.rbox(&BEZEL, top(0.0, -0.006), Vec3::new(0.0065, 0.0012, 0.011), 0.001, rot);
@@ -2139,6 +2139,16 @@ fn columns(b: &mut Builder) {
         }
         let ti = b.add("yoke trim switch", G_ENGINE, t, Anim::Fixed, Vec3::ZERO, Vec3::X, Some(yi));
         b.pieces[ti].hotspot = Some(Hotspot::wheel(tc + rot * Vec3::new(0.0, 0.006, 0.0), 0.010, "trim_down", "trim_up"));
+        // The red autopilot disconnect button, aft of the trim switch on the
+        // outboard cap: off only (`ap_disc`), the pilot's live, the copilot's
+        // the same shape. (24 mm aft of the trim switch's target: no overlap.)
+        let ac = l(Vec3::new(sx * (hx + 0.008 - 0.002), 0.100 + 0.0125, zf + 0.006 + 0.012));
+        let mut d = Mesh::default();
+        d.dome(&RED, ac + rot * Vec3::Y * 0.0021, rot * Vec3::Y, 0.0056, 0.0038, 14, 0.0);
+        let di = b.add("ap disc button", G_ENGINE, d, Anim::Fixed, Vec3::ZERO, Vec3::X, Some(yi));
+        if sx < 0.0 {
+            b.pieces[di].hotspot = Some(Hotspot::click(ac + rot * Vec3::Y * 0.005, 0.007, "ap_disc"));
+        }
 
         // Rudder pedals hung from under the panel: a cast arm, the pedal
         // plate with its raised tread, the heel lip; the toe brake is the

@@ -1060,6 +1060,7 @@ fn yokes(b: &mut Builder) {
         let rot = Quat::from_rotation_arc(Vec3::Z, n);
         let at = |a: f32, c: f32, d: f32| hub + rot * Vec3::new(a, c, d);
         let mut y = Mesh::default();
+        let mut ap_btn: Option<(Vec3, Vec3)> = None;
         // The hub: a rounded block, its face plate with four screws.
         y.rbox(&COLUMN, hub, Vec3::new(0.042, 0.032, 0.026), 0.014, rot);
         y.rbox(&mt(mat::SATIN, 0.22, 0.22, 0.23), at(0.0, 0.0, 0.0265), Vec3::new(0.026, 0.018, 0.0015), 0.004, rot);
@@ -1086,14 +1087,24 @@ fn yokes(b: &mut Builder) {
                 for d in [-0.0045f32, 0.0045] {
                     y.rbox(&mt(mat::PLASTIC, 0.02, 0.02, 0.022), g1 - ax * 0.010 + aft * 0.0165 + side * d, Vec3::new(0.0032, 0.0055, 0.0030), 0.0012, Quat::from_mat3(&glam::Mat3::from_cols(side, ax, aft)));
                 }
-                // The autopilot disconnect: red, on the grip's inboard face.
-                y.lathe(&mt(mat::PLASTIC, 0.45, 0.03, 0.02), g1 - ax * 0.030 - side * 0.0165, -side, &[[0.0055, 0.0], [0.0055, 0.002], [0.0045, 0.004], [0.0, 0.0045]], 12, true);
+                // The autopilot disconnect: red, on the grip's inboard face
+                // (its own piece, below, to carry the captain's target).
+                ap_btn = Some((g1 - ax * 0.030 - side * 0.0165, -side));
             } else {
                 // The press-to-transmit, black, on the grip's top front.
                 y.lathe(&mt(mat::PLASTIC, 0.02, 0.02, 0.022), g1 - ax * 0.014 - aft * 0.016, -aft, &[[0.0050, 0.0], [0.0050, 0.003], [0.0, 0.0035]], 10, true);
             }
         }
-        b.add("yoke", G_ENGINE, y, Anim::hinge(Drive::new(Input::Roll, -0.8)), hub, n, Some(ci));
+        let yi = b.add("yoke", G_ENGINE, y, Anim::hinge(Drive::new(Input::Roll, -0.8)), hub, n, Some(ci));
+        if let Some((c, out)) = ap_btn {
+            let mut d = Mesh::default();
+            d.lathe(&mt(mat::PLASTIC, 0.45, 0.03, 0.02), c, out, &[[0.0055, 0.0], [0.0055, 0.002], [0.0045, 0.004], [0.0, 0.0045]], 12, true);
+            let di = b.add("ap disc button", G_ENGINE, d, Anim::Fixed, Vec3::ZERO, Vec3::X, Some(yi));
+            // The captain's is live: off only (`ap_disc`), as on the G650's yoke.
+            if sx < 0.0 {
+                b.pieces[di].hotspot = Some(Hotspot::click(c + out * 0.004, 0.0075, "ap_disc"));
+            }
+        }
     }
 }
 

@@ -26,7 +26,7 @@ All dimensions remain estimates scaled from the photographs against the existing
 | Reheat switches behind the throttles. | Fixed. Decorative, because the simulator has no per-engine reheat state; reheat is the throttle past full or Space. |
 | Reverse levers on the throttles. | Fixed. Each is clickable (`reversers`, hold) and lifts with the reversers. |
 | Overhead fire handles shaped as T-handles, with DISCH lights; the roof strip light. | Fixed |
-| Yoke switches: pitch trim rocker, AP disconnect, PTT. | Fixed. Geometry only; they are not clickable. |
+| Yoke switches: pitch trim rocker, AP disconnect, PTT. | Fixed. The captain's AP disconnect is clickable (`ap_disc`, off only; wired at merge time); the trim rocker and PTT are geometry only. |
 
 ### Unrealistic
 
