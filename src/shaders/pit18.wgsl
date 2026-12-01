@@ -369,3 +369,471 @@ fn pit_mirror(p0: vec3f, r: vec3f, l: Light, ls: vec3f) -> vec3f {
   let n = 0.6 + 0.8 * nz(r * 1.3 + p0 * 0.7).r;
   return (l.amb * (0.012 + 0.035 * down) + l.sun * max(ls.y, 0.0) * 0.025 * down) * n;
 }
+
+// ---------------------------------------------------------------- the F-22A's displays (kind 4)
+
+// The Raptor's six colour LCDs, its ICP windows and its HUD (aircraft/f22/pit.rs
+// `screens`; plane.wgsl sends ids 40-47 here only for kind 4). After the USAF
+// museum's F-22A (its displays showing sample pages) and the public
+// descriptions: black backgrounds; range rings in dark blue; the ownship
+// white; friendly tracks green, other tracks cyan, hostile red, unknown
+// yellow; text white, green and magenta. Formats beyond what photographs
+// show are estimates: the real pages are not public. The tracks, threats
+// and stores shown are a fixed scenario, not simulated sensors.
+
+const BLUE22 = vec3f(0.10, 0.16, 0.95);
+const CYAN22 = vec3f(0.20, 0.85, 1.0);
+const GRN22 = vec3f(0.25, 1.0, 0.30);
+const RED22 = vec3f(1.0, 0.12, 0.08);
+const YEL22 = vec3f(1.0, 0.90, 0.15);
+const MAG22 = vec3f(1.0, 0.25, 0.95);
+const WHT22 = vec3f(0.92, 0.94, 0.95);
+
+// The ownship: a small white aircraft outline pointing up.
+fn own22(p: vec2f, c: vec2f, s: f32, aa: f32) -> f32 {
+  let q = (p - c) / s;
+  var a = seg_line(q, vec2f(0.0, 1.0), vec2f(0.0, -0.9), 0.09, aa / s);
+  a = max(a, seg_line(q, vec2f(-0.85, -0.05), vec2f(0.0, 0.35), 0.09, aa / s));
+  a = max(a, seg_line(q, vec2f(0.85, -0.05), vec2f(0.0, 0.35), 0.09, aa / s));
+  a = max(a, seg_line(q, vec2f(-0.4, -0.9), vec2f(0.4, -0.9), 0.09, aa / s));
+  return a;
+}
+// A track: 0 friendly (a circle), 1 other (a circle with a dot), 2 hostile (a
+// chevron), 3 unknown (a square); a velocity stick toward `dir`.
+fn trk22(p: vec2f, c: vec2f, dir: vec2f, kind: u32, s: f32, aa: f32) -> f32 {
+  let q = p - c;
+  var a = seg_line(q, dir * s, dir * s * 2.6, s * 0.16, aa);
+  switch kind {
+    case 0u: { a = max(a, aa_line(length(q) - s * 0.8, s * 0.16, aa)); }
+    case 1u: { a = max(max(a, aa_line(length(q) - s * 0.8, s * 0.16, aa)), aa_fill(length(q) - s * 0.25, aa)); }
+    case 2u: {
+      let side = vec2f(dir.y, -dir.x);
+      a = max(a, seg_line(q, dir * s, -dir * s * 0.7 + side * s, s * 0.16, aa));
+      a = max(a, seg_line(q, dir * s, -dir * s * 0.7 - side * s, s * 0.16, aa));
+    }
+    default: { a = max(a, box_line(q, vec2f(0.0), vec2f(s * 0.75), s * 0.14, aa)); }
+  }
+  return a;
+}
+// The labels for the keys round a display (white, small): top and bottom rows.
+fn labels22(p: vec2f, aa: f32, top: array<u32, 5>, bot: array<u32, 5>) -> f32 {
+  var a = 0.0;
+  for (var k = 0; k < 5; k++) {
+    let t = f32(k - 2) * 0.40;
+    if (top[k] > 0u) { a = max(a, str_at(p, vec2f(t, 0.90), top[k], 0.065, aa, 0.0)); }
+    if (bot[k] > 0u) { a = max(a, str_at(p, vec2f(t, -0.93), bot[k], 0.065, aa, 0.0)); }
+  }
+  return a;
+}
+// Where the fixed scenario's aircraft are, in nautical miles east and north of
+// the ownship (they fly along with it), which way each points, and its kind.
+fn scen22(i: i32) -> vec4f {
+  switch i {
+    case 0: { return vec4f(-6.0, 52.0, 180.0, 1.0); }
+    case 1: { return vec4f(-2.0, 55.0, 185.0, 1.0); }
+    case 2: { return vec4f(5.0, 40.0, 190.0, 1.0); }
+    case 3: { return vec4f(-30.0, 62.0, 120.0, 2.0); }
+    case 4: { return vec4f(-18.0, -6.0, 0.0, 0.0); }
+    default: { return vec4f(-12.0, -14.0, 0.0, 0.0); }
+  }
+}
+// A scenario point turned heading up (nm right, nm ahead).
+fn rel22(e: vec2f, hdg: f32) -> vec2f {
+  let a0 = rad(-hdg);
+  return vec2f(e.x * cos(a0) + e.y * sin(a0), -e.x * sin(a0) + e.y * cos(a0));
+}
+
+// The PMFD: the tactical situation display, heading up, the ownship low in the middle.
+fn pmfd22(p: vec2f, aa: f32) -> vec3f {
+  let hdg = O.params[0].w;
+  let o = vec2f(0.0, -0.45);
+  let rng = 80.0;
+  let k = 1.15 / rng;
+  var col = vec3f(0.0);
+  let q = p - o;
+  let r = length(q);
+  let ang = atan2(q.x, q.y);
+  // Range arcs at half and full range, the outer one a compass rose.
+  col = put(col, BLUE22, aa_line(r - 0.575, 0.004, aa) * step(-0.45, p.y));
+  col = put(col, BLUE22, aa_line(r - 1.15, 0.004, aa) * step(abs(ang), 1.2));
+  let deg = degrees(ang) + hdg;
+  let d10 = abs(deg / 10.0 - round(deg / 10.0)) * 10.0;
+  col = put(col, BLUE22, aa_line(d10 * 0.01745 * r, 0.004, aa) * step(1.15, r) * step(r, 1.19) * step(abs(ang), 1.2));
+  for (var i = -3; i <= 3; i++) {
+    let h = round(hdg / 30.0) * 30.0 + f32(i) * 30.0;
+    let a0 = rad(h - hdg);
+    if (abs(a0) < 1.15) {
+      let pc = o + vec2f(sin(a0), cos(a0)) * 1.08;
+      col = put(col, BLUE22, num_at(p, pc, (((h % 360.0) + 360.0) % 360.0) / 10.0, 0u, 1u, 0.05, aa, 0.0));
+    }
+  }
+  // The radar's search volume: a white sector, 60 degrees either side, to 60 nm.
+  let rr = 60.0 * k;
+  let edge = max(seg_line(q, vec2f(0.0), vec2f(sin(1.047), cos(1.047)) * rr, 0.004, aa), seg_line(q, vec2f(0.0), vec2f(-sin(1.047), cos(1.047)) * rr, 0.004, aa));
+  col = put(col, WHT22, max(edge, aa_line(r - rr, 0.004, aa) * step(abs(ang), 1.047)) * 0.9);
+  // The route to the steerpoint (magenta), its circle.
+  let sb = rad(35.0 - hdg);
+  let sp = o + vec2f(sin(sb), cos(sb)) * 44.0 * k;
+  col = put(col, MAG22, seg_line(p, o, sp, 0.003, aa) * 0.8);
+  col = put(col, MAG22, aa_line(length(p - sp) - 0.025, 0.004, aa));
+  // The tracks.
+  for (var i = 0; i < 6; i++) {
+    let t = scen22(i);
+    let e = t.xy + vec2f(sin(G.time.x * 0.013 + f32(i)), cos(G.time.x * 0.011 + f32(i))) * 1.5;
+    let c = o + rel22(e, hdg) * k;
+    let dir = vec2f(sin(rad(t.z - hdg)), cos(rad(t.z - hdg)));
+    let kind = u32(t.w);
+    var tc = CYAN22;
+    if (kind == 0u) { tc = GRN22; }
+    if (kind == 2u) { tc = RED22; }
+    col = put(col, tc, trk22(p, c, dir, kind, 0.022, aa));
+  }
+  col = put(col, WHT22, own22(p, o, 0.035, aa));
+  // The cursor, the altitude coverage beside it.
+  let cq = abs(p);
+  col = put(col, WHT22, max(aa_line(p.x, 0.003, aa) * step(0.012, cq.y) * step(cq.y, 0.035), aa_line(p.y, 0.003, aa) * step(0.012, cq.x) * step(cq.x, 0.035)));
+  col = put(col, WHT22, num_at(p, vec2f(-0.05, 0.03), 31.0, 0u, 2u, 0.045, aa, 1.0));
+  col = put(col, WHT22, num_at(p, vec2f(-0.05, -0.03), 24.0, 0u, 2u, 0.045, aa, 1.0));
+  // The heading box, the range by the arc, the bullseye's bearing and range top left.
+  col = put(col, WHT22, box_line(p, vec2f(0.0, 0.80), vec2f(0.075, 0.04), 0.003, aa));
+  col = put(col, WHT22, num_at(p, vec2f(0.0, 0.80), round(hdg) % 360.0, 0u, 3u, 0.05, aa, 0.0));
+  col = put(col, WHT22, num_at(p, vec2f(0.62, 0.66), rng, 0u, 1u, 0.06, aa, 0.0));
+  col = put(col, MAG22, str_at(p, vec2f(-0.86, 0.74), S_BULL, 0.05, aa, -1.0));
+  col = put(col, MAG22, num_at(p, vec2f(-0.56, 0.74), 348.0, 0u, 3u, 0.05, aa, 1.0));
+  col = put(col, MAG22, num_at(p, vec2f(-0.42, 0.74), 111.0, 0u, 1u, 0.05, aa, 1.0));
+  col = put(col, WHT22, labels22(p, aa, array<u32, 5>(S_MENU, S_TSD, 0u, 0u, 0u), array<u32, 5>(S_SMS, S_ENG, S_FUEL, 0u, S_RNG)));
+  return col;
+}
+
+// The left SMFD: the attack format (ASD): the targets ahead and the missile's envelope.
+fn asd22(p: vec2f, aa: f32) -> vec3f {
+  let hdg = O.params[0].w;
+  let o = vec2f(0.0, -0.62);
+  let k = 1.45 / 40.0;
+  var col = vec3f(0.0);
+  let q = p - o;
+  let r = length(q);
+  col = put(col, BLUE22, aa_line(r - 0.725, 0.004, aa) * step(-0.6, p.y));
+  col = put(col, BLUE22, aa_line(r - 1.45, 0.004, aa) * step(abs(atan2(q.x, q.y)), 0.9));
+  // The launch zone: a green circle round the target group.
+  col = put(col, GRN22, aa_line(length(p - vec2f(-0.04, 0.24)) - 0.34, 0.005, aa));
+  for (var i = 0; i < 3; i++) {
+    let t = scen22(i);
+    let c = o + rel22(t.xy, hdg) * 0.6 * k;
+    col = put(col, CYAN22, trk22(p, c, vec2f(sin(rad(t.z - hdg)), cos(rad(t.z - hdg))), 1u, 0.028, aa));
+  }
+  col = put(col, WHT22, own22(p, o, 0.045, aa));
+  // The range scale down the right: the target's range against the missile's.
+  col = put(col, WHT22, box_line(p, vec2f(0.78, -0.05), vec2f(0.025, 0.40), 0.003, aa));
+  col = put(col, GRN22, aa_fill(sd_box(p, vec2f(0.78, -0.25), vec2f(0.015, 0.20)), aa) * 0.8);
+  col = put(col, RED22, aa_line(p.y + 0.30, 0.008, aa) * step(abs(p.x - 0.78), 0.035));
+  col = put(col, WHT22, str_at(p, vec2f(0.86, 0.74), S_40, 0.06, aa, 1.0));
+  col = put(col, GRN22, str_at(p, vec2f(0.0, -0.80), S_AIM_120, 0.055, aa, 0.0));
+  col = put(col, WHT22, labels22(p, aa, array<u32, 5>(S_MENU, S_ASD, 0u, 0u, 0u), array<u32, 5>(S_TSD, 0u, 0u, 0u, 0u)));
+  return col;
+}
+
+// The right SMFD: the defensive format (DSD): the ownship in the middle, a
+// surface threat's ring, the countermeasures left.
+fn dsd22(p: vec2f, aa: f32) -> vec3f {
+  let hdg = O.params[0].w;
+  var col = vec3f(0.0);
+  let r = length(p);
+  col = put(col, BLUE22, aa_line(r - 0.36, 0.004, aa));
+  col = put(col, BLUE22, aa_line(r - 0.72, 0.004, aa));
+  let k = 0.72 / 40.0;
+  let sb = rad(250.0 - hdg);
+  let sc = vec2f(sin(sb), cos(sb)) * 0.55;
+  let dash = step(0.5, fract(atan2(p.y - sc.y, p.x - sc.x) * 6.0));
+  col = put(col, RED22, aa_line(length(p - sc) - 0.22, 0.004, aa) * dash);
+  col = put(col, RED22, aa_line(sd_box(rot2(p - sc, 0.785), vec2f(0.0), vec2f(0.022)), 0.004, aa));
+  for (var i = 0; i < 3; i++) {
+    let t = scen22(i);
+    col = put(col, CYAN22, trk22(p, rel22(t.xy, hdg) * 0.6 * k, vec2f(sin(rad(t.z - hdg)), cos(rad(t.z - hdg))), 1u, 0.024, aa));
+  }
+  col = put(col, WHT22, own22(p, vec2f(0.0), 0.04, aa));
+  col = put(col, WHT22, str_at(p, vec2f(0.86, 0.74), S_40, 0.06, aa, 1.0));
+  let rows = array<u32, 3>(S_CHAFF, S_FLARE, S_PROG);
+  let vals = array<f32, 3>(50.0, 50.0, 10.0);
+  for (var i = 0; i < 3; i++) {
+    let y = -0.58 - f32(i) * 0.085;
+    col = put(col, WHT22, str_at(p, vec2f(0.50, y), rows[i], 0.055, aa, -1.0));
+    col = put(col, WHT22, num_at(p, vec2f(0.88, y), vals[i], 0u, 2u, 0.055, aa, 1.0));
+  }
+  col = put(col, WHT22, labels22(p, aa, array<u32, 5>(S_MENU, S_DSD, 0u, 0u, 0u), array<u32, 5>(S_TSD, 0u, 0u, 0u, 0u)));
+  return col;
+}
+
+// A round engine dial: a green arc with a red end, the pointer, the value boxed under it.
+fn dial22(p: vec2f, c: vec2f, x: f32, v: f32, aa: f32) -> vec3f {
+  let q = p - c;
+  let r = length(q);
+  let a = atan2(q.x, q.y);
+  var col = vec3f(0.0);
+  col = put(col, GRN22, aa_line(r - 0.15, 0.005, aa) * step(-2.2, a) * step(a, 1.6));
+  col = put(col, RED22, aa_line(r - 0.15, 0.007, aa) * step(1.6, a) * step(a, 2.0));
+  let pa = -2.2 + 3.8 * sat(x);
+  col = put(col, WHT22, seg_line(q, vec2f(0.0), vec2f(sin(pa), cos(pa)) * 0.14, 0.006, aa));
+  col = put(col, WHT22, box_line(p, c + vec2f(0.0, -0.20), vec2f(0.085, 0.035), 0.003, aa));
+  col = put(col, WHT22, num_at(p, c + vec2f(0.0, -0.20), v, 0u, 1u, 0.05, aa, 0.0));
+  return col;
+}
+
+// The lower SMFD: the engine page (an estimate in the style of the museum
+// aircraft's green pages): each engine's RPM and FTIT dials, nozzle bar, oil
+// pressure, fuel flow and thrust; the fuel quantity along the bottom.
+fn eng22(p: vec2f, aa: f32) -> vec3f {
+  let P2 = O.params[2];
+  let n1 = P2.x;
+  let ab = burner();
+  let run = sat((n1 - 0.05) * 2.0);
+  let x = sat((n1 - 0.62) / 0.38);
+  var col = vec3f(0.0);
+  col = put(col, GRN22, str_at(p, vec2f(0.0, 0.78), S_ENG, 0.07, aa, 0.0));
+  for (var e = 0; e < 2; e++) {
+    let cx = select(-0.45, 0.45, e == 1);
+    col = put(col, GRN22, str_at(p, vec2f(cx, 0.78), select(S_L, S_R, e == 1), 0.07, aa, 0.0));
+    col = max(col, dial22(p, vec2f(cx, 0.50), n1, round(n1 * 100.0), aa));
+    col = put(col, GRN22, str_at(p, vec2f(cx - 0.21, 0.66), S_RPM, 0.04, aa, -1.0));
+    let ftit = round((P2.y * 1.25 + ab * 60.0) * run);
+    col = max(col, dial22(p, vec2f(cx, 0.08), sat(ftit / 1100.0), ftit, aa));
+    col = put(col, GRN22, str_at(p, vec2f(cx - 0.21, 0.24), S_FTIT, 0.04, aa, -1.0));
+    // The nozzle: a vertical bar, open at idle and in afterburner, yellow in afterburner.
+    let noz = sat(mix(0.7, 0.1, x) * run + ab * 0.8);
+    let bx = cx + select(-0.30, 0.30, e == 1);
+    col = put(col, WHT22, box_line(p, vec2f(bx, 0.27), vec2f(0.022, 0.20), 0.003, aa));
+    col = put(col, select(GRN22, YEL22, ab > 0.5), aa_fill(sd_box(p, vec2f(bx, 0.07 + noz * 0.2), vec2f(0.016, max(noz * 0.2, 0.0))), aa));
+    col = put(col, GRN22, str_at(p, vec2f(bx, 0.01), S_NOZ, 0.035, aa, 0.0));
+    // Oil pressure (psi), fuel flow (pph), thrust (% of military).
+    let ff = round(P2.z * 2.2046 * (1.0 + ab * 2.2) / 10.0) * 10.0;
+    let vals = array<f32, 3>(round((25.0 + 30.0 * x) * run), ff, round(x * 100.0 * run + ab * 35.0));
+    let names = array<u32, 3>(S_OIL, S_FF, S_THRUST);
+    for (var i = 0; i < 3; i++) {
+      let y = -0.22 - f32(i) * 0.10;
+      col = put(col, GRN22, str_at(p, vec2f(cx - 0.32, y), names[i], 0.045, aa, -1.0));
+      col = put(col, WHT22, num_at(p, vec2f(cx + 0.30, y), vals[i], 0u, 1u, 0.05, aa, 1.0));
+    }
+  }
+  // The fuel: total (lb) and the bingo setting.
+  let lb = round(P2.w * 2.2046 / 10.0) * 10.0;
+  col = put(col, GRN22, aa_line(p.y + 0.56, 0.003, aa) * step(abs(p.x), 0.8));
+  col = put(col, GRN22, str_at(p, vec2f(-0.78, -0.66), S_FUEL, 0.05, aa, -1.0));
+  col = put(col, WHT22, num_at(p, vec2f(-0.08, -0.66), lb, 0u, 1u, 0.06, aa, 1.0));
+  col = put(col, GRN22, str_at(p, vec2f(0.12, -0.66), S_BINGO, 0.045, aa, -1.0));
+  col = put(col, WHT22, num_at(p, vec2f(0.78, -0.66), 4000.0, 0u, 1u, 0.05, aa, 1.0));
+  col = put(col, WHT22, labels22(p, aa, array<u32, 5>(S_MENU, S_ENG, 0u, 0u, 0u), array<u32, 5>(S_SMS, S_TSD, S_FUEL, 0u, 0u)));
+  return col;
+}
+
+// The left UFD: communication, navigation and identification (CNI) lines in
+// green over the caution list (warnings red, cautions yellow, from the
+// simulated state).
+fn ufd_l22(p: vec2f, aa: f32) -> vec3f {
+  let q = p * vec2f(0.75, 1.0);
+  var col = vec3f(0.0);
+  let h = 0.095;
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, 0.84), S_COM1, h, aa, -1.0));
+  col = put(col, GRN22, num_at(q, vec2f(0.70, 0.84), 251.0, 2u, 1u, h, aa, 1.0));
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, 0.68), S_COM2, h, aa, -1.0));
+  col = put(col, GRN22, num_at(q, vec2f(0.70, 0.68), 317.5, 2u, 1u, h, aa, 1.0));
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, 0.52), S_TCN, h, aa, -1.0));
+  col = put(col, GRN22, str_at(q, vec2f(0.70, 0.52), S_71X, h, aa, 1.0));
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, 0.36), S_IFF, h, aa, -1.0));
+  col = put(col, GRN22, num_at(q, vec2f(0.70, 0.36), 4000.0, 0u, 4u, h, aa, 1.0));
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, 0.20), S_STPT, h, aa, -1.0));
+  col = put(col, GRN22, num_at(q, vec2f(0.70, 0.20), 1.0, 0u, 1u, h, aa, 1.0));
+  col = put(col, GRN22, aa_line(q.y - 0.09, 0.004, aa) * step(abs(q.x), 0.72));
+  col = put(col, WHT22, str_at(q, vec2f(0.0, -0.01), S_ICAWS, 0.07, aa, 0.0));
+  let flags = u32(G.cockpit[10].y + 0.5);
+  var y = -0.17;
+  if (O.params[2].w < 900.0) { col = put(col, RED22, str_at(q, vec2f(-0.70, y), S_FUEL_LOW, 0.085, aa, -1.0)); y -= 0.15; }
+  if ((flags & 1u) == 0u) { col = put(col, YEL22, str_at(q, vec2f(-0.70, y), S_GEN_OFF, 0.085, aa, -1.0)); y -= 0.15; }
+  if ((flags & 32u) != 0u) { col = put(col, YEL22, str_at(q, vec2f(-0.70, y), S_PARKING_BRAKE, 0.085, aa, -1.0)); y -= 0.15; }
+  if (G.cockpit[9].z > 0.05) { col = put(col, YEL22, str_at(q, vec2f(-0.70, y), S_SPD_BRK, 0.085, aa, -1.0)); y -= 0.15; }
+  if (O.params[4].z < 0.99 && O.params[3].z < 1500.0 && O.params[0].z < -300.0) { col = put(col, RED22, str_at(q, vec2f(-0.70, y), S_GEAR_NOT_DOWN, 0.085, aa, -1.0)); }
+  return col;
+}
+
+// The right UFD: the standby flight group (attitude, airspeed, altitude,
+// heading, Mach) and the fuel quantity under it.
+fn ufd_r22(p: vec2f, aa: f32) -> vec3f {
+  let q = p * vec2f(0.75, 1.0);
+  let P0 = O.params[0];
+  let P1 = O.params[1];
+  var col = vec3f(0.0);
+  let c = vec2f(0.0, 0.30);
+  let a = q - c;
+  if (abs(a.x) < 0.36 && abs(a.y) < 0.36) {
+    let r = rot2(a, rad(P1.y));
+    let k = 0.014;
+    let h = r.y + P1.x * k;
+    col = select(vec3f(0.05, 0.16, 0.45), vec3f(0.30, 0.17, 0.06), h < 0.0);
+    col = put(col, WHT22, aa_line(h, 0.004, aa));
+    for (var i = -2; i <= 2; i++) {
+      if (i == 0) { continue; }
+      col = put(col, WHT22, aa_line(h - f32(i) * 10.0 * k, 0.003, aa) * step(abs(r.x), 0.08));
+    }
+  }
+  col = put(col, YEL22, seg_line(a, vec2f(-0.20, 0.0), vec2f(-0.07, 0.0), 0.008, aa));
+  col = put(col, YEL22, seg_line(a, vec2f(0.20, 0.0), vec2f(0.07, 0.0), 0.008, aa));
+  col = put(col, YEL22, aa_fill(length(a) - 0.015, aa));
+  col = put(col, WHT22, box_line(q, c, vec2f(0.36), 0.003, aa));
+  col = put(col, WHT22, num_at(q, vec2f(-0.70, -0.16), round(P0.x), 0u, 1u, 0.10, aa, -1.0));
+  col = put(col, WHT22, num_at(q, vec2f(0.72, -0.16), round(P0.y / 10.0) * 10.0, 0u, 1u, 0.10, aa, 1.0));
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, -0.30), S_KCAS, 0.065, aa, -1.0));
+  col = put(col, GRN22, str_at(q, vec2f(0.72, -0.30), S_ALT, 0.065, aa, 1.0));
+  col = put(col, WHT22, num_at(q, vec2f(0.0, -0.43), round(P0.w) % 360.0, 0u, 3u, 0.085, aa, 0.0));
+  col = put(col, GRN22, str_at(q, vec2f(0.0, 0.79), S_SFG, 0.07, aa, 0.0));
+  col = put(col, GRN22, aa_line(q.y + 0.56, 0.003, aa) * step(abs(q.x), 0.72));
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, -0.70), S_FUEL, 0.085, aa, -1.0));
+  col = put(col, WHT22, num_at(q, vec2f(0.72, -0.70), round(O.params[2].w * 2.2046 / 10.0) * 10.0, 0u, 1u, 0.10, aa, 1.0));
+  col = put(col, GRN22, str_at(q, vec2f(-0.70, -0.85), S_TOTAL, 0.06, aa, -1.0));
+  col = put(col, GRN22, str_at(q, vec2f(0.35, -0.85), S_M, 0.06, aa, -1.0));
+  col = put(col, WHT22, num_at(q, vec2f(0.72, -0.85), O.params[3].x, 2u, 1u, 0.07, aa, 1.0));
+  return col;
+}
+
+// The ICP's five option windows: the autopilot page, live from the autopilot
+// (a block by each mode engaged).
+fn icp_opt22(p: vec2f, aa: f32) -> vec3f {
+  let q = p * vec2f(1.19, 1.0);
+  let bits = u32(G.cockpit[8].x + 0.5);
+  var a = 0.0;
+  let h = 0.24;
+  let ys = array<f32, 5>(0.80, 0.40, 0.0, -0.40, -0.80);
+  let on = array<bool, 4>((bits & 1u) != 0u, (bits & 32u) != 0u, (bits & 4u) != 0u, (bits & 8u) != 0u);
+  let names = array<u32, 4>(S_A_P, S_ALT_HOLD, S_HDG_SEL, S_NAV);
+  for (var i = 0; i < 4; i++) {
+    a = max(a, str_at(q, vec2f(-0.95, ys[i]), names[i], h, aa * 2.0, -1.0));
+    if (on[i]) { a = max(a, aa_fill(sd_box(q, vec2f(-1.08, ys[i]), vec2f(0.035)), aa * 2.0)); }
+  }
+  a = max(a, str_at(q, vec2f(1.12, ys[0]), select(S_OFF, S_ON, on[0]), h, aa * 2.0, 1.0));
+  a = max(a, num_at(q, vec2f(1.12, ys[1]), round(G.cockpit[8].z / 10.0) * 10.0, 0u, 1u, h, aa * 2.0, 1.0));
+  a = max(a, num_at(q, vec2f(1.12, ys[2]), round(G.cockpit[8].y) % 360.0, 0u, 3u, h, aa * 2.0, 1.0));
+  a = max(a, str_at(q, vec2f(1.12, ys[3]), S_STPT, h, aa * 2.0, 1.0));
+  a = max(a, str_at(q, vec2f(-0.95, ys[4]), S_STPT, h, aa * 2.0, -1.0));
+  a = max(a, num_at(q, vec2f(1.12, ys[4]), 1.0, 0u, 1u, h, aa * 2.0, 1.0));
+  return mix(vec3f(0.0, 0.025, 0.006), GRN22, a);
+}
+
+fn display22(id: u32, uv: vec2f, px: f32) -> vec3f {
+  // Dark without electrical power.
+  if (G.cockpit[2].z < 0.5) { return vec3f(0.0); }
+  let aa = max(px * 1.1, 0.004);
+  switch id {
+    case 40u: { return pmfd22(uv, aa); }
+    case 41u: { return asd22(uv, aa); }
+    case 42u: { return dsd22(uv, aa); }
+    case 43u: { return eng22(uv, aa); }
+    case 44u: { return ufd_l22(uv, aa); }
+    case 45u: { return ufd_r22(uv, aa); }
+    case 46u: { return icp_opt22(uv, aa); }
+    case 47u: {
+      // The scratchpad: COM 1's frequency.
+      let q = uv * vec2f(7.2, 1.0);
+      let a = max(str_at(q, vec2f(-6.6, 0.0), S_COM1, 1.1, aa * 6.0, -1.0), num_at(q, vec2f(6.6, 0.0), 251.0, 2u, 1u, 1.1, aa * 6.0, 1.0));
+      return mix(vec3f(0.0, 0.025, 0.006), GRN22, a);
+    }
+    default: {}
+  }
+  return vec3f(0.0);
+}
+
+// The Raptor's HUD (an estimate: its symbology is not public beyond
+// photographs of the wide-field combiner): the conformal pitch ladder and
+// flight path marker, the boresight cross, heading along the top, airspeed and
+// altitude in boxes, Mach, g and angle of attack under the speed, the climb
+// rate and the radar altitude (when low) under the altitude, the bank scale.
+fn hud22_ink(q: vec2f, aa: f32) -> f32 {
+  let P0 = O.params[0];
+  let P1 = O.params[1];
+  let P3 = O.params[3];
+  let pitch = P1.x;
+  let bank = P1.y;
+  let w = 0.028;
+  var a = 0.0;
+  let gamma = degrees(atan2(P0.z / 196.85, max(P3.y, 30.0) * 0.5144));
+  let alpha = clamp((pitch - gamma) / max(cos(rad(bank)), 0.4), -6.0, 20.0);
+  let fpm = vec2f(0.0, -alpha);
+  let f = q - fpm;
+  a = max(a, aa_line(length(f) - 0.40, w, aa));
+  a = max(a, seg_line(f, vec2f(0.40, 0.0), vec2f(1.1, 0.0), w, aa));
+  a = max(a, seg_line(f, vec2f(-0.40, 0.0), vec2f(-1.1, 0.0), w, aa));
+  a = max(a, seg_line(f, vec2f(0.0, 0.40), vec2f(0.0, 0.85), w, aa));
+  let r = rot2(q - vec2f(0.0, fpm.y), rad(bank));
+  let v = r.y + fpm.y + pitch;
+  let st = round(v / 5.0) * 5.0;
+  let dy = v - st;
+  if (abs(st) < 0.1) {
+    a = max(a, aa_line(dy, w, aa) * step(2.0, abs(r.x)) * step(abs(r.x), 10.0));
+  } else if (abs(r.x) < 6.0) {
+    let dash = select(1.0, step(0.4, fract(abs(r.x) * 1.6)), st < 0.0);
+    a = max(a, aa_line(dy, w, aa) * step(2.0, abs(r.x)) * step(abs(r.x), 4.2) * dash);
+    let tick = select(-0.5, 0.5, st < 0.0);
+    a = max(a, aa_line(abs(r.x) - 4.2, w, aa) * step(min(0.0, tick), dy) * step(dy, max(0.0, tick)));
+    a = max(a, num_at(vec2f(abs(r.x), r.y), vec2f(5.0, st - pitch - fpm.y), abs(st), 0u, 1u, 0.42, aa, 0.0));
+  }
+  a = max(a, max(seg_line(q, vec2f(-0.35, 0.0), vec2f(0.35, 0.0), w, aa), seg_line(q, vec2f(0.0, -0.35), vec2f(0.0, 0.35), w, aa)) * step(0.12, length(q)));
+  let hdg = P0.w;
+  let hy = 7.2;
+  let s = 0.45;
+  let hx = q.x / s + hdg;
+  let h5 = round(hx / 5.0) * 5.0;
+  if (abs(q.x) < 4.5) {
+    let tall = abs(h5 / 10.0 - round(h5 / 10.0)) < 0.01;
+    a = max(a, aa_line((hx - h5) * s, w, aa) * step(hy, q.y) * step(q.y, hy + select(0.22, 0.4, tall)));
+    if (tall) {
+      let hv = (h5 + 360.0) % 360.0;
+      a = max(a, num_at(q, vec2f((h5 - hdg) * s, hy + 0.85), round(hv / 10.0), 0u, 2u, 0.42, aa, 0.0));
+    }
+  }
+  a = max(a, seg_line(q, vec2f(0.0, hy - 0.05), vec2f(-0.2, hy - 0.35), w, aa));
+  a = max(a, seg_line(q, vec2f(0.0, hy - 0.05), vec2f(0.2, hy - 0.35), w, aa));
+  a = max(a, box_line(q, vec2f(-6.0, 1.5), vec2f(0.85, 0.34), w, aa));
+  a = max(a, num_at(q, vec2f(-6.0, 1.5), round(P0.x), 0u, 1u, 0.45, aa, 0.0));
+  a = max(a, box_line(q, vec2f(6.0, 1.5), vec2f(1.05, 0.34), w, aa));
+  a = max(a, num_at(q, vec2f(6.0, 1.5), round(P0.y / 10.0) * 10.0, 0u, 1u, 0.45, aa, 0.0));
+  a = max(a, str_at(q, vec2f(-6.6, 0.6), S_M, 0.36, aa, 0.0));
+  a = max(a, num_at(q, vec2f(-5.8, 0.6), P3.x, 2u, 1u, 0.36, aa, 0.0));
+  a = max(a, str_at(q, vec2f(-6.6, -0.1), S_G, 0.36, aa, 0.0));
+  a = max(a, num_at(q, vec2f(-5.8, -0.1), 1.0 / max(cos(rad(bank)), 0.15), 1u, 1u, 0.36, aa, 0.0));
+  a = max(a, str_at(q, vec2f(-6.8, -0.8), S_AOA, 0.30, aa, 0.0));
+  a = max(a, num_at(q, vec2f(-5.8, -0.8), G.cockpit[10].w * 37.2, 1u, 1u, 0.36, aa, 0.0));
+  a = max(a, num_at(q, vec2f(6.0, 0.6), round(P0.z / 10.0) * 10.0, 0u, 1u, 0.36, aa, 0.0));
+  if (P3.z < 5000.0) {
+    a = max(a, str_at(q, vec2f(5.2, -0.1), S_R, 0.36, aa, 0.0));
+    a = max(a, num_at(q, vec2f(6.2, -0.1), round(P3.z / 10.0) * 10.0, 0u, 1u, 0.36, aa, 0.0));
+  }
+  let bc = vec2f(0.0, 1.0);
+  let br = q - bc;
+  let bl = length(br);
+  let ba = atan2(br.x, -br.y) * 57.29578;
+  if (bl > 9.6 && bl < 10.3 && abs(ba) < 50.0) {
+    let ticks = array<f32, 5>(0.0, 10.0, 20.0, 30.0, 45.0);
+    for (var i = 0; i < 5; i++) {
+      let len = select(0.35, 0.6, i == 0 || i == 3);
+      a = max(a, aa_line((abs(ba) - ticks[i]) * 0.01745 * bl, w, aa) * step(bl, 9.6 + len));
+    }
+  }
+  let pa = rad(clamp(-bank, -50.0, 50.0));
+  let tip = bc + vec2f(sin(pa), -cos(pa)) * 9.5;
+  let side = vec2f(cos(pa), sin(pa)) * 0.25;
+  a = max(a, seg_line(q, tip, tip + (tip - bc) * -0.05 + side, w, aa));
+  a = max(a, seg_line(q, tip, tip + (tip - bc) * -0.05 - side, w, aa));
+  return a;
+}
+
+fn hud22(in: VOut, px: f32) -> vec4f {
+  let V = normalize(in.P);
+  let ml = transpose(mat3x3f(O.model[0].xyz, O.model[1].xyz, O.model[2].xyz));
+  let d = ml * V;
+  let q = vec2f(degrees(atan2(d.x, -d.z)), degrees(atan2(d.y, length(d.xz))));
+  let aa = max(degrees(px / max(length(in.P), 0.05)), 0.002) * 1.3;
+  // (dark without electrical power)
+  let ink = hud22_ink(q, aa) * step(0.5, G.cockpit[2].z);
+  let l = light_at(in.P);
+  let night = 1.0 - smoothstep(-0.08, 0.1, dot(l.upn, G.sun_dir.xyz));
+  let k = G.sun_dir.w * mix(0.16, 0.010, night);
+  let coat = vec3f(0.04, 0.05, 0.03) * l.amb;
+  return vec4f(G18 * ink * k + coat, 0.06);
+}

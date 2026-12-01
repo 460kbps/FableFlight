@@ -2399,6 +2399,12 @@ fn surface(in: VOut) -> Shaded {
         albedo = vec3f(0.010, 0.011, 0.013);
         rough = 0.1;
         ssr = 0.3;
+      } else if (did >= 40u && did < 48u && kind() == 4u && (KIND == 99u || KIND == 4u)) {
+        // The Raptor's colour LCDs and ICP windows (pit18.wgsl `display22`).
+        emit = display22(did, in.uv, duv) * G.sun_dir.w * mix(0.06, 0.009, night);
+        albedo = vec3f(0.010, 0.011, 0.012);
+        rough = 0.1;
+        ssr = 0.3;
       } else if (did >= 40u && (KIND == 99u || KIND == 2u || KIND == 3u || KIND == 4u || KIND == 7u)) {
         // The Hornet's DDIs, AMPCD, UFC windows and IFEI (pit18.wgsl).
         emit = display18(did, in.uv, duv) * G.sun_dir.w * mix(0.06, 0.009, night);
@@ -2839,6 +2845,8 @@ fn tex_glass(in: VOut) -> vec4f {
   // The Hornet's HUD combiner: the symbology, focused at infinity. (The
   // combiner's top is at 1.045; the canopy passes over it from 1.13 up.)
   if (kind() == 2u && in.L.y > 0.86 && in.L.y < 1.06 && abs(in.L.x) < 0.1 && in.L.z > -5.3 && in.L.z < -5.15) { return hud18(in, px); }
+  // The Raptor's (f22/pit.rs HUD_BASE, `F22_HUD`).
+  if (kind() == 4u && abs(in.L.x) < F22_HUD[0] && in.L.y > F22_HUD[1] && in.L.y < F22_HUD[2] && in.L.z > F22_HUD[3] && in.L.z < F22_HUD[4]) { return hud22(in, px); }
   let d = window(in.L);
   let cov = 1.0 - smoothstep(-px, px, d);
   if (cov <= 0.0) { discard; }
