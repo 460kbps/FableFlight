@@ -110,7 +110,7 @@
 //! windows and mode lights); its
 //! header lists what each shows, the sources and what is simplified. The
 //! autopilot and systems state reaches it through `Globals::cockpit` rows
-//! 8-11 (main.rs `cockpit_globals`).
+//! 8-11 (game/scene.rs `cockpit_globals`).
 //!
 //! Body frame (+X right, +Y up, -Z forward); positions are given as drawing
 //! stations (`p(x, d, h)`: m right, m behind the radome's tip, m above the

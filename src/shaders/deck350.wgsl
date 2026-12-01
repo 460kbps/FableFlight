@@ -50,7 +50,7 @@
 // - ECAM (ecam350): the ED (the thrust limit TOGA / CLB and its %; each
 //   engine's THR dial in % of TOGA thrust with the limit and lever marks,
 //   EGT arc with no scale, N1 as a number); the SD with the page the flight
-//   phase calls for (main.rs `a350_globals`: DOOR cold, ENG starting and
+//   phase calls for (game/scene.rs `a350_globals`: DOOR cold, ENG starting and
 //   at take-off power and climbing with slats out, WHEEL taxiing and gear
 //   down, F/CTL with the stick moved on the ground, CRUISE clean; the ECP
 //   keys are decorative); the permanent data (TAT, SAT, ISA; FLT time and
@@ -70,7 +70,7 @@
 // angle of attack and rise in a turn; VLS 1.23 VS1g, alpha-prot and
 // alpha-max a350::LAW's 1.12 and 1.04 VS1g), the configuration, the speed
 // trend, ILS deviations and DME, wind, track and flight path angle, N1,
-// EGT (main.rs estimate), THR (the flight model's thrust over its TOGA
+// EGT (game/scene.rs estimate), THR (the flight model's thrust over its TOGA
 // thrust here), fuel flow and quantity, weight and CG, the gear, brakes
 // and park brake, door 1L, the cabin altitude (scheduled), flight time.
 // Nominal or estimated (not simulated): N2 and N3 (from N1), oil pressure
@@ -86,12 +86,12 @@
 // decorative), BTV / autobrake on the FMA.
 //
 // Globals each reads:
-// - O.params (main.rs `instruments`; the A350's attitude and heading come
+// - O.params (game/scene.rs `instruments`; the A350's attitude and heading come
 //   from its IRS once powered): [0] IAS kt, altitude ft, V/S fpm, heading;
 //   [1] pitch, bank, turn, slip; [2] N1 (fraction), EGT C, fuel flow kg/h an
 //   engine, fuel kg; [3] Mach, GS kt, radio altitude ft, TAT C; [4] throttle,
 //   local time s, gear 0..1, flaps deg; [5] lights (w: landing lights on).
-// - G.cockpit (main.rs `cockpit_globals`, common.wgsl): [0].x the baro
+// - G.cockpit (game/scene.rs `cockpit_globals`, common.wgsl): [0].x the baro
 //   setting (inHg x 100); [2].z the bus powered; [4..7] the nearest VORs
 //   (east, north in 10 NM, z 1 if any); [8] autopilot mode bits (1 AP, 2
 //   A/THR, lateral 4 HDG / 8 NAV / 16 APPR, vertical 32 ALT / 64 V/S / 128
@@ -100,7 +100,7 @@
 //   deg, speed brake lever, spoilers; [10] reversers, flags (1 running, 2
 //   starter, 4 fuel on, 8 powered, 16 on the ground, 32 park brake), toe
 //   brakes, AOA / stall AOA; [11] battery volts, amps, cabin altitude,
-//   speed trend kt / 6 s. The A350's own (main.rs `a350_globals`): [12]
+//   speed trend kt / 6 s. The A350's own (game/scene.rs `a350_globals`): [12]
 //   VLS, V alpha-prot, V alpha-max, VMAX (kt); [13] the characteristic
 //   speed (kt) and which (1 green dot, 2 S, 3 F), the next VFE, the flight
 //   path angle (deg); [14] the FD's pitch and bank commands less the

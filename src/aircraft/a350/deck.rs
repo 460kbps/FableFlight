@@ -153,7 +153,7 @@
 //! chosen by flight phase; the permanent data; the WD), from the FAA report
 //! above (pp. 42-53), photographs P1 and P2 and Aerofly FS's A350 tutorial
 //! screenshots (proportions only). The values come from the simulation
-//! (main.rs `a350_globals`); those the sim does not model (N2 and N3, oil,
+//! (game/scene.rs `a350_globals`); those the sim does not model (N2 and N3, oil,
 //! brake temperatures, rudder trim, the CLB limit, the characteristic
 //! speeds' factors) are nominal or estimated, and deck350.wgsl's header says
 //! which. There is no FMS: no managed (magenta) targets, route or V-speeds;

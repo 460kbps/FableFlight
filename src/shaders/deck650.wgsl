@@ -64,7 +64,7 @@
 // read the same (the sim has one engine state); the MCDU flight plan page is
 // made-up text; text is upper case only (the stroke font has no lower case);
 // attitude and heading come straight from the aircraft's once the bus is
-// powered (main.rs `instruments`: the IRS, without its alignment time or
+// powered (game/scene.rs `instruments`: the IRS, without its alignment time or
 // failure flags).
 //
 // Interface (unchanged from B1):
@@ -77,7 +77,7 @@
 //   HDG, NAV, APPR, BC, ALT, VS, FLCH, VNAV, A/T, PFD CMD).
 // - uv: -1..1 across and up each screen as the pilot sees it; the DUs are
 //   4:3, so `uv * vec2f(4/3, 1)` is square.
-// - Data: O.params (main.rs `instruments`: IAS kt, altitude ft, V/S fpm,
+// - Data: O.params (game/scene.rs `instruments`: IAS kt, altitude ft, V/S fpm,
 //   heading; pitch, bank, turn, slip; N1, ITT, fuel flow kg/h an engine, fuel
 //   kg; Mach, GS, radio altitude ft, TAT; throttle, local time s, gear, flap
 //   deg; lights); G.cockpit rows 0-3 (baro, NAV/ADF, powered) and 8-11 (the

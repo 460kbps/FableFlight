@@ -50,6 +50,7 @@ game.is_for_arcade_mode_settings = "{} is for arcade mode (Settings › General)
 game.ready = "Ready"
 game.aircraft_shaders = "Compiling the aircraft’s shaders: {} of {}  ·  {}:{:02}"
 game.aircraft_shaders_note = "It is not shown until they are ready. The first flight after an update or a graphics change can take a few minutes."
+game.compiling_shaders = "Compiling shaders…"
 game.preparing = "Preparing {} {}…"
 game.no_runway_layout_on_the = "{} {} (no runway layout on the map)"
 game.extended = "extended"

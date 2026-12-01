@@ -57,7 +57,7 @@ pub const SCHEMES: [&str; 8] = ["rainbow", "harlequin", "bands", "chevron", "blo
 /// How many meshes the balloons add to the instanced solids.
 pub const N_MESHES: u32 = (2 * SCHEMES.len() + PARTS.len()) as u32;
 const PARTS: [&str; 11] = ["skirt", "wires sport", "wires large", "rig sport", "rig large", "rig far", "flame", "flag fr", "flag be", "flag ch", "flag de"];
-/// First mesh id of the balloons in the instanced-solid library (main.rs `solids`).
+/// First mesh id of the balloons in the instanced-solid library (game/setup.rs `solids`).
 pub const BASE: u32 = crate::birds::BASE + (crate::birds::Kind::ALL.len() * crate::birds::PIECES.len()) as u32;
 const ENV: u32 = BASE;
 const ENV_FAR: u32 = BASE + SCHEMES.len() as u32;
@@ -178,7 +178,7 @@ pub static SITES: &[Site] = &[
 ];
 
 /// The sun's hour angle at rising (h, local solar time from noon), with the
-/// game's sun (main.rs `sun_dir`) and the usual 0.83° for refraction and the
+/// game's sun (game/scene.rs `sun_dir`) and the usual 0.83° for refraction and the
 /// sun's size; None in polar day or night.
 pub fn half_day(lat_deg: f64, doy: f64) -> Option<f64> {
     let decl = (-23.44f64).to_radians() * (std::f64::consts::TAU * (doy + 10.0) / 365.25).cos();

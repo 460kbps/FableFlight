@@ -97,18 +97,18 @@ struct Globals {
   // camera-relative position + intensity (0 = off); the beam's direction +
   // cosine of its half-angle.
   spot: array<vec4f, 3>,
-  // The flown aircraft's NAV 1 (main.rs `nav_globals`): course needle -1..1
+  // The flown aircraft's NAV 1 (game/scene.rs `nav_globals`): course needle -1..1
   // (+ fly right), glide slope needle -1..1 (+ fly up), OBS (deg), flags (1
   // alive, 2 TO, 4 FROM, 8 glide slope alive).
   nav: vec4f,
-  // Rows 0-7: the Cessna's instruments, radios and navigation plot (main.rs
+  // Rows 0-7: the Cessna's instruments, radios and navigation plot (game/scene.rs
   // cockpit_globals). Rows 8-11, for the glass cockpits (deck650.wgsl): the
   // autopilot (mode bits, heading bug deg, preselected altitude ft, speed kt;
   // V/S target fpm, trim deg, speedbrake lever, spoilers 0..1); reversers,
   // flags (1 running, 2 starter, 4 fuel on, 8 bus powered, 16 on the ground,
   // 32 park brake), toe brakes 0..1, angle of attack / stall angle; battery
   // volts and amps, cabin altitude ft, airspeed trend (kt in 6 s). Rows
-  // 12-21: what only the A350's displays show (main.rs `a350_globals`,
+  // 12-21: what only the A350's displays show (game/scene.rs `a350_globals`,
   // deck350.wgsl's header lists them).
   cockpit: array<vec4f, 22>,
   // Snow lying on the ground (snow.rs `globals`): snow line under the camera
@@ -127,7 +127,7 @@ struct Globals {
   flakes: vec4f,
   flakes_v: vec4f,
   // Fresh snow where it has snowed (snow.rs Fresh): its snow line (m), how
-  // far it has settled 0..1.
+  // far it has settled 0..1, and the freezing level (m, 1e6 when snow is off).
   fresh: vec4f,
   // Dynamic snow tracks (snowtrack.rs, t_snowtrack): SW corner of the active
   // window relative to the camera + side length in m (0 = none); its east axis
@@ -1849,7 +1849,7 @@ fn cloud_density(pp: vec3f, h: f32, cheap: bool) -> f32 {
 // thinner cloud lets through); closed: the deck overhead, for points under it.
 // hq: smooth (cubic B-spline) filtering, for surfaces; the haze marches, which
 // call it many times a pixel, take one bilinear fetch.
-struct CloudSun { vis: f32, closed: f32 };
+struct CloudSun { vis: f32, closed: f32, dir: f32 };
 const CS_RES = 1024.0;
 fn cs_fetch(uv: vec2f, layer: i32, hq: bool) -> vec4f {
   if (!hq) { return textureSampleLevel(t_cshadow, s_clamp, uv, layer, 0.0); }
@@ -1871,7 +1871,7 @@ fn cs_fetch(uv: vec2f, layer: i32, hq: bool) -> vec4f {
        + g1.y * (g0.x * textureSampleLevel(t_cshadow, s_clamp, vec2f(c0.x, c1.y), layer, 0.0) + g1.x * textureSampleLevel(t_cshadow, s_clamp, c1, layer, 0.0));
 }
 fn cloud_sun_at(pc: vec3f, r: f32, h: f32, hq: bool) -> CloudSun {
-  var o = CloudSun(1.0, 0.0);
+  var o = CloudSun(1.0, 0.0, 1.0);
   let base = G.cs[3].x;
   let top = G.cs[3].y;
   if (G.cs[4].w < 0.5 || G.start.x > 0.0 || h >= top) { return o; }
@@ -1911,6 +1911,8 @@ fn cloud_sun_at(pc: vec3f, r: f32, h: f32, hq: bool) -> CloudSun {
   // (The forward-scattered glow fades out under really thick cloud: a storm.)
   o.vis = mix(t + (1.0 - t) * 0.22 / (1.0 + 0.12 * od + 0.01 * od * od), 1.0, fade);
   o.closed = v.w * (1.0 - fade) * (1.0 - smoothstep(base, base + 600.0, h));
+  // Direct un-scattered sunlight only (for optical phenomena like rainbows).
+  o.dir = mix(t, 1.0, fade);
   return o;
 }
 fn cloud_sun(pc: vec3f, hq: bool) -> CloudSun {

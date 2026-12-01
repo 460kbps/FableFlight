@@ -146,7 +146,7 @@
 //! - Flight: tuned against the figures above (see "the book against the
 //!   simulator"). The constant-speed propeller is `Piston::governor`, the
 //!   electric gear and flaps `Spec::electric_actuators` (shared with the
-//!   Cessna). The propeller lever's hover label in main.rs (1800 + 900 x
+//!   Cessna). The propeller lever's hover label in game/hotspots.rs (1800 + 900 x
 //!   lever rpm) matches the governor's range.
 pub mod cabin;
 

@@ -202,7 +202,7 @@ pub struct Globals {
     pub nav: [f32; 4],
     /// Cessna instruments, radio receivers and heading-up navigation plot
     /// (rows 0-7); the autoflight and systems state the glass cockpits show
-    /// (rows 8-11, main.rs `cockpit_globals`, read by deck650.wgsl and deck350.wgsl);
+    /// (rows 8-11, game/scene.rs `cockpit_globals`, read by deck650.wgsl and deck350.wgsl);
     /// rows 12-21 what only the A350's displays show (deck350.wgsl)
     pub cockpit: [[f32; 4]; 22],
     /// snow lying on the ground (snow.rs `globals`): snow line under the
@@ -222,7 +222,8 @@ pub struct Globals {
     pub flakes: [f32; 4],
     pub flakes_v: [f32; 4],
     /// fresh snow lying where it has snowed (snow.rs `Fresh`): its snow line
-    /// (m), how far it has settled (0..1)
+    /// (m), how far it has settled (0..1), and the freezing level (m, 1e6 when
+    /// snow is off) for separating liquid rain from snow aloft
     pub fresh: [f32; 4],
     /// dynamic snow tracks (snowtrack.rs `SnowTrack::globals`): SW corner of
     /// the active window relative to the camera + side length in m (0 = none);
@@ -3837,6 +3838,11 @@ impl Renderer {
     /// on some drivers with a cold cache). None once it is drawn.
     pub fn aircraft_prep(&self) -> Option<AircraftPrep> {
         self.obj_wait.map(|w| w.1)
+    }
+    /// True while a background thread is actively compiling aircraft shaders
+    /// (holding `BIG_COMPILE`). Used to show a subtle indicator on cold caches.
+    pub fn compiling_shaders(&self) -> bool {
+        matches!(BIG_COMPILE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
     }
     /// Which glass objects are on screen, and the pixels the copy of the scene
     /// behind them needs (x0, y0, x1, y1). The whole frame when a window wraps

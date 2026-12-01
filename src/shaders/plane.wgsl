@@ -1105,7 +1105,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       arcs[0] = vec4f(2.0, 3.2, 0.88, 0.95); arc_col[0] = vec3f(0.05, 0.4, 0.08);
       nd[0] = vec4f(dial(3.0, vmin, vmax, a0, a1), 0.84, 0.045, 0.15); nn = 1;
     }
-    // The Phantom's engine instruments (aircraft/f4): a jet's readings, see main.rs `instruments`.
+    // The Phantom's engine instruments (aircraft/f4): a jet's readings, see game/scene.rs `instruments`.
     case 22u: { // engine speed, percent
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 110.0; tn = 22.0; tper = 2.0;
       ln = 6.0; lfirst = 0.0; lstep = 20.0; ldiv = 10.0; lr = 0.60; lh = 0.17;
@@ -1239,7 +1239,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       if (id == 12u) { v = P3.w; vmin = -60.0; vmax = 60.0; g0 = -5.0; g1 = 60.0; }
       if (id == 13u) { v = P4.x; vmin = 3.0; vmax = 7.0; g0 = 4.5; g1 = 5.5; }
       if (id == 16u) { v = P3.z; g0 = 0.5; g1 = 0.8; }
-      // (fuel flow, US gal/h: the Bonanza's, main.rs `cockpit_globals` row 3 w)
+      // (fuel flow, US gal/h: the Bonanza's, game/scene.rs `cockpit_globals` row 3 w)
       if (id == 34u) { v = G.cockpit[3].w; vmax = 30.0; g0 = 6.0; g1 = 27.0; }
       if (id == 18u) { v = select(P3.x * 1.6 + 30.0, G.cockpit[2].x, kind() == 0u || kind() == 10u); vmin = 200.0; vmax = 500.0; g0 = 200.0; g1 = 460.0; }
       // The 172RG's markings (POH figure 2-3): oil temperature green 100-245 F,
@@ -1343,7 +1343,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       }
       hub = false;
     }
-    case 15u: { // VOR / ILS course deviation indicator, on NAV 1 (G.nav, main.rs `nav_globals`)
+    case 15u: { // VOR / ILS course deviation indicator, on NAV 1 (G.nav, game/scene.rs `nav_globals`)
       let nv = G.nav;
       let flags = u32(nv.w + 0.5);
       let live = (flags & 1u) != 0u;
@@ -1428,7 +1428,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
     }
     // ---- The C-130H's instruments (aircraft/c130/deck.rs `gauge_id`), all
     // from the one simulated engine (`c130_eng`) and the jet readings
-    // main.rs `instruments` sends (row 3.x carries the pitch trim for it).
+    // game/scene.rs `instruments` sends (row 3.x carries the pitch trim for it).
     case 40u: { // torquemeter, in-lb x 1000 (T56-A-15: 19,600 the take-off limit)
       a0 = rad(-150.0); a1 = rad(150.0); vmin = -5.0; vmax = 25.0; tn = 30.0; tper = 5.0;
       ln = 7.0; lfirst = -5.0; lstep = 5.0; lr = 0.6; lh = 0.16;
