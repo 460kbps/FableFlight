@@ -116,6 +116,8 @@ pub const STRINGS: &[&str] = &[
     // Concorde's flight deck (concorde/pit.rs).
     "MACH HOLD", "IAS HOLD", "IAS ACQ", "AUTOTHROTTLE", "TRK HDG", "BACK BEAM", "VOR LOC", "HDG HOLD", "TURB", "PITCH HOLD", "AUTOLAND", "MAX CLIMB", "GLIDE", "MAX CRUISE", "VERT SPEED", "ALT ACQ",
     "SPEED SELECT", "ALTITUDE SELECT", "AT1", "AT2", "FD1", "FD2", "AP1", "AP2", "AUTO LAND", "VISOR", "5°", "VISOR/NOSE", "AREA", "REHEAT", "YAW TRIM", "ROLL TRIM", "PITCH TRIM", "DME", "FEET", "THROT", "CG %", "ICOVOL", "STBY NOSE", "STBY GEAR", "TO MON", "BRAKES", "PARK BRAKE", "TCAS", "N1", "N2", "MACH",
+    // The Phantom's cockpit (f4/pit.rs, f4/controls.rs).
+    "APQ-120", "ARI", "CAGE", "CANOPY JETTISON", "DE-ICE", "EMER BRAKE", "ENGINE MASTER", "ENG OIL PRESS", "EXT STORES", "HOOK", "INCREASE", "JETT", "LI", "OUT", "OUT AND DOWN", "OVRHT", "PEDAL ADJUST", "PRIM", "RETICLE", "RI", "SCALE", "SLATS",
     "ALT AUTO", "FIXED PROP", "THR PROP MIX", "COWL FLAPS", "SPARE", "SUCTION", "BOTH", "MIXTURE", "THROTTLE", "IGNITION", "BOOST", "BAT", "FUEL PUMP", "PITOT HT",
     // The G650's flight deck (g650/deck.rs).
     "10", "20", "39", "A/T", "ACRT", "AFT CABIN", "AIL", "ALTITUDE", "ALTN GEAR", "ANTI-ICE HTR", "AP", "APPR", "APU CONTROL", "BATT", "BC",
