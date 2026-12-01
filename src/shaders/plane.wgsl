@@ -1009,7 +1009,254 @@ fn c130_ff_val(a: f32) -> f32 {
 }
 
 // The face of an instrument: rgb albedo, a = how much of it is luminous paint.
+// ---------------------------------------------------------------- the Blackbird's own dials
+
+// (aircraft/sr71/pit/front.rs, gauge ids 80 to 99.) The readings are the
+// instruments' (game/scene.rs): P0 airspeed, altitude, climb, heading; P1
+// pitch, bank; P2 engine speed, EGT, fuel flow, fuel; P3 Mach, groundspeed.
+
+// The standard atmosphere's pressure ratio at a pressure altitude in feet.
+fn sr71_delta(ft: f32) -> f32 {
+  let h = ft * 0.3048;
+  if (h < 11000.0) { return pow(max(1.0 - 2.25577e-5 * h, 0.01), 5.25588); }
+  return 0.22336 * exp(-(h - 11000.0) / 6341.6);
+}
+// Graduations and the nearest number round a dial.
+fn sr71_scale(q: vec2f, px: f32, a0: f32, a1: f32, vmin: f32, vmax: f32, tn: f32, tper: f32, ln: f32, lfirst: f32, lstep: f32, ldiv: f32, lr: f32, lh: f32) -> f32 {
+  var ink = ticks(q, a0, a1, tn, tper, px);
+  if (ln > 0.0) {
+    let ang = unwrap(ang_of(q), min(a0, a1) - 0.3);
+    let x = vmin + (ang - a0) / (a1 - a0) * (vmax - vmin);
+    let k = clamp(round((x - lfirst) / lstep), 0.0, ln - 1.0);
+    let v = lfirst + k * lstep;
+    let a = a0 + (v - vmin) / (vmax - vmin) * (a1 - a0);
+    let nc = num_code(u32(round(abs(v) / ldiv)));
+    ink = max(ink, label_code(q, vec2f(sin(a), cos(a)) * lr, nc.x, nc.y, lh, px));
+  }
+  return ink;
+}
+// `n` figures of v, zero-padded, as label_code packs them (the first in the low nibble).
+fn sr71_figures(v: u32, n: u32) -> u32 {
+  var code = 0u;
+  var x = v;
+  for (var i = 0u; i < n; i++) {
+    code = code | ((x % 10u) << (4u * (n - 1u - i)));
+    x = x / 10u;
+  }
+  return code;
+}
+// A counter in its black window: (inside the window, the figures' ink).
+fn sr71_counter(uv: vec2f, c: vec2f, w: vec2f, code: u32, n: u32, h: f32, px: f32) -> vec2f {
+  let b = abs(uv - c) - w;
+  let inside = 1.0 - smoothstep(-px, px, max(b.x, b.y));
+  return vec2f(inside, label_code(uv, c, code, n, h, px) * inside);
+}
+// Mach as d.dd for label_code (glyph 14 the point).
+fn sr71_mach_code(mach: f32) -> u32 {
+  let m = u32(round(clamp(mach, 0.0, 9.99) * 100.0));
+  return (m / 100u % 10u) | (14u << 4u) | ((m / 10u % 10u) << 8u) | ((m % 10u) << 12u);
+}
+
+fn sr71_gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
+  let P0 = O.params[0];
+  let P1 = O.params[1];
+  let P2 = O.params[2];
+  let P3 = O.params[3];
+  let r = length(uv);
+  let mach = P3.x;
+  // (the engines' pumps: pressure once they turn)
+  let run = smoothstep(0.15, 0.55, P2.x);
+  var bg = vec3f(0.012, 0.012, 0.013);
+  var ink = 0.0;   // white lettering and marks
+  var dk = 0.0;    // black lettering on a light face
+  var ndl = 0.0;   // the needles
+  var col = vec3f(0.0);
+  var cov = 0.0;
+  var hub = true;
+  var round_face = true;
+  let green = vec3f(0.05, 0.4, 0.08);
+  let red = vec3f(0.6, 0.02, 0.01);
+  let orange = vec3f(0.85, 0.45, 0.05);
+  switch id {
+    case 80u: { // triple display indicator: KEAS, pressure altitude, Mach, on counters (uv.x to 0.68)
+      round_face = false; hub = false;
+      bg = vec3f(0.035, 0.035, 0.037);
+      let keas = 661.47 * mach * sqrt(sr71_delta(P0.y));
+      let w1 = sr71_counter(uv, vec2f(0.0, 0.66), vec2f(0.33, 0.13), sr71_figures(u32(round(clamp(keas, 0.0, 999.0))), 3u), 3u, 0.17, px);
+      let w2 = sr71_counter(uv, vec2f(0.0, 0.10), vec2f(0.40, 0.13), sr71_figures(u32(round(clamp(P0.y, 0.0, 99990.0) / 10.0)) * 10u, 5u), 5u, 0.17, px);
+      let w3 = sr71_counter(uv, vec2f(0.0, -0.46), vec2f(0.33, 0.13), sr71_mach_code(mach), 4u, 0.17, px);
+      bg = mix(bg, vec3f(0.004), max(max(w1.x, w2.x), w3.x));
+      ink = max(max(w1.y, w2.y), w3.y);
+      ink = max(ink, str_at(uv, vec2f(0.0, 0.43), S_EAS_KNOTS, 0.10, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.13), S_ALTITUDE_FT, 0.10, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.69), S_MACH, 0.10, px, 0.0));
+    }
+    case 81u: { // compressor inlet pressure, psia: the free stream's total pressure, less the inlet's losses past Mach 1 [est]
+      let rec = 1.0 - 0.07 * pow(max(mach - 1.0, 0.0), 1.3);
+      let pt = 14.696 * sr71_delta(P0.y) * pow(1.0 + 0.2 * mach * mach, 3.5) * rec;
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 0.0, 30.0, 30.0, 5.0, 7.0, 0.0, 5.0, 1.0, 0.6, 0.17);
+      ndl = needle(uv, dial(pt, 0.0, 30.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.36), S_PSIA, 0.13, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, 0.30), S_CIP, 0.13, px, 0.0));
+    }
+    case 82u: { // forward bypass doors, percent open: shut subsonic, opening past Mach 1.4 to hold the shock [est]
+      let v = 35.0 * smoothstep(1.4, 2.2, mach);
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), 0.0, 100.0, 10.0, 2.0, 6.0, 0.0, 20.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(v, 0.0, 100.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_OPEN, 0.14, px, 0.0));
+    }
+    case 83u: { // angle of attack, degrees, on a vertical scale (uv.x to 0.46): pitch less the flight path [est, wings level]
+      round_face = false; hub = false;
+      let gamma = atan2(P0.z / 101.27, max(P3.y, 1.0)) * 57.29578;
+      let alpha = clamp(P1.x - gamma, -5.0, 25.0);
+      let at = -0.80 + (alpha + 5.0) / 30.0 * 1.6;
+      let deg = (uv.y + 0.80) / 1.6 * 30.0 - 5.0;
+      let k = round(deg);
+      let major = abs(k - round(k / 5.0) * 5.0) < 0.5;
+      let d = abs(uv.y - (-0.80 + (k + 5.0) / 30.0 * 1.6));
+      let len = select(0.10, 0.22, major);
+      ink = (1.0 - smoothstep(0.008, 0.008 + px, d)) * step(0.10, uv.x) * step(uv.x, 0.10 + len) * step(abs(uv.y), 0.82);
+      let kn = clamp(round(deg / 5.0), 0.0, 4.0) * 5.0;
+      let nc = num_code(u32(kn));
+      ink = max(ink, label_code(uv, vec2f(-0.14, -0.80 + (kn + 5.0) / 30.0 * 1.6), nc.x, nc.y, 0.14, px));
+      // the pusher's red band, past 12 degrees
+      let band = step(-0.80 + 17.0 / 30.0 * 1.6, uv.y) * step(uv.y, 0.82) * step(0.34, uv.x) * step(uv.x, 0.42);
+      col = red * band;
+      cov = band;
+      // the pointer: a white wedge from the left edge
+      ndl = step(abs(uv.y - at), (uv.x + 0.42) * 0.35) * step(-0.42, uv.x) * step(uv.x, -0.26);
+    }
+    case 84u: { // climb and dive indicator: a drum turning with the pitch, CLIMB light above, DIVE black below
+      hub = false;
+      let hz = -P1.x * 0.03;
+      let up = smoothstep(hz - px, hz + px, uv.y);
+      bg = mix(vec3f(0.03), vec3f(0.55, 0.55, 0.52), up);
+      let deg = (uv.y - hz) / 0.03;
+      let k = round(deg / 5.0) * 5.0;
+      let d = abs(uv.y - hz - k * 0.03);
+      let w = select(0.12, 0.24, abs(k - round(k / 10.0) * 10.0) < 0.5);
+      let mark = (1.0 - smoothstep(0.009, 0.009 + px, d)) * step(abs(uv.x), w) * step(2.5, abs(k)) * step(0.5, abs(abs(k) - 15.0)) * step(0.5, abs(abs(k) - 20.0));
+      let line = 1.0 - smoothstep(0.0, px * 1.5, abs(uv.y - hz) - 0.012);
+      let k10 = round(deg / 10.0) * 10.0;
+      let nc = num_code(u32(abs(k10) / 10.0));
+      let num = label_code(uv, vec2f(0.40, hz + k10 * 0.03), nc.x, nc.y, 0.12, px) * step(5.0, abs(k10));
+      let words = str_at(uv, vec2f(0.0, hz + 0.525), S_CLIMB, 0.12, px, 0.0) + str_at(uv, vec2f(0.0, hz - 0.525), S_DIVE, 0.12, px, 0.0);
+      let all = max(max(mark, num), max(line, sat(words)));
+      dk = all * up;
+      ink = all * (1.0 - up);
+      // the fixed aircraft: a W across the middle and a dot, orange
+      let wing = (1.0 - smoothstep(0.0, px, abs(uv.y + abs(uv.x) * 0.25 - 0.02) - 0.018)) * step(abs(uv.x), 0.36) * step(0.06, abs(uv.x));
+      let dot = 1.0 - smoothstep(0.03, 0.03 + px, r);
+      col = orange * max(wing, dot);
+      cov = max(wing, dot);
+    }
+    case 85u: { // accelerometer, g: not simulated, the needle at 1 g
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), -2.0, 4.0, 12.0, 2.0, 7.0, -2.0, 1.0, 1.0, 0.6, 0.17);
+      ndl = needle(uv, dial(1.0, -2.0, 4.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.36), S_G_UNITS, 0.12, px, 0.0));
+    }
+    case 86u: { // oil pressure, psi [est: about 45 running]
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 0.0, 100.0, 20.0, 5.0, 6.0, 0.0, 20.0, 1.0, 0.6, 0.17);
+      cov = arc(uv, dial(35.0, 0.0, 100.0, rad(-135.0), rad(135.0)), dial(55.0, 0.0, 100.0, rad(-135.0), rad(135.0)), 0.88, 0.95, px);
+      col = green * cov;
+      ndl = needle(uv, dial(45.0 * run, 0.0, 100.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.38), S_PSI, 0.13, px, 0.0));
+    }
+    case 87u: { // hydraulic pressure, psi x 1000: 3,000 psi systems
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 0.0, 5.0, 10.0, 2.0, 6.0, 0.0, 1.0, 1.0, 0.6, 0.17);
+      cov = arc(uv, dial(2.8, 0.0, 5.0, rad(-135.0), rad(135.0)), dial(3.3, 0.0, 5.0, rad(-135.0), rad(135.0)), 0.88, 0.95, px);
+      col = green * cov;
+      ndl = needle(uv, dial(3.05 * run, 0.0, 5.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.38), S_PSI_X_1000, 0.11, px, 0.0));
+    }
+    case 88u: { // centre of gravity, percent of the mean chord: the fuel sequencing's schedule (sr71 RIG.cg_mach)
+      let cg = select(select(mix(23.5, 25.0, sat((mach - 2.0) / 1.2)), mix(16.7, 23.5, sat((mach - 0.9) / 1.1)), mach < 2.0), 16.7, mach < 0.9);
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), 16.0, 28.0, 12.0, 2.0, 7.0, 16.0, 2.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(cg, 16.0, 28.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_PCT_MAC, 0.13, px, 0.0));
+    }
+    case 89u: { // liquid nitrogen, liters: not simulated
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), 0.0, 100.0, 10.0, 2.0, 6.0, 0.0, 20.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(78.0, 0.0, 100.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_LITERS, 0.13, px, 0.0));
+    }
+    case 90u: { // temperature, deg F (the cockpit's, by the selector): not simulated
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 40.0, 160.0, 12.0, 2.0, 7.0, 40.0, 20.0, 1.0, 0.6, 0.16);
+      ndl = needle(uv, dial(72.0, 40.0, 160.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.38), S_DEGF, 0.14, px, 0.0));
+    }
+    case 91u: { // the fuel tanks' nitrogen pressure, psi: not simulated
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), -2.0, 8.0, 10.0, 2.0, 6.0, -2.0, 2.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(1.5, -2.0, 8.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_PSI, 0.13, px, 0.0));
+    }
+    case 92u: { // a trim position indicator, centred: not simulated
+      ink = ticks(uv, rad(-60.0), rad(60.0), 6.0, 3.0, px);
+      ndl = needle(uv, 0.0, 0.86, 0.05, 0.18, px);
+    }
+    case 93u: { // Mach and airspeed: the needle on knots (hundreds round the dial), Mach on a counter
+      ink = sr71_scale(uv, px, rad(-150.0), rad(150.0), 0.0, 600.0, 60.0, 5.0, 7.0, 0.0, 100.0, 100.0, 0.62, 0.17);
+      ndl = needle(uv, dial(P0.x, 0.0, 600.0, rad(-150.0), rad(150.0)), 0.86, 0.035, 0.18, px);
+      let w = sr71_counter(uv, vec2f(0.0, -0.38), vec2f(0.24, 0.10), sr71_mach_code(mach), 4u, 0.13, px);
+      bg = mix(bg, vec3f(0.004), w.x);
+      ink = max(ink, w.y * (1.0 - ndl));
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.18), S_MACH, 0.11, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, 0.26), S_KNOTS_IAS, 0.10, px, 0.0));
+    }
+    case 94u: { // flight director's attitude sphere: light grey above, black below, CLIMB and DIVE written on it
+      hub = false;
+      let roll = rad(P1.y);
+      let qq = rot2(uv, roll);
+      let hz = -P1.x * 0.022;
+      if (r < 0.80) {
+        let up = smoothstep(hz - px, hz + px, qq.y);
+        bg = mix(vec3f(0.025), vec3f(0.62, 0.62, 0.60), up);
+        let deg = (qq.y - hz) / 0.022;
+        let k = round(deg / 5.0) * 5.0;
+        let w = select(0.10, 0.22, abs(k - round(k / 10.0) * 10.0) < 0.5);
+        let mark = (1.0 - smoothstep(0.0, px, abs(qq.y - hz - k * 0.022) - 0.007)) * step(abs(qq.x), w) * step(2.5, abs(k)) * step(0.5, abs(abs(k) - 15.0)) * step(0.5, abs(abs(k) - 20.0));
+        let line = 1.0 - smoothstep(0.0, px * 1.5, abs(qq.y - hz) - 0.010);
+        let words = str_at(qq, vec2f(0.0, hz + 0.385), S_CLIMB, 0.12, px, 0.0) + str_at(qq, vec2f(0.0, hz - 0.385), S_DIVE, 0.12, px, 0.0);
+        let all = max(max(mark, line), sat(words));
+        dk = all * up;
+        ink = all * (1.0 - up);
+      } else {
+        // the bank scale on the case's ring: 10, 20, 30, 60, 90; the pointer turns with the sphere
+        bg = vec3f(0.02);
+        let a = abs(ang_of(uv)) * 57.29578;
+        let mk = select(select(round(a / 10.0) * 10.0, 60.0, a >= 45.0 && a < 75.0), 90.0, a >= 75.0);
+        let dd = abs(a - mk) * 0.017453 * r;
+        ink = (1.0 - smoothstep(0.012, 0.012 + px, dd)) * step(0.86, r) * step(mk, 90.5) * select(0.0, 1.0, mk <= 30.0 || mk == 60.0 || mk == 90.0);
+        let tri = step(abs(qq.x), (qq.y - 0.80) * 0.45) * step(0.80, qq.y) * step(qq.y, 0.90);
+        col = orange * tri;
+        cov = tri;
+      }
+      // the fixed aircraft: orange wings and a dot
+      let wing = (1.0 - smoothstep(0.0, px, abs(uv.y) - 0.020)) * step(0.14, abs(uv.x)) * step(abs(uv.x), 0.46);
+      let dot = 1.0 - smoothstep(0.035, 0.035 + px, r);
+      let ac = max(wing, dot);
+      col = mix(col, orange, ac);
+      cov = max(cov, ac);
+    }
+    default: {}
+  }
+  if (hub && round_face) {
+    let hb = 1.0 - smoothstep(0.075 - px, 0.075 + px, r);
+    ndl = ndl * (1.0 - hb);
+    col = mix(col, vec3f(0.02), hb);
+    cov = max(cov, hb);
+  }
+  var c = mix(bg, col / max(cov, 1e-3), sat(cov));
+  c = mix(c, vec3f(0.78, 0.78, 0.74), ink * (1.0 - cov * 0.5));
+  c = mix(c, vec3f(0.015), dk * (1.0 - cov));
+  c = mix(c, vec3f(0.82, 0.82, 0.78), ndl);
+  if (round_face) { c *= 1.0 - 0.6 * smoothstep(0.8, 1.0, r) * step(r, 1.01); }
+  return vec4f(c, max(ink, ndl) * 0.8 + cov * 0.2);
+}
+
 fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
+  // (The Blackbird's own faces: sr71_gauge.)
+  if (id >= 80u && id < 100u) { return sr71_gauge(id, uv, px); }
   if (id == 31u || id == 32u) {
     let value = select(G.cockpit[2].y, O.params[4].w / 30.0, id == 32u);
     let notch = clamp(round((0.85-uv.y)/1.7*3.0),0.0,3.0);
@@ -1155,6 +1402,8 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
         arcs[0] = vec4f(0.0); redline = 102.0; title = S_RPM; tpos = vec2f(0.12, -0.30); tsz = 0.12;
         nd[0] = vec4f(dial(P2.x * 100.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
       }
+      // (The Blackbird's J58s: rpm x 100, about 7,400 at full power [est].)
+      if (kind() == 7u) { vmax = 80.0; tn = 16.0; ln = 9.0; lstep = 10.0; ldiv = 1.0; arcs[0] = vec4f(30.0, 74.0, 0.88, 0.95); redline = 74.5; nd[0] = vec4f(dial(P2.x * 74.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); }
     }
     case 23u: { // exhaust gas temperature, degrees C x 100
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 1000.0; tn = 20.0; tper = 2.0;
@@ -1182,6 +1431,8 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
         title = S_PPH_X_1000; tpos = vec2f(0.0, -0.30); tsz = 0.10;
         nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0 / (1.0 + 3.0 * burner()), vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
       }
+      // (The Blackbird's: a J58 burns some 48,000 lb/h in full afterburner at sea level.)
+      if (kind() == 7u) { vmax = 60.0; tn = 30.0; ln = 7.0; nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); }
     }
     case 25u: { // nozzle position: wide open idling, closing to military power, open again as the burners light
       a0 = rad(-120.0); a1 = rad(120.0); vmax = 4.0; tn = 8.0; tper = 2.0;
