@@ -1109,7 +1109,7 @@ fn sr71_gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       let k = round(deg / 5.0) * 5.0;
       let d = abs(uv.y - hz - k * 0.03);
       let w = select(0.12, 0.24, abs(k - round(k / 10.0) * 10.0) < 0.5);
-      let mark = (1.0 - smoothstep(0.009, 0.009 + px, d)) * step(abs(uv.x), w) * step(2.5, abs(k));
+      let mark = (1.0 - smoothstep(0.009, 0.009 + px, d)) * step(abs(uv.x), w) * step(2.5, abs(k)) * step(0.5, abs(abs(k) - 15.0)) * step(0.5, abs(abs(k) - 20.0));
       let line = 1.0 - smoothstep(0.0, px * 1.5, abs(uv.y - hz) - 0.012);
       let k10 = round(deg / 10.0) * 10.0;
       let nc = num_code(u32(abs(k10) / 10.0));
@@ -1188,7 +1188,7 @@ fn sr71_gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
         let deg = (qq.y - hz) / 0.022;
         let k = round(deg / 5.0) * 5.0;
         let w = select(0.10, 0.22, abs(k - round(k / 10.0) * 10.0) < 0.5);
-        let mark = (1.0 - smoothstep(0.0, px, abs(qq.y - hz - k * 0.022) - 0.007)) * step(abs(qq.x), w) * step(2.5, abs(k));
+        let mark = (1.0 - smoothstep(0.0, px, abs(qq.y - hz - k * 0.022) - 0.007)) * step(abs(qq.x), w) * step(2.5, abs(k)) * step(0.5, abs(abs(k) - 15.0)) * step(0.5, abs(abs(k) - 20.0));
         let line = 1.0 - smoothstep(0.0, px * 1.5, abs(qq.y - hz) - 0.010);
         let words = str_at(qq, vec2f(0.0, hz + 0.385), S_CLIMB, 0.12, px, 0.0) + str_at(qq, vec2f(0.0, hz - 0.385), S_DIVE, 0.12, px, 0.0);
         let all = max(max(mark, line), sat(words));
