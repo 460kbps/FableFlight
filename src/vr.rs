@@ -109,6 +109,24 @@ pub const VR_GLOBE_RAD_PER_PT: f32 = 1.0 / 820.0;
 /// Gives ~1.26° tall control names (15 pt) at arm's length for effortless legibility.
 pub const VR_COCKPIT_RAD_PER_PT: f32 = 1.0 / 680.0;
 
+/// How far out and how far below the line of sight a notice fixed to the head
+/// sits (`head_card_basis`): read at a glance, clear of what is looked at.
+pub const VR_NOTICE_DIST: f32 = 0.8;
+pub const VR_NOTICE_DOWN_DEG: f32 = 14.0;
+
+/// A notice card that follows the head (the shader-compile card): its anchor
+/// (the card's centre), right and up axes and metres per egui point, in the
+/// camera-relative world frame of [`VrGlobeLabels`], for the head at `head`
+/// turned `rot` in seated space. It turns with the head, so it stays upright
+/// and square to the eyes.
+pub fn head_card_basis(base: XrViewBase, head: Vec3, rot: Quat) -> (Vec3, Vec3, Vec3, f32) {
+    let down = VR_NOTICE_DOWN_DEG.to_radians();
+    let off = Vec3::new(0.0, -down.sin(), -down.cos()) * VR_NOTICE_DIST;
+    let rel = base.cockpit_rot * (head - base.head_pos + rot * off);
+    let turn = base.cockpit_rot * rot;
+    (rel, turn * Vec3::X, turn * Vec3::Y, VR_NOTICE_DIST * VR_COCKPIT_RAD_PER_PT)
+}
+
 /// One 3D-anchored label or marker on the VR globe (city, airport, multiplayer plane,
 /// or start spot), pre-tessellated in local egui points around `(0, 0)` and projected
 /// stereoscopically through each eye's exact view-projection matrix.
@@ -2048,6 +2066,51 @@ mod tests {
         assert!(scale > 0.0005 && scale < 0.002);
         // Too close (< 8 cm) is rejected cleanly.
         assert!(cockpit_label_basis(Vec3::new(0.0, 0.0, -0.04), Vec3::Y, Vec3::X).is_none());
+    }
+
+    #[test]
+    fn test_vr_head_card_is_seen_low_centre_by_both_eyes() {
+        let fov_l = openxr::Fovf { angle_left: -0.95, angle_right: 0.78, angle_up: 0.85, angle_down: -0.85 };
+        let fov_r = openxr::Fovf { angle_left: -0.78, angle_right: 0.95, angle_up: 0.85, angle_down: -0.85 };
+        // A banked, pitched aircraft, the head recentred off the seat and then
+        // moved and turned since (as in flight: `head_pos` is baked into `cam`).
+        let base = XrViewBase {
+            cockpit_rot: Quat::from_rotation_z(0.4) * Quat::from_rotation_x(-0.2) * Quat::from_rotation_y(1.1),
+            head_pos: Vec3::new(0.02, -0.03, 0.05),
+        };
+        let head = Vec3::new(0.06, 0.01, -0.04);
+        for rot in [Quat::IDENTITY, Quat::from_rotation_y(0.9) * Quat::from_rotation_x(-0.5), Quat::from_rotation_y(-2.0) * Quat::from_rotation_x(0.3)] {
+            let (rel, right, up, scale) = head_card_basis(base, head, rot);
+            assert!((right.length() - 1.0).abs() < 1e-5 && (up.length() - 1.0).abs() < 1e-5 && right.dot(up).abs() < 1e-5);
+            // A card 260 x 60 points centred on its anchor.
+            let mut src = egui::epaint::Mesh::default();
+            for (x, y) in [(-130.0, -30.0), (130.0, -30.0), (130.0, 30.0), (-130.0, 30.0)] {
+                src.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, y), uv: egui::pos2(0.0, 0.0), color: egui::Color32::WHITE });
+            }
+            src.indices = vec![0, 1, 2, 0, 2, 3];
+            let labels = VrGlobeLabels {
+                labels: vec![VrGlobeLabel { rel_pos: rel, right, up, scale, primitives: vec![egui::ClippedPrimitive { clip_rect: egui::Rect::EVERYTHING, primitive: egui::epaint::Primitive::Mesh(src) }] }],
+                pixels_per_point: 1.5,
+            };
+            let (ew, eh) = (1832u32, 1920u32);
+            let (sw, sh) = (ew as f32 / 1.5, eh as f32 / 1.5);
+            for (dx, fov) in [(-0.0315, fov_l), (0.0315, fov_r)] {
+                let (vp, _) = eye_matrices(base, head + rot * Vec3::new(dx, 0.0, 0.0), rot, fov, 0.05);
+                let out = labels.project_for_eye(vp, ew, eh);
+                assert_eq!(out.len(), 1, "the card is drawn for each eye");
+                let egui::epaint::Primitive::Mesh(m) = &out[0].primitive else { panic!("expected mesh") };
+                let v: Vec<egui::Pos2> = m.vertices.iter().map(|v| v.pos).collect();
+                // wholly on screen, under the middle, upright and level.
+                assert!(v.iter().all(|p| p.x > 0.0 && p.x < sw && p.y > 0.0 && p.y < sh), "{v:?}");
+                let mid_y = (v[0].y + v[2].y) * 0.5;
+                assert!(mid_y > sh * 0.6 && mid_y < sh * 0.85, "card centre at {mid_y} of {sh}");
+                assert!(v[0].y < v[3].y && v[0].x < v[1].x, "upright: {v:?}");
+                assert!((v[0].y - v[1].y).abs() < 1.0, "level: {v:?}");
+                // about 22 degrees wide: across a fifth to a third of the view.
+                let w = v[1].x - v[0].x;
+                assert!(w > sw * 0.15 && w < sw * 0.35, "card {w} wide of {sw}");
+            }
+        }
     }
 
     #[test]

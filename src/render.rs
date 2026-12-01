@@ -921,6 +921,71 @@ static FAST_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 /// being built and the generic set have (for `Renderer::aircraft_prep`).
 static FAST_STEPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static GEN_STEPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Aircraft pipelines queued on the compile threads and not built yet, and how
+/// many of the current run of them are (`Renderer::shader_progress`). A run
+/// lasts from the first queued while none were left until none are.
+static COMPILE_LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static COMPILE_DONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// When the current run first took `BIG_COMPILE` (None until it does, so a set
+/// still waiting its turn, as the generic one on the start screen, shows nothing).
+static COMPILE_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The background aircraft shader compiles: how far the current run is.
+#[derive(Clone, Copy, Debug)]
+pub struct ShaderProgress {
+    pub done: u32,
+    pub total: u32,
+    pub secs: f64,
+}
+
+/// `FABLE_SLOW_SHADERS=<seconds>`: each aircraft pipeline takes that much
+/// longer, to see the compile indicators without a cold driver cache.
+pub fn slow_shaders() -> Option<f64> {
+    static SLOW: std::sync::LazyLock<Option<f64>> = std::sync::LazyLock::new(|| std::env::var("FABLE_SLOW_SHADERS").ok().and_then(|v| v.parse().ok()).filter(|s: &f64| *s > 0.0));
+    *SLOW
+}
+
+/// `n` pipelines queued on a compile thread, counted down as each is built.
+/// Dropped early (a thread that gives up or panics), the rest leave the count.
+struct CompileJob(u32);
+
+impl CompileJob {
+    fn queue(n: u32) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        if COMPILE_LEFT.fetch_add(n, SeqCst) == 0 {
+            COMPILE_DONE.store(0, SeqCst);
+        }
+        CompileJob(n)
+    }
+    /// Called holding `BIG_COMPILE`: the run is compiling from now on.
+    fn begin(&self) {
+        COMPILE_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(std::time::Instant::now);
+    }
+    /// One pipeline built (held `slow_shaders` longer first).
+    fn step(&mut self) {
+        if let Some(s) = slow_shaders() {
+            std::thread::sleep(std::time::Duration::from_secs_f64(s));
+        }
+        if self.0 > 0 {
+            self.0 -= 1;
+            COMPILE_DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Self::leave(1);
+        }
+    }
+    fn leave(n: u32) {
+        if COMPILE_LEFT.fetch_sub(n, std::sync::atomic::Ordering::SeqCst) == n {
+            *COMPILE_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+}
+
+impl Drop for CompileJob {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            Self::leave(self.0);
+        }
+    }
+}
 
 /// The aircraft not drawn yet, its shaders still being compiled: of the
 /// `total` pipelines it needs, `done`, and since when it has waited.
@@ -961,21 +1026,26 @@ pub enum ObjGenMsg {
 const A_PART: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2, 4 => Float32x4];
 
 /// The generic `obj` (cut) and `solid` pipelines: what draws the aircraft.
-fn obj_generic_draw(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+fn obj_generic_draw(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, job: &mut CompileJob) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let vb = [Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &A_PART })];
     let geom = |label: &str, mode: u8| geom_pipeline(d, l0, l_casc, label, Some(l_obj), m, &vb, mode);
     use std::sync::atomic::Ordering::Relaxed;
     let obj = geom("obj", 0);
+    job.step();
     GEN_STEPS.store(1, Relaxed);
     let solid = geom("obj solid", 5);
+    job.step();
     GEN_STEPS.store(2, Relaxed);
     (obj, solid)
 }
 
-fn obj_generic_rest(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, l_glass: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule) -> ObjRest {
+fn obj_generic_rest(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, l_glass: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, job: &mut CompileJob) -> ObjRest {
     let vb = [Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &A_PART })];
     let geom = |label: &str, mode: u8| geom_pipeline(d, l0, l_casc, label, Some(l_obj), m, &vb, mode);
-    let (shadow, shadow_solid) = (geom("obj shadow", 4), geom("obj shadow solid", 1));
+    let shadow = geom("obj shadow", 4);
+    job.step();
+    let shadow_solid = geom("obj shadow solid", 1);
+    job.step();
     let p_glass = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("glass"),
         layout: Some(&d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(l0), Some(l_obj), Some(l_glass)], immediate_size: 0 })),
@@ -999,6 +1069,7 @@ fn obj_generic_rest(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::
         multiview_mask: None,
         cache: None,
     });
+    job.step();
     ObjRest { shadow, shadow_solid, glass: p_glass }
 }
 
@@ -3179,6 +3250,8 @@ impl Renderer {
         let obj_gen_rx = {
             let (tx, rx) = crossbeam_channel::bounded(2);
             let (d, l0, l_obj, l_casc, l_glass, m) = (d.clone(), l0.clone(), l_obj.clone(), l_casc.clone(), l_glass.clone(), m_obj.clone());
+            // (the two that draw the aircraft, then its shadows and glass)
+            let mut job = CompileJob::queue(5);
             // (a roomy stack, as for `want_obj_kind`)
             let spawned = std::thread::Builder::new().name("obj pipelines".into()).stack_size(16 << 20).spawn(move || {
                 // After the kind flown has its own set (it draws the aircraft),
@@ -3191,7 +3264,8 @@ impl Renderer {
                 let t = std::time::Instant::now();
                 let draw = {
                     let _big = BIG_COMPILE.lock().unwrap_or_else(|e| e.into_inner());
-                    obj_generic_draw(&d, &l0, &l_obj, &l_casc, &m)
+                    job.begin();
+                    obj_generic_draw(&d, &l0, &l_obj, &l_casc, &m, &mut job)
                 };
                 log::info!("aircraft draw pipelines ready in {:.1} s", t.elapsed().as_secs_f64());
                 if tx.send(ObjGenMsg::Draw(draw.0, draw.1)).is_err() {
@@ -3204,7 +3278,8 @@ impl Renderer {
                 }
                 let rest = {
                     let _big = BIG_COMPILE.lock().unwrap_or_else(|e| e.into_inner());
-                    obj_generic_rest(&d, &l0, &l_obj, &l_casc, &l_glass, &m)
+                    job.begin();
+                    obj_generic_rest(&d, &l0, &l_obj, &l_casc, &l_glass, &m, &mut job)
                 };
                 log::info!("aircraft pipelines ready in {:.1} s", t.elapsed().as_secs_f64());
                 let _ = tx.send(ObjGenMsg::Rest(rest));
@@ -4300,17 +4375,23 @@ impl Renderer {
         use std::sync::atomic::Ordering::Relaxed;
         let _ = FAST_STATE.compare_exchange(0, 1, Relaxed, Relaxed);
         FAST_STEPS.store(0, Relaxed);
+        // (cut, solid and the prepass; a failed spawn drops it, uncounting them)
+        let mut job = CompileJob::queue(3);
         let spawned = std::thread::Builder::new().name("obj shader".into()).stack_size(16 << 20).spawn(move || {
             let t = std::time::Instant::now();
             let f = {
                 let _big = BIG_COMPILE.lock().unwrap_or_else(|e| e.into_inner());
+                job.begin();
                 let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("plane fast"), source: wgpu::ShaderSource::Wgsl(specialise(&src, kind).into()) });
                 let cut = obj_pipeline(&d, &pl, &m, ObjPass::Cut);
+                job.step();
                 FAST_STEPS.store(1, Relaxed);
                 let solid = obj_pipeline(&d, &pl, &m, ObjPass::Solid);
+                job.step();
                 FAST_STEPS.store(2, Relaxed);
                 // (a trivial fragment shader: quick next to the two above)
                 let pre = obj_pipeline(&d, &pl, &m, ObjPass::Pre);
+                job.step();
                 ObjFast { kind, cut, solid, pre }
             };
             FAST_STATE.store(2, Relaxed);
@@ -4343,10 +4424,18 @@ impl Renderer {
     pub fn aircraft_prep(&self) -> Option<AircraftPrep> {
         self.obj_wait.map(|w| w.1)
     }
-    /// True while a background thread is actively compiling aircraft shaders
-    /// (holding `BIG_COMPILE`). Used to show a subtle indicator on cold caches.
-    pub fn compiling_shaders(&self) -> bool {
-        matches!(BIG_COMPILE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    /// The aircraft shaders being compiled in the background (cold driver
+    /// cache: they can stall frames meanwhile), from when the first takes the
+    /// compile lock until every one queued is built. None otherwise.
+    pub fn shader_progress(&self) -> Option<ShaderProgress> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let since = (*COMPILE_SINCE.lock().unwrap_or_else(|e| e.into_inner()))?;
+        let left = COMPILE_LEFT.load(SeqCst);
+        if left == 0 {
+            return None;
+        }
+        let done = COMPILE_DONE.load(SeqCst);
+        Some(ShaderProgress { done, total: done + left, secs: since.elapsed().as_secs_f64() })
     }
     /// Which glass objects are on screen, and the pixels the copy of the scene
     /// behind them needs (x0, y0, x1, y1). The whole frame when a window wraps

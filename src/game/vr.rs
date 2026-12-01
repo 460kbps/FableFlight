@@ -224,7 +224,7 @@ impl Game {
         out
     }
 
-    fn vr_menu_kind(&self) -> Option<vr_menu::MenuKind> {
+    pub(super) fn vr_menu_kind(&self) -> Option<vr_menu::MenuKind> {
         if !self.r.xr_active() {
             return None;
         }

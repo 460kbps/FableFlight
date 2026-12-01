@@ -1656,7 +1656,7 @@ impl Game {
         let (ui, vr_globe) = if in_menu {
             self.menu_ui(vp, cam, upv, dir.cross(upv).normalize_or_zero(), ww, wh)
         } else {
-            self.ui(agl, cam)
+            self.ui(agl, cam, xr_base)
         };
         crate::gputime::cpu("ui.build(egui)");
         // The smoke volume: a grid around the effects anchor, on its local east/north/up axes.

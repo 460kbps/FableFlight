@@ -413,23 +413,34 @@ impl Game {
         egui::Area::new(egui::Id::unique("attr")).order(order).anchor(Align2::RIGHT_BOTTOM, [-12.0, -8.0]).show(ctx, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                 let faint = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
+                let mut top = f32::INFINITY;
                 match how {
                     Credits::Full => {
                         ui.set_max_width(ctx.content_rect().width() * 0.5);
-                        ui.add(egui::Label::new(RichText::new(text).size(11.0).color(faint)).wrap());
+                        top = ui.add(egui::Label::new(RichText::new(text).size(11.0).color(faint)).wrap()).rect.top();
                     }
                     Credits::Label => {
-                        ui.label(RichText::new(tr_en("Map data")).size(11.5).color(faint)).on_hover_text(text);
+                        top = ui.label(RichText::new(tr_en("Map data")).size(11.5).color(faint)).on_hover_text(text).rect.top();
                     }
                     Credits::Logo => {}
                 }
                 if let Some(t) = logo {
                     let s = t.size_vec2();
                     ui.add_space(4.0);
-                    ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(s.x * 22.0 / s.y, 22.0)).alt_text("Google Maps"));
+                    top = top.min(ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(s.x * 22.0 / s.y, 22.0)).alt_text("Google Maps")).rect.top());
                 }
+                // (the pass read first: the context is locked inside `data_mut`)
+                let pass = ctx.cumulative_pass_nr();
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique("attr top"), (pass, top)));
             });
         });
+    }
+
+    /// The top of the data credits in the bottom-right corner, if they were
+    /// drawn this frame or the last (`credits`), for what goes above them.
+    pub(crate) fn credits_top(ctx: &egui::Context) -> Option<f32> {
+        let (pass, top) = ctx.data(|d| d.get_temp::<(u64, f32)>(egui::Id::unique("attr top")))?;
+        (pass + 1 >= ctx.cumulative_pass_nr() && top.is_finite()).then_some(top)
     }
 
     /// Whether Google's data is on screen (its credit is shown, HUD or not).

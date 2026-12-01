@@ -69,7 +69,8 @@ impl Game {
         r.headless = args.headless;
         r.scripted = scripted;
         // Scripted pictures show the aircraft from the first frame they take.
-        r.wait_objs = !args.shots.is_empty() || args.record.is_some();
+        // (not when shaders are slowed on purpose: that is to see them compile)
+        r.wait_objs = (!args.shots.is_empty() || args.record.is_some()) && render::slow_shaders().is_none();
         // Cached scans load offline too; missing ones keep the procedural layer.
         r.load_ground_photos(fetch::Fetcher::new(cache.clone(), args.offline));
         let google_key = args.google_key.clone().or_else(|| std::env::var("FABLE_GOOGLE_KEY").ok().filter(|s| !s.is_empty()));
