@@ -155,6 +155,10 @@ struct Globals {
   // Cockpit gaze-adaptive luminance (main.rs, cockpit.rs, plane.wgsl):
   // xyz = pilot gaze forward (world space, unit), w = eye dark-adaptation 0..1 (0 outside cockpit).
   pit_adapt: vec4f,
+  // Contrails' shadows (contrails.rs shadow_globals, contrail_shade), two each:
+  // one end (camera-relative) + radius (m); the other end + optical depth.
+  ctr: array<vec4f, 48>,
+  ctr_n: vec4f,  // x how many
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;
@@ -1922,6 +1926,40 @@ fn cloud_sun(pc: vec3f, hq: bool) -> CloudSun {
   let r = length(pc);
   return cloud_sun_at(pc, r, r - G.planet.w, hq);
 }
+// Sunlight let through by the contrails overhead (towards the sun) at a point
+// pc (planet-centred): each trail a straight stretch whose ice takes out
+// exp(-tau) across its core, blurred by the sun's disc (half a degree: a
+// trail 9 km up casts a shadow ~80 m wider than itself, and paler by as much).
+fn contrail_shade(pc: vec3f) -> f32 {
+  let n = u32(G.ctr_n.x);
+  if (n == 0u) { return 1.0; }
+  let p = pc + G.planet.xyz;
+  let u = G.sun_dir.xyz;
+  var od = 0.0;
+  for (var i = 0u; i < n; i++) {
+    let A = G.ctr[2u * i];
+    let B = G.ctr[2u * i + 1u];
+    let v = B.xyz - A.xyz;
+    let w0 = p - A.xyz;
+    let bb = dot(u, v);
+    let c = dot(v, v);
+    let d = dot(u, w0);
+    let e = dot(v, w0);
+    // Closest approach of the ray towards the sun to the stretch's line; only
+    // along the stretch itself (half open, so where two meet only one counts).
+    let s = (e - bb * d) / max(c - bb * bb, 1e-3);
+    if (s < 0.0 || s >= 1.0) { continue; }
+    let t = bb * s - d;
+    if (t <= 0.0) { continue; }
+    let dist = length(w0 + u * t - v * s);
+    let wid = A.w + t * 0.0047;
+    if (dist > 3.0 * wid) { continue; }
+    od += B.w * (A.w / wid) * exp(-(dist * dist) / (wid * wid));
+  }
+  // (A trail's ice, however many engines laid it, takes out at most about
+  // half the sunlight: contrail optical depths run ~0.1-0.7.)
+  return exp(-min(od, 0.7));
+}
 // High cirrus: a thin streaky sheet at CIRRUS_H. Returns optical thickness.
 fn cirrus(pp: vec3f) -> f32 {
   let q = pp + G.weather.xyz * 2.2;
@@ -2408,7 +2446,7 @@ fn light_at_nv(P: vec3f) -> Light {
   let mu = dot(upn, G.sun_dir.xyz);
   let st = sun_trans(h, mu);
   var sun = st * G.sun_dir.w;
-  if (sun.x + sun.y + sun.z > 0.0) { sun *= cloud_sun_at(pp, r, h, true).vis; }
+  if (sun.x + sun.y + sun.z > 0.0) { sun *= cloud_sun_at(pp, r, h, true).vis * contrail_shade(pp); }
   // Skylight falls off steeply once the sun is down: about half a decade per
   // 3 degrees of twilight (the exp term), so a street at blue hour is far
   // darker than the glowing sky above it rather than as bright as overcast day.
