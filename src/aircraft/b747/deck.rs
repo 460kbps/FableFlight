@@ -19,7 +19,7 @@ use glam::{Mat3, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// The floor (body y) and how far the lining sits inside the skin.
-pub const FLOOR: f32 = 2.10;
+pub const FLOOR: f32 = 2.36;
 const INSET: f32 = 0.10;
 /// The lining's window openings are this much larger than the skin's: the
 /// trim round each window. Keep in step with plane.wgsl (`surface`).
@@ -251,16 +251,7 @@ fn ray_pt(s: &Sec, th: f32) -> Vec2 {
 }
 /// Half width of the lining at station z, height y.
 pub fn lin_x(z: f32, y: f32) -> f32 {
-    let s = lsec(z);
-    if y >= s.top {
-        return 0.0;
-    }
-    let (mut a, mut c) = (0.0f32, PI);
-    for _ in 0..30 {
-        let m = (a + c) * 0.5;
-        if sec_pt(&s, m).y > y { a = m } else { c = m }
-    }
-    sec_pt(&s, (a + c) * 0.5).x
+    shell_x(z, y, true)
 }
 /// Height of the lining overhead at station z, lateral position x.
 pub fn lin_top(z: f32, x: f32) -> f32 {
@@ -280,35 +271,6 @@ fn inside(p: Vec3, gap: f32) -> Vec3 {
     Vec3::new(p.x.clamp(-hx, hx), y, p.z)
 }
 
-/// A window's outline in (distance from the nose, angle) grown by `e` (m), `n` points a corner.
-fn outline(w: [f32; 4], e: f32, n: usize) -> Vec<(f32, f32)> {
-    let c = Vec2::new((w[0] + w[1]) * 0.5, (w[2] + w[3]) * 0.5 * 3.4);
-    let h = Vec2::new((w[1] - w[0]) * 0.5, (w[3] - w[2]) * 0.5 * 3.4);
-    let r = 0.06;
-    let k = h - Vec2::splat(r);
-    let rr = r + e;
-    let corners = [(1.0f32, 1.0f32), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
-    let mut pts: Vec<Vec2> = Vec::new();
-    for (q, (sx, sy)) in corners.iter().enumerate() {
-        let cc = c + Vec2::new(sx * k.x, sy * k.y);
-        for i in 0..=n {
-            let a = (q as f32 + i as f32 / n as f32) * FRAC_PI_2;
-            pts.push(cc + Vec2::new(a.cos(), a.sin()) * rr);
-        }
-    }
-    // Fill in the straight runs between the corners.
-    let mut out = Vec::new();
-    for i in 0..pts.len() {
-        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-        let m = ((b - a).length() / 0.04).ceil().max(1.0) as usize;
-        for j in 0..m {
-            let p = a.lerp(b, j as f32 / m as f32);
-            out.push((p.x, p.y / 3.4));
-        }
-    }
-    out
-}
-
 /// The lining's distance to its window cut-outs: measured on the skin
 /// radially outside it, less the trim (as plane.wgsl does).
 pub fn lining_window(q: Vec3) -> f32 {
@@ -318,7 +280,7 @@ pub fn lining_window(q: Vec3) -> f32 {
 
 /// The station where the skin (or the lining) at height y is x wide, on the nose.
 fn station_at(x: f32, y: f32, lining: bool) -> f32 {
-    let (mut a, mut b) = (bz(3.0), bz(5.6));
+    let (mut a, mut b) = (bz(3.0), bz(6.0));
     for _ in 0..32 {
         let m = (a + b) * 0.5;
         let s = if lining { lsec(m) } else { sec(m) };
@@ -334,43 +296,51 @@ fn station_at(x: f32, y: f32, lining: bool) -> f32 {
     }
     (a + b) * 0.5
 }
-/// Window k's opening grown by e, as points on the skin (or the lining): the
-/// windshield (0) drawn in the front view, the side windows round their section.
-fn window_ring(k: usize, e: f32, lining: bool) -> Vec<Vec3> {
-    if k == 0 {
-        let v: Vec<Vec2> = WSHIELD.iter().map(|p| Vec2::new(p[0], p[1])).collect();
-        let n = v.len();
-        let area: f32 = (0..n).map(|i| v[i].perp_dot(v[(i + 1) % n])).sum();
-        let out = |a: Vec2, b: Vec2| { let d = (b - a).normalize(); if area > 0.0 { Vec2::new(d.y, -d.x) } else { Vec2::new(-d.y, d.x) } };
-        let r = 0.06 + e;
-        let mut pts = Vec::new();
-        for i in 0..n {
-            let (pv, c, nx) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
-            let (n0, n1) = (out(pv, c), out(c, nx));
-            let (a0, mut a1) = (n0.y.atan2(n0.x), n1.y.atan2(n1.x));
-            if area > 0.0 { while a1 < a0 { a1 += TAU } } else { while a1 > a0 { a1 -= TAU } }
-            for j in 0..=6 {
-                let a = a0 + (a1 - a0) * j as f32 / 6.0;
-                pts.push(c + Vec2::new(a.cos(), a.sin()) * r);
+/// Window k's opening as points on the skin: marched out from a point inside
+/// it along rays in (distance from the nose, angle round the section scaled
+/// to metres) to where `win_k` changes sign. The windows are convex.
+fn window_ring(k: usize) -> Vec<Vec3> {
+    let c = if k == 0 {
+        let y = (WSHIELD[0][1] + WSHIELD[3][1]) * 0.5;
+        Vec3::new(0.45, y, station_at(0.45, y, false))
+    } else {
+        let w = WIN[k];
+        let (d, y) = ((w[0][0] + w[1][0] + w[2][0] + w[3][0]) * 0.25, (w[0][1] + w[2][1]) * 0.5);
+        let z = bz(d);
+        Vec3::new(shell_x(z, y, false), y, z)
+    };
+    let (d0, a0) = (c.z + ZN, polar(c));
+    let f = |t: f32, dir: Vec2| win_k(k, shell_pt(bz(d0 + t * dir.x), a0 + t * dir.y / 3.4, false));
+    (0..720)
+        .map(|i| {
+            let phi = i as f32 / 720.0 * TAU;
+            let dir = Vec2::new(phi.cos(), phi.sin());
+            let mut t = 0.0;
+            while f(t + 0.005, dir) < 0.0 && t < 2.0 {
+                t += 0.005;
             }
-            // The straight run to the next corner.
-            let (s, t) = (c + n1 * r, nx + n1 * r);
-            let m = ((t - s).length() / 0.04).ceil() as usize;
-            for j in 1..m {
-                pts.push(s.lerp(t, j as f32 / m as f32));
+            let (mut lo, mut hi) = (t, t + 0.005);
+            for _ in 0..24 {
+                let m = (lo + hi) * 0.5;
+                if f(m, dir) < 0.0 { lo = m } else { hi = m }
             }
-        }
-        // Past the aft limit (5.26 m from the nose) the cut is a station; clamp.
-        return pts.iter().map(|p| { let z = station_at(p.x, p.y, lining).min(bz(5.26 + e)); Vec3::new(p.x, p.y, z) }).collect();
-    }
-    outline(WIN[k], e, 6)
-        .iter()
-        .map(|&(d, th)| {
-            let z = bz(d);
-            let p = ray_pt(&if lining { lsec(z) } else { sec(z) }, th);
-            Vec3::new(p.x, p.y, z)
+            let t = (lo + hi) * 0.5;
+            shell_pt(bz(d0 + t * dir.x), a0 + t * dir.y / 3.4, false)
         })
         .collect()
+}
+/// Half width of the skin (or the lining) at station z, height y.
+fn shell_x(z: f32, y: f32, lining: bool) -> f32 {
+    let s = if lining { lsec(z) } else { sec(z) };
+    if y >= s.top {
+        return 0.0;
+    }
+    let (mut a, mut c) = (0.0f32, PI);
+    for _ in 0..30 {
+        let m = (a + c) * 0.5;
+        if sec_pt(&s, m).y > y { a = m } else { c = m }
+    }
+    sec_pt(&s, (a + c) * 0.5).x
 }
 
 // ---------------------------------------------------------------- a panel face and what sits on it
@@ -682,7 +652,7 @@ fn lining(m: &mut Mesh) {
     for v in &mut side.v {
         let y = v.pos[1];
         let z = v.pos[2];
-        let mut c = if y > 3.75 {
+        let mut c = if y > EYE.y + 0.35 {
             Vec3::new(0.40, 0.38, 0.34)
         } else if y < FLOOR + 0.45 {
             Vec3::new(0.12, 0.105, 0.09)
@@ -690,7 +660,8 @@ fn lining(m: &mut Mesh) {
             Vec3::new(0.31, 0.285, 0.25)
         };
         // Ahead of the glareshield and under the windshield: anti-glare black.
-        let k = smoothstep(bz(4.70), bz(4.58), z) * smoothstep(3.75, 3.55, y);
+        let foot = WSHIELD[0][1] - WIN_R;
+        let k = smoothstep(bz(4.70), bz(4.58), z) * smoothstep(foot + 0.63, foot + 0.43, y);
         c = c.lerp(Vec3::new(0.03, 0.028, 0.027), k);
         v.col = [c.x, c.y, c.z, 1.0];
         if k > 0.5 {
@@ -710,7 +681,10 @@ fn lining(m: &mut Mesh) {
         .map(|k| {
             let th = k as f32 / 64.0 * TAU;
             let q = sec_pt(&s, if th > PI { TAU - th } else { th });
-            Vec3::new(if th > PI { -q.x } else { q.x }, q.y.max(FLOOR - 0.02), zf)
+            // (Below the floor the ring is drawn in to the lining at floor level.)
+            let y = q.y.max(FLOOR - 0.02);
+            let x = q.x.min(lin_x(zf, y));
+            Vec3::new(if th > PI { -x } else { x }, y, zf)
         })
         .collect();
     m.fan(&mt(mat::PLASTIC, 0.10, 0.09, 0.08), Vec3::new(0.0, FLOOR + 0.5, zf), &ring, Vec3::Z);
@@ -727,16 +701,8 @@ const SEAL: Mat = mt(mat::RUBBER, 0.022, 0.022, 0.024);
 /// Signed distance to one window's opening, as `window` measures it (0 the
 /// right windshield, 1 and 2 the right side windows; negative inside).
 fn win_k(k: usize, p: Vec3) -> f32 {
-    let d = p.z + ZN;
-    if k == 0 {
-        let poly = WSHIELD.map(|v| Vec2::new(v[0], v[1]));
-        return (sd_poly(Vec2::new(p.x, p.y), &poly) - 0.06).max(d - 5.26);
-    }
-    let w = WIN[k];
-    let th = p.x.atan2(p.y - 0.3);
-    let q = Vec2::new((d - (w[0] + w[1]) * 0.5).abs() - (w[1] - w[0]) * 0.5, ((th - (w[2] + w[3]) * 0.5).abs() - (w[3] - w[2]) * 0.5) * 3.4);
-    let q = q + Vec2::splat(0.06);
-    q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - 0.06
+    let s = window_k(k, p);
+    if p.x < 0.0 { s.max(-p.x) } else { s }
 }
 /// The same for the lining's cut round window k (`lining_window`).
 fn lin_k(k: usize, q: Vec3) -> f32 {
@@ -830,7 +796,7 @@ fn even(ring: &[Vec3], step: f32) -> Vec<Vec3> {
 /// Window k's opening in the skin, every centimetre, exactly on its edge.
 fn edge_ring(k: usize) -> Vec<Vec3> {
     let f = |p: Vec3| win_k(k, p);
-    even(&window_ring(k, 0.0, false), 0.01)
+    even(&window_ring(k), 0.01)
         .into_iter()
         .map(|p| {
             let p = snap(p, false);
@@ -1136,7 +1102,7 @@ fn window_frames(m: &mut Mesh) {
     // The centre post between the windshields, and on each side the post
     // between the windshield and the first side window and the one between
     // the side windows.
-    let centre = post_between(&rings[0], &left, 0.17, 0.04, 0.085, 0.10);
+    let centre = post_between(&rings[0], &left, 0.17, 0.04, 0.085, 0.06);
     let fwd = post_between(&rings[0], &rings[1], 0.12, 0.045, 0.072, 0.10);
     let aft = post_between(&rings[1], &rings[2], 0.16, 0.042, 0.07, 0.14);
     post_cover(m, &centre);
@@ -1191,7 +1157,7 @@ fn window_fittings(m: &mut Mesh, rings: &[Vec<Vec3>], fwd: &Post, aft: &Post) {
         m.lathe(&black, q, n, &[[0.016, -0.002], [0.016, 0.002], [0.012, 0.005], [0.0, 0.006]], 16, false);
         let ball = q + n * 0.008;
         m.dome(&black, ball - n * 0.003, n, 0.0075, 0.0075, 10, 0.0);
-        let aim = (Vec3::new(xt * 0.55, 3.10, EYE.z - 0.80 + k as f32 * 0.05) - ball).normalize();
+        let aim = (Vec3::new(xt * 0.55, EYE.y - 0.30, EYE.z - 0.80 + k as f32 * 0.05) - ball).normalize();
         let can = ball + aim * 0.007;
         m.lathe(&black, can, aim, &[[0.0, 0.0], [0.010, 0.0], [0.012, 0.008], [0.012, 0.027], [0.0125, 0.0285], [0.0125, 0.031], [0.0102, 0.031]], 16, false);
         m.disc(&mt(mat::PLASTIC, 0.16, 0.15, 0.13), can + aim * 0.0295, aim, Vec3::Y, 0.0103, 16);
@@ -1322,7 +1288,26 @@ fn main_panel(m: &mut Mesh) -> Face {
     // down to meet the pedestal, angled wings at the ends.
     let top = 0.175;
     let bot = -0.20;
-    let outline: Vec<Vec2> = [(-0.90, top), (0.90, top), (0.97, bot), (0.145, bot), (0.145, -0.43), (-0.145, -0.43), (-0.145, bot), (-0.97, bot)].iter().map(|&(x, y)| Vec2::new(x, y)).collect();
+    // The outboard top corners are cut off along the nose's wall, which closes
+    // in overhead: v_lim(u) is the highest the panel may reach at u and stay
+    // 1.2 cm inside the lining.
+    let v_lim = |u: f32| {
+        let mut v = top;
+        while v > bot {
+            let p = f.at(u, v);
+            if lin_x(p.z, p.y) - p.x.abs() >= 0.012 {
+                break;
+            }
+            v -= 0.002;
+        }
+        v
+    };
+    let mut u_top = 0.90f32;
+    while u_top > 0.5 && v_lim(u_top) < top {
+        u_top -= 0.005;
+    }
+    let v_out = v_lim(0.97).min(top);
+    let outline: Vec<Vec2> = [(-u_top, top), (u_top, top), (0.97, v_out), (0.97, bot), (0.145, bot), (0.145, -0.43), (-0.145, -0.43), (-0.145, bot), (-0.97, bot), (-0.97, v_out)].iter().map(|&(x, y)| Vec2::new(x, y)).collect();
     m.slab(&PANEL_DK, &outline, &[], f.o, f.ax, f.ay, 0.03);
     // A lip along the bottom edge of the outboard panels.
     for sx in [-1.0f32, 1.0] {
@@ -1375,20 +1360,22 @@ fn main_panel(m: &mut Mesh) -> Face {
             label(m, &gq, u, 0.159, 0.017, 0.0033, style::TEXT, [sid("EIU"), sid("FMC"), sid("IRS"), sid("NAV")][k]);
         }
         // Outboard: the clock, master warning and caution, the panel light knobs.
-        let oo = sx * 0.78;
-        plate(m, &g, sx * 0.665, -0.19, sx * 0.88, 0.172, 60.0 + s);
+        // (Inboard of the cut corner, as far up as it allows.)
+        let oo = sx * 0.76;
+        plate(m, &g, sx * 0.665, -0.19, sx * 0.80, v_lim(0.80).min(0.172) - 0.003, 60.0 + s);
+        plate(m, &g, sx * 0.80, -0.19, sx * 0.88, v_lim(0.88).min(0.172) - 0.003, 62.0 + s);
         let (ua, ub) = (oo - 0.05, oo + 0.05);
         let (ua, ub) = (ua.min(ub), ua.max(ub));
         let _ = (ua, ub);
-        instrument(m, &gq, oo, 0.075, 0.032, 14.0, 61.0 + s);
-        readout(m, &gq.sub(0.0, 0.0, 0.011), oo, 0.062, 0.014, 0.0055, screen::CLOCK);
-        pbutton(m, &gq, oo - 0.03, -0.012, 0.016, 0.011, style::BUTTON_LIT, sid("WARNING"));
-        pbutton(m, &gq, oo + 0.03, -0.012, 0.016, 0.011, style::BUTTON, sid("CAUTION"));
+        instrument(m, &gq, oo, 0.05, 0.032, 14.0, 61.0 + s);
+        readout(m, &gq.sub(0.0, 0.0, 0.011), oo, 0.037, 0.014, 0.0055, screen::CLOCK);
+        pbutton(m, &gq, oo - 0.03, -0.024, 0.016, 0.011, style::BUTTON_LIT, sid("WARNING"));
+        pbutton(m, &gq, oo + 0.03, -0.024, 0.016, 0.011, style::BUTTON, sid("CAUTION"));
         for k in 0..3 {
-            knob(m, &gq, oo + (k as f32 - 1.0) * 0.04, -0.085, 0.0055, s + 20.0 + k as f32, true);
-            label(m, &gq, oo + (k as f32 - 1.0) * 0.04, -0.062, 0.016, 0.003, style::TEXT, [sid("PANEL"), sid("FLOOD"), sid("DSPL")][k]);
+            knob(m, &gq, oo + (k as f32 - 1.0) * 0.04, -0.092, 0.0055, s + 20.0 + k as f32, true);
+            label(m, &gq, oo + (k as f32 - 1.0) * 0.04, -0.069, 0.016, 0.003, style::TEXT, [sid("PANEL"), sid("FLOOD"), sid("DSPL")][k]);
         }
-        pbutton(m, &gq, oo, -0.15, 0.02, 0.012, style::BUTTON, sid("GND PROX"));
+        pbutton(m, &gq, oo, -0.155, 0.02, 0.012, style::BUTTON, sid("GND PROX"));
         // Under each pilot's pair: the ground proximity panel and the
         // display select switches.
         plate(m, &g, sx * 0.665, -0.19, sx * 0.222, -0.112, 70.0 + s);
@@ -2159,7 +2146,9 @@ fn aft_deck(m: &mut Mesh) {
         .map(|k| {
             let th = k as f32 / 64.0 * TAU;
             let q = sec_pt(&s, if th > PI { TAU - th } else { th });
-            Vec3::new(if th > PI { -q.x } else { q.x }, q.y.max(FLOOR - 0.01), zb)
+            let y = q.y.max(FLOOR - 0.01);
+            let x = q.x.min(lin_x(zb, y));
+            Vec3::new(if th > PI { -x } else { x }, y, zb)
         })
         .collect();
     m.fan(&mt(mat::PLASTIC, 0.40, 0.38, 0.34), Vec3::new(0.0, FLOOR + 1.0, zb), &ring, Vec3::NEG_Z);
@@ -2179,16 +2168,20 @@ fn aft_deck(m: &mut Mesh) {
     }
     // The circuit breaker panels on the walls behind each pilot.
     for sx in [-1.0f32, 1.0] {
-        let (za, zb2) = (EYE.z + 0.62, EYE.z + 1.55);
+        // From behind the No. 3 window aft, leaning in with the wall (which
+        // closes in steeply up here): 3 cm inside the lining where it is
+        // narrowest, at the front end. (Upright, their tops came out through the skin.)
+        let za = (EYE.z + 0.62).max(bz(WIN[2][1][0] + WIN_R + TRIM + 0.06));
+        let zb2 = EYE.z + 1.55;
         let y0 = FLOOR + 0.55;
         let y1 = FLOOR + 1.45;
         let zc = (za + zb2) * 0.5;
-        let yc = (y0 + y1) * 0.5;
-        let xw = lin_x(zc, yc) - 0.03;
-        let f = Face::new(Vec3::new(sx * xw, yc, zc), Vec3::new(0.0, 0.0, -sx), Vec3::Y);
+        let (xb, xt) = (lin_x(za, y0) - 0.03, lin_x(za, y1) - 0.03);
+        let up = Vec3::new(sx * (xt - xb), y1 - y0, 0.0);
+        let f = Face::new(Vec3::new(sx * (xb + xt) * 0.5, (y0 + y1) * 0.5, zc), Vec3::new(0.0, 0.0, -sx), up.normalize());
         let f = if f.n().x * sx > 0.0 { Face::new(f.o, -f.ax, f.ay) } else { f };
         let hz = (zb2 - za) * 0.5;
-        let hy = (y1 - y0) * 0.5;
+        let hy = up.length() * 0.5;
         m.rbox(&PANEL_DK, f.at_h(0.0, 0.0, -0.02), Vec3::new(hz, hy, 0.025), 0.006, f.rot());
         for r in 0..3 {
             let (v0, v1) = (-hy + r as f32 * hy * 2.0 / 3.0, -hy + (r + 1) as f32 * hy * 2.0 / 3.0);
@@ -2233,8 +2226,12 @@ fn aft_deck(m: &mut Mesh) {
 
 /// The windshield wipers, parked along the bottom of each windshield.
 pub fn wipers(m: &mut Mesh) {
+    // Along the foot of the outline, from the centre post out to where the
+    // post to the No. 2 window meets it (the outline runs on past the skin).
     let a = Vec2::new(WSHIELD[0][0], WSHIELD[0][1]);
-    let b = Vec2::new(WSHIELD[1][0], WSHIELD[1][1]);
+    let foot = a.y - WIN_R;
+    let x_out = shell_x(bz(WS_AFT[0] + WS_AFT[2] * (foot - WS_AFT[1])), foot, false);
+    let b = Vec2::new(x_out - WIN_R - 0.02, a.y);
     let on_skin = |t: f32, lift: f32| {
         let p = a.lerp(b, t) - Vec2::new(0.0, 0.085);
         let z = station_at(p.x, p.y, false);
@@ -2300,6 +2297,72 @@ pub fn sees_inside(eye: Vec3, d: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far p lies inside the skin: across (at its height) or down (at its
+    /// x, in the upper half), whichever is less, so near the crown it is not
+    /// overstated; negative outside.
+    fn margin(q: Vec3) -> f32 {
+        let s = sec(q.z);
+        if q.y >= s.top {
+            return s.top - q.y;
+        }
+        let across = shell_x(q.z, q.y, false) - q.x.abs();
+        if q.y < s.mid || q.x.abs() >= s.w {
+            return across;
+        }
+        let (mut a, mut c) = (0.0f32, FRAC_PI_2);
+        for _ in 0..30 {
+            let m = (a + c) * 0.5;
+            if sec_pt(&s, m).x < q.x.abs() { a = m } else { c = m }
+        }
+        let down = sec_pt(&s, (a + c) * 0.5).y - q.y;
+        if across.abs() < down.abs() { across } else { down }
+    }
+
+    /// Nothing on the flight deck reaches out through the nose's skin. (The
+    /// seals and trims that meet the skin at the openings' edges are left
+    /// out.) Raising the deck to Boeing's eye height once pushed the panel's
+    /// corners, the breaker panels and the front bulkhead through it.
+    #[test]
+    fn deck_fits_inside_the_skin() {
+        let mut b = Builder::default();
+        build(&mut b);
+        let mut worst: Vec<(f32, &str, Vec3)> = Vec::new();
+        for pc in &b.pieces {
+            let mut w = (1.0f32, Vec3::ZERO);
+            for v in &pc.mesh.v {
+                let q = Vec3::from(v.pos);
+                let m = if window(q) < 0.03 { 1.0 } else { margin(q) };
+                if m < w.0 {
+                    w = (m, q);
+                }
+            }
+            worst.push((w.0, pc.name, w.1));
+        }
+        if std::env::var("DECK_OUT").is_ok() {
+            for pc in &b.pieces {
+                let mut out: Vec<(f32, Vec3)> = Vec::new();
+                for v in &pc.mesh.v {
+                    let q = Vec3::from(v.pos);
+                    let m = if window(q) < 0.03 { 1.0 } else { margin(q) };
+                    if m < -0.002 && !out.iter().any(|o| (o.1 - q).length() < 0.15) {
+                        out.push((m, q));
+                    }
+                }
+                for (m, q) in out.iter().take(12) {
+                    println!("  {}: {m:.3} at d {:.2} x {:.2} y {:.2}", pc.name, q.z + ZN, q.x, q.y);
+                }
+            }
+        }
+        worst.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (m, name, q) in worst.iter().take(6) {
+            println!("{name}: {m:.4} m in at d {:.2}, x {:.2}, y {:.2}", q.z + ZN, q.x, q.y);
+        }
+        let (m, name, q) = worst[0];
+        // (The post covers are flat across and bridge the curved skin at their
+        // ends: they may graze it by a few millimetres.)
+        assert!(m > -0.008, "{name} sticks out of the skin by {:.3} m at d {:.2}, x {:.2}, y {:.2}", -m, q.z + ZN, q.x, q.y);
+    }
 
     #[test]
     fn strings_resolve() {
@@ -2393,4 +2456,3 @@ mod tests {
         assert!(down.to_degrees() < -10.0);
     }
 }
-
