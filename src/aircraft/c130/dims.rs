@@ -786,8 +786,13 @@ pub const PED_TOP_Y: f32 = by(DECK_FLOOR_H + 0.80);
 pub const PED_AFT_Z: f32 = bz(3.75);
 pub const PED_LEVER_Z: f32 = bz(3.05);
 /// The overhead panel: its forward and aft stations, its lowest face (body y), half width.
-pub const OVHD_FWD_Z: f32 = bz(3.40);
-pub const OVHD_AFT_Z: f32 = bz(4.40);
+/// It starts just behind the windshield's top (about 2.3 m back, 4.0 m up)
+/// as in the photographs, where the fire handles hang over the top of the
+/// centre panes (the ceiling there, `deck_ceiling`, is about 4.3 m up), and
+/// runs back over the pilots' heads [est]. (Until 2026-12 it started 3.40 m
+/// back, overhead of the pilots.)
+pub const OVHD_FWD_Z: f32 = bz(2.85);
+pub const OVHD_AFT_Z: f32 = bz(4.25);
 pub const OVHD_LOW_Y: f32 = by(DECK_FLOOR_H + 1.65);
 pub const OVHD_HALF_W: f32 = 0.40;
 /// Where the landing gear lever sits on the main panel: its rest point, on
