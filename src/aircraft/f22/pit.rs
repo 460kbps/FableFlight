@@ -36,7 +36,7 @@ use hp::{BEZEL, BLK, COMBINER_FRAME, FLOOR_M, GLARE, GREEN_LENS, GREY, GREY_DK, 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// The light grey square keys round the displays and on the ICP (the museum aircraft's).
-const KEY: Mat = mt(mat::PLASTIC, 0.60, 0.60, 0.58);
+const KEY: Mat = mt(mat::PLASTIC, 0.72, 0.72, 0.70);
 const KNOB_CAP: Mat = mt(mat::PLASTIC, 0.70, 0.70, 0.68);
 
 /// What `mat::DISPLAY` extra the Raptor's screens get (pit18.wgsl `display22`).
@@ -316,9 +316,9 @@ fn main_panel(m: &mut Mesh, f: &Face) {
     hp::light(m, f, 0.370, -0.150, 0.014, 0.010, sid("JETT"), &mt(mat::LAMP, 1.0, 0.55, 0.05).x(lamp::ANNUNC));
     // Down the left edge: the landing gear's lights over the handle's slot,
     // the gear placard, the brake handle's placard under it.
-    hp::word(m, f, -0.372, 0.020, 0.0030, "LDG GEAR");
+    hp::word(m, f, -0.380, 0.020, 0.0030, "LDG GEAR");
     for (i, s) in ["NOSE", "LEFT", "RIGHT"].iter().enumerate() {
-        hp::light(m, f, -0.392 + i as f32 * 0.020, 0.003, 0.0085, 0.0060, sid(s), &GREEN_LENS);
+        hp::light(m, f, -0.397 + i as f32 * 0.017, 0.003, 0.0072, 0.0058, sid(s), &GREEN_LENS);
     }
     m.rbox(&mt(mat::BLACK, 0.004, 0.004, 0.004), f.at_h(GEAR_U, GEAR_V, 0.0), Vec3::new(0.0055, 0.034, 0.002), 0.002, f.rot());
     hp::word(m, f, GEAR_U + 0.018, GEAR_V + 0.026, 0.0028, "UP");
@@ -384,7 +384,8 @@ const HUD_BASE: Vec3 = Vec3::new(0.0, 0.872, -6.162);
 
 /// The HUD on top of the glare shield: a low, wide body, the combiner's frame and the bar at its foot.
 fn hud(m: &mut Mesh) {
-    m.rbox(&BLK, Vec3::new(0.0, 0.805, -6.275), Vec3::new(0.125, 0.052, 0.125), 0.012, Quat::from_rotation_x(0.05));
+    // (its underside clear of the ICP below it)
+    m.rbox(&BLK, Vec3::new(0.0, 0.818, -6.275), Vec3::new(0.125, 0.040, 0.125), 0.012, Quat::from_rotation_x(0.05));
     // Its rear face, sloping, with the camera window and the photocell.
     let rf = Face::new(Vec3::new(0.0, 0.828, -6.142), Vec3::X, Vec3::new(0.0, 1.0, 0.25));
     m.rbox(&BEZEL, rf.o, Vec3::new(0.118, 0.026, 0.006), 0.004, rf.rot());
@@ -424,7 +425,7 @@ fn combiner(m: &mut Mesh) {
 /// pilot and tipped up to face him.
 fn icp_face() -> Face {
     let t = 24f32.to_radians();
-    Face::new(Vec3::new(0.0, 0.722, -6.150), Vec3::X, Vec3::new(0.0, t.cos(), -t.sin()))
+    Face::new(Vec3::new(0.0, 0.726, -6.148), Vec3::X, Vec3::new(0.0, t.cos(), -t.sin()))
 }
 const ICP_HW: f32 = 0.112;
 const ICP_HH: f32 = 0.048;
@@ -482,7 +483,11 @@ fn icp_body(m: &mut Mesh) {
         let lf = Face::new(c, Vec3::X, f.ay);
         m.rbox(&mt(mat::SATIN, 0.16, 0.16, 0.17), lf.at_h(0.0, 0.0, -0.004), Vec3::new(0.030, 0.014, 0.010), 0.004, lf.rot());
         for (k, w) in words.iter().enumerate() {
-            hp::light(m, &lf.sub(0.0, 0.0, 0.006), -0.014 + k as f32 * 0.028, 0.0, 0.011, 0.0095, sid(w), &RED_LENS);
+            // a red lens with its one-word legend (dark until lit)
+            let g = lf.sub(-0.014 + k as f32 * 0.028, 0.0, 0.006);
+            m.rbox(&BEZEL, g.at_h(0.0, 0.0, 0.003), Vec3::new(0.013, 0.0115, 0.003), 0.0012, g.rot());
+            m.rbox(&RED_LENS, g.at_h(0.0, 0.0, 0.0062), Vec3::new(0.011, 0.0095, 0.0006), 0.0004, g.rot());
+            rect(m, &legend_mat(11, sid(w), Vec3::new(0.03, 0.02, 0.02)), g.at_h(0.0, 0.0, 0.0070), g.ax, g.ay, 0.010, 0.0060);
         }
     }
 }

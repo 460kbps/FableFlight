@@ -257,24 +257,26 @@ fn throttle_mesh(m: &mut Mesh, piv: Vec3, inboard: bool) {
     m.rbox(&ARM_STEEL, piv + Vec3::Y * (THR_ARM - 0.008), Vec3::new(0.008, 0.010, 0.016), 0.004, Quat::IDENTITY);
     let base = piv + Vec3::Y * THR_ARM;
     let frame = move |t: f32| -> (Vec3, Vec3, Vec3) {
-        // rising, then curling forward at the top where the thumb switches are
-        let up = Vec3::new(0.0, 1.0, -0.35 * t).normalize();
-        (base + Vec3::new(0.0, 0.085 * t, -0.006 * t - 0.014 * t * t), Vec3::X, up)
+        // a slim neck rising out of the arm, then the head curling forward over the fingers
+        let up = Vec3::new(0.0, 1.0, -0.5 * t).normalize();
+        (base + Vec3::new(0.0, 0.080 * t, -0.022 * t * t), Vec3::X, up)
     };
     let sect = move |t: f32| -> [f32; 4] {
-        // outboard / inboard half widths (the palm swell on the outer face of the pair)
-        let w = 0.0145 + 0.002 * (t * PI).sin();
+        // inboard / outboard half widths; the palm swells over the pair's outer faces
+        let w = 0.012 + 0.004 * crate::airframe::smoothstep(0.0, 0.6, t);
         let swell = 0.004 * (t * PI).sin();
-        let (o, i) = if inboard { (w, w + swell) } else { (w + swell, w) };
-        let front = 0.020 + 0.004 * crate::airframe::smoothstep(0.6, 0.95, t) - 0.0025 * ((t * 3.0 * TAU).cos() * 0.5 + 0.5) * crate::airframe::smoothstep(0.1, 0.25, t) * (1.0 - crate::airframe::smoothstep(0.55, 0.65, t));
-        let back = 0.030 - 0.006 * t;
-        [o, i, front, back]
+        let (i, o) = if inboard { (w + swell, w) } else { (w, w + swell) };
+        // finger grooves down the front under the overhanging head; the palm's curve behind
+        let grooves = 0.0022 * ((t - 0.12) / 0.14 * TAU).cos().max(-0.3) * crate::airframe::smoothstep(0.08, 0.16, t) * (1.0 - crate::airframe::smoothstep(0.48, 0.56, t));
+        let front = 0.012 + grooves + 0.016 * crate::airframe::smoothstep(0.45, 0.95, t);
+        let back = 0.022 + 0.006 * (t * PI).sin();
+        [i, o, front, back]
     };
-    loft(m, &GRIP, 12, 26, &frame, &sect, Vec3::new(0.0, 1.0, 0.15), 0.008);
+    loft(m, &GRIP, 16, 26, &frame, &sect, Vec3::new(0.0, 1.0, 0.25), 0.005);
     let (top, _, _) = frame(1.0);
     if inboard {
         // On top: the cursor slew control, a pressure-sensitive nub in its collar.
-        let c = top + Vec3::new(0.0, 0.0085, -0.004);
+        let c = top + Vec3::new(0.0, 0.0050, -0.004);
         m.lathe(&CAP, c, Vec3::new(0.0, 1.0, 0.2), &[[0.0060, 0.0], [0.0060, 0.0018], [0.0042, 0.0026], [0.0042, 0.0018]], 14, false);
         m.lathe(&mt(mat::RUBBER, 0.06, 0.06, 0.062).pat(pat::KNURL), c + Vec3::Y * 0.0008, Vec3::new(0.0, 1.0, 0.2), &[[0.0038, 0.0], [0.0038, 0.0022], [0.0026, 0.0040], [0.0, 0.0044]], 12, false);
         // Under the fingers in front: the weapon select switch (a forward-facing hat).

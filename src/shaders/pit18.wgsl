@@ -589,7 +589,6 @@ fn eng22(p: vec2f, aa: f32) -> vec3f {
   let run = sat((n1 - 0.05) * 2.0);
   let x = sat((n1 - 0.62) / 0.38);
   var col = vec3f(0.0);
-  col = put(col, GRN22, str_at(p, vec2f(0.0, 0.78), S_ENG, 0.07, aa, 0.0));
   for (var e = 0; e < 2; e++) {
     let cx = select(-0.45, 0.45, e == 1);
     col = put(col, GRN22, str_at(p, vec2f(cx, 0.78), select(S_L, S_R, e == 1), 0.07, aa, 0.0));
@@ -775,7 +774,7 @@ fn hud22_ink(q: vec2f, aa: f32) -> f32 {
   }
   a = max(a, max(seg_line(q, vec2f(-0.35, 0.0), vec2f(0.35, 0.0), w, aa), seg_line(q, vec2f(0.0, -0.35), vec2f(0.0, 0.35), w, aa)) * step(0.12, length(q)));
   let hdg = P0.w;
-  let hy = 7.2;
+  let hy = 5.6;
   let s = 0.45;
   let hx = q.x / s + hdg;
   let h5 = round(hx / 5.0) * 5.0;
