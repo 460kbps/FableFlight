@@ -346,7 +346,8 @@ impl App {
         }
         self.ended = None;
         self.log.clear();
-        match run::spawn(&self.game, &[], &self.cfg.stage_ms, Some(ctx.clone())) {
+        let args = if self.cfg.vr_mode { vec!["--vr".to_string()] } else { Vec::new() };
+        match run::spawn(&self.game, &args, &self.cfg.stage_ms, Some(ctx.clone())) {
             Ok(r) => self.task = Task::Playing { run: r, ready: false },
             Err(e) => self.ended = Some((format!("Couldn't start {}: {e}", self.game.display()), true)),
         }
@@ -946,6 +947,32 @@ impl App {
                 ui.add_space(2.0);
                 ui.label(RichText::new(n).size(13.0).color(WARN));
             }
+        });
+        ui.add_space(10.0);
+        style::card(ui, |ui| {
+            style::heading(ui, "Launcher");
+            ui.add_space(2.0);
+            style::row(ui, "Minimise when the game is ready", "Out of the way once the game's window is up; back when you quit", |ui| {
+                if style::switch(ui, &mut self.cfg.minimize_on_ready) {
+                    self.cfg.save();
+                }
+            });
+            style::row(ui, "Start in VR mode", "Start the game with OpenXR headset rendering and tracking", |ui| {
+                if style::switch(ui, &mut self.cfg.vr_mode) {
+                    self.cfg.save();
+                }
+            });
+            style::row(ui, "Check for updates on start", "Asks GitHub for the latest release when the launcher opens", |ui| {
+                if style::switch(ui, &mut self.cfg.check_updates) {
+                    self.cfg.save();
+                }
+            });
+            ui.horizontal(|ui| {
+                style::note(ui, format!("Game folder: {}", self.dir.display()));
+                if run::log_path().exists() && ui.link(RichText::new("Open the last game log").size(13.0).color(style::LINK)).clicked() {
+                    open_path(&run::log_path());
+                }
+            });
         });
         if let Some((_, true)) = &self.ended {
             if !self.log.is_empty() {

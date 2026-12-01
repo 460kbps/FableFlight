@@ -4,12 +4,14 @@ use crate::*;
 
 impl Game {
     /// The start screen drawn over the globe: labels, the chosen spot, and the panel.
-    pub(crate) fn menu_ui(&mut self, vp: Mat4, cam: DVec3, w: f32, h: f32) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32) {
+    pub(crate) fn menu_ui(&mut self, vp: Mat4, cam: DVec3, cam_up: DVec3, cam_right: DVec3, w: f32, h: f32) -> ((Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32), vr::VrGlobeLabels) {
         let raw = self.egui_input();
         let mut go: Option<String> = None;
         let mut start = false;
         let mut jump: Option<(f64, f64, &'static str)> = None;
         let mut airport: Option<u32> = None;
+        let mut vr_raw_labels = Vec::new();
+        let vr_globe_mode = self.r.xr_active();
         let alt = self.menu.alt;
         self.src.google.update_attribution(self.menu.lat, self.menu.lon, alt);
         let out = self.egui_ctx.clone().run_ui(raw, |root| {
@@ -32,6 +34,7 @@ impl Game {
                 menu::Screen::Main => {
                     self.main_menu(ctx);
                     padui::focus_ring(ctx, menu::ACCENT);
+                    self.vr_ui_finish(ctx);
                     return;
                 }
                 menu::Screen::Settings => {
@@ -40,26 +43,31 @@ impl Game {
                         self.pad_home = true;
                     }
                     padui::focus_ring(ctx, menu::ACCENT);
+                    self.vr_ui_finish(ctx);
                     return;
                 }
                 menu::Screen::Aircraft => {
                     self.aircraft_screen(ctx);
                     padui::focus_ring(ctx, menu::ACCENT);
+                    self.vr_ui_finish(ctx);
                     return;
                 }
                 menu::Screen::Logbook => {
                     self.logbook_screen(ctx);
                     padui::focus_ring(ctx, menu::ACCENT);
+                    self.vr_ui_finish(ctx);
                     return;
                 }
                 menu::Screen::Career => {
                     self.career_screen(ctx);
                     padui::focus_ring(ctx, menu::ACCENT);
+                    self.vr_ui_finish(ctx);
                     return;
                 }
                 menu::Screen::Activities => {
                     self.activities_screen(ctx);
                     padui::focus_ring(ctx, menu::ACCENT);
+                    self.vr_ui_finish(ctx);
                     return;
                 }
                 menu::Screen::Fly => {}
@@ -82,6 +90,20 @@ impl Game {
                 (x > -50.0 && y > -50.0 && x < w + 50.0 && y < h + 50.0).then(|| egui::pos2(x / ppp, y / ppp))
             };
             let painter = ctx.layer_painter(egui::LayerId::background());
+            let near_side_pos = |lat: f64, lon: f64| -> Option<(Vec3, Vec3, Vec3, f32)> {
+                let p = geo::lla_to_pos(lat.to_radians(), lon.to_radians(), 0.0);
+                if p.normalize().dot((cam - p).normalize()) < 0.05 {
+                    return None;
+                }
+                let rel = (p - cam).as_vec3();
+                let (right, up, scale) = vr::globe_label_basis(rel, cam_up.as_vec3(), cam_right.as_vec3())?;
+                Some((rel, right, up, scale))
+            };
+            let push_vr_text = |at: egui::Pos2, text: &str, size: f32, color: Color32, shapes: &mut Vec<egui::Shape>| {
+                let galley = painter.layout_no_wrap(text.to_string(), menu::medium(size), color);
+                let pos = Align2::LEFT_CENTER.anchor_size(at, galley.size()).min;
+                shapes.push(egui::Shape::galley(pos, galley, color));
+            };
             let label = |p: egui::Pos2, text: &str, size: f32, col: Color32| {
                 painter.text(p + egui::vec2(1.0, 1.0), Align2::LEFT_CENTER, text, menu::medium(size), Color32::from_black_alpha(200));
                 painter.text(p, Align2::LEFT_CENTER, text, menu::medium(size), col);
@@ -99,8 +121,18 @@ impl Game {
                     }
                     let clear = |p: &egui::Pos2| pick_at.is_none_or(|k| (*p - k).length() > 70.0) && dest_at.is_none_or(|k| (*p - k).length() > 70.0) && mp_at.iter().all(|m| (m.y - p.y).abs() > 16.0 || (m.x - p.x).abs() > 90.0);
                     if let Some(p) = project(*lat, *lon).filter(clear) {
-                        painter.circle_filled(p, 2.5, Color32::from_rgba_unmultiplied(255, 255, 255, 220));
-                        label(p + egui::vec2(7.0, 0.0), tr_en(name), if *tier == 1 { 14.0 } else { 12.5 }, Color32::from_rgba_unmultiplied(255, 255, 255, 225));
+                        if !vr_globe_mode {
+                            painter.circle_filled(p, 2.5, Color32::from_rgba_unmultiplied(255, 255, 255, 220));
+                            label(p + egui::vec2(7.0, 0.0), tr_en(name), if *tier == 1 { 14.0 } else { 12.5 }, Color32::from_rgba_unmultiplied(255, 255, 255, 225));
+                        }
+                    }
+                    if vr_globe_mode {
+                        if let Some((rel, right, up, scale)) = near_side_pos(*lat, *lon) {
+                            let col = Color32::from_rgba_unmultiplied(255, 255, 255, 225);
+                            let mut shapes = vec![egui::Shape::circle_filled(egui::Pos2::ZERO, 2.5, col)];
+                            push_vr_text(egui::pos2(7.0, 0.0), tr_en(name), if *tier == 1 { 14.0 } else { 12.5 }, col, &mut shapes);
+                            vr_raw_labels.push((rel, right, up, scale, shapes));
+                        }
                     }
                 }
             }
@@ -120,14 +152,28 @@ impl Game {
                         let chosen = self.menu.airport == Some(i);
                         let hover = ctx.pointer_hover_pos().is_some_and(|h| (h - p).length() < 14.0 / ppp) || aim.is_some_and(|c| (c - p).length() < 28.0);
                         let col = if chosen || hover { menu::ACCENT } else if a.kind == 2 { Color32::from_rgb(120, 200, 255) } else { Color32::from_rgb(170, 200, 220) };
-                        if hover {
+                        if hover && !vr_globe_mode {
                             painter.circle_stroke(p, 8.0, egui::Stroke::new(1.5, col));
                             label(p + egui::vec2(if chosen { 18.0 } else { 6.0 }, 16.0), &a.name.chars().take(40).collect::<String>(), 13.0, col);
                         }
-                        painter.rect_filled(egui::Rect::from_center_size(p, egui::vec2(5.0, 5.0)), 1.0, col);
+                        if !vr_globe_mode {
+                            painter.rect_filled(egui::Rect::from_center_size(p, egui::vec2(5.0, 5.0)), 1.0, col);
+                        }
                         // the chosen airport is named by the start marker.
-                        if !chosen {
+                        if !chosen && !vr_globe_mode {
                             label(p + egui::vec2(6.0, 0.0), &a.ident, if a.kind == 2 { 13.0 } else { 12.0 }, col);
+                        }
+                        if vr_globe_mode {
+                            if let Some((rel, right, up, scale)) = near_side_pos(a.lat, a.lon) {
+                                let mut shapes = vec![egui::Shape::rect_filled(egui::Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(5.0, 5.0)), 1.0, col)];
+                                if hover {
+                                    push_vr_text(egui::pos2(7.0, 15.0), &a.name.chars().take(40).collect::<String>(), 13.0, col, &mut shapes);
+                                }
+                                if !chosen {
+                                    push_vr_text(egui::pos2(6.0, 0.0), &a.ident, if a.kind == 2 { 13.0 } else { 12.0 }, col, &mut shapes);
+                                }
+                                vr_raw_labels.push((rel, right, up, scale, shapes));
+                            }
                         }
                     }
                 }
@@ -151,21 +197,37 @@ impl Game {
                     let arrow = |k: f32| vec![p + dir * 8.0 * k, p - dir * 5.0 * k + side * 5.5 * k, p - dir * 2.0 * k, p - dir * 5.0 * k - side * 5.5 * k];
                     let hover = ctx.pointer_hover_pos().is_some_and(|m| (m - p).length() < 12.0) || aim.is_some_and(|c| (c - p).length() < 20.0);
                     let k = if hover { 1.35 } else { 1.0 };
-                    painter.add(egui::Shape::closed_line(arrow(k), egui::Stroke::new(3.0, shade)));
-                    // (two triangles: the arrowhead's notch makes it concave)
-                    let a = arrow(k);
-                    painter.add(egui::Shape::convex_polygon(vec![a[0], a[1], a[2]], col, egui::Stroke::NONE));
-                    painter.add(egui::Shape::convex_polygon(vec![a[0], a[2], a[3]], col, egui::Stroke::NONE));
                     let at = p + egui::vec2(11.0, 0.0);
                     let room = egui::Rect::from_min_size(at - egui::vec2(0.0, 9.0), egui::vec2(9.0 * sp.name.chars().count() as f32 + 8.0, 18.0));
-                    if hover || (!crowd && named.iter().all(|r| !r.intersects(room))) {
+                    if !vr_globe_mode {
+                        painter.add(egui::Shape::closed_line(arrow(k), egui::Stroke::new(3.0, shade)));
+                        // (two triangles: the arrowhead's notch makes it concave)
+                        let a = arrow(k);
+                        painter.add(egui::Shape::convex_polygon(vec![a[0], a[1], a[2]], col, egui::Stroke::NONE));
+                        painter.add(egui::Shape::convex_polygon(vec![a[0], a[2], a[3]], col, egui::Stroke::NONE));
+                    }
+                    if !vr_globe_mode && (hover || (!crowd && named.iter().all(|r| !r.intersects(room)))) {
                         label(at, &sp.name, 13.0, col);
                         named.push(room);
                     }
-                    if hover {
+                    if hover && !vr_globe_mode {
                         let ac = mp_proto::AIRCRAFT.get(sp.aircraft as usize).copied().unwrap_or("?");
                         let how = if sp.flags & mp_proto::F_GROUND != 0 { t!("game.on_the_ground").to_string() } else { format!("{:.0} ft  ·  {} kt  ·  {:03.0}°", sp.alt_m() * 3.28084, sp.speed, sp.heading_deg()) };
                         label(p + egui::vec2(11.0, 15.0), &format!("{ac}  ·  {how}"), 11.5, Color32::from_rgba_unmultiplied(255, 255, 255, 220));
+                    }
+                    if vr_globe_mode {
+                        if let Some((rel, right, up, scale)) = near_side_pos(la, lo) {
+                            let mut shapes = vec![egui::Shape::circle_filled(egui::Pos2::ZERO, 3.0, col)];
+                            if hover || !crowd {
+                                push_vr_text(egui::pos2(8.0, 0.0), &sp.name, 13.0, col, &mut shapes);
+                            }
+                            if hover {
+                                let ac = mp_proto::AIRCRAFT.get(sp.aircraft as usize).copied().unwrap_or("?");
+                                let how = if sp.flags & mp_proto::F_GROUND != 0 { t!("game.on_the_ground").to_string() } else { format!("{:.0} ft  ·  {} kt  ·  {:03.0}°", sp.alt_m() * 3.28084, sp.speed, sp.heading_deg()) };
+                                push_vr_text(egui::pos2(8.0, 15.0), &format!("{ac}  ·  {how}"), 11.5, Color32::from_rgba_unmultiplied(255, 255, 255, 220), &mut shapes);
+                            }
+                            vr_raw_labels.push((rel, right, up, scale, shapes));
+                        }
                     }
                 }
             }
@@ -248,12 +310,23 @@ impl Game {
             }
             if let Some((lat, lon)) = self.menu.pick {
                 if let Some(p) = project(lat, lon) {
-                    let accent = menu::ACCENT;
-                    let pulse = 11.0 + 3.0 * (self.real * 3.0).sin() as f32;
-                    painter.circle_stroke(p, pulse, egui::Stroke::new(2.0, accent));
-                    painter.circle_filled(p, 3.5, accent);
-                    let name = self.menu.airport.map(|i| airports::Db::get().apts[i as usize].ident.clone());
-                    label(p + egui::vec2(18.0, 0.0), &name.unwrap_or_else(|| t!("game.start_here").to_string()), 16.0, accent);
+                    if !vr_globe_mode {
+                        let accent = menu::ACCENT;
+                        let pulse = 11.0 + 3.0 * (self.real * 3.0).sin() as f32;
+                        painter.circle_stroke(p, pulse, egui::Stroke::new(2.0, accent));
+                        painter.circle_filled(p, 3.5, accent);
+                        let name = self.menu.airport.map(|i| airports::Db::get().apts[i as usize].ident.clone());
+                        label(p + egui::vec2(18.0, 0.0), &name.unwrap_or_else(|| t!("game.start_here").to_string()), 16.0, accent);
+                    }
+                }
+                if vr_globe_mode {
+                    if let Some((rel, right, up, scale)) = near_side_pos(lat, lon) {
+                        let accent = menu::ACCENT;
+                        let mut shapes = vec![egui::Shape::circle_filled(egui::Pos2::ZERO, 3.5, accent)];
+                        let name = self.menu.airport.map(|i| airports::Db::get().apts[i as usize].ident.clone());
+                        push_vr_text(egui::pos2(18.0, 0.0), &name.unwrap_or_else(|| t!("game.start_here").to_string()), 16.0, accent, &mut shapes);
+                        vr_raw_labels.push((rel, right, up, scale, shapes));
+                    }
                 }
             }
             if let Some(c) = aim {
@@ -556,6 +629,7 @@ impl Game {
             }
             self.credits(ctx, Credits::Label);
             padui::focus_ring(ctx, ACCENT);
+            self.vr_ui_finish(ctx);
         });
         self.egui_state.handle_platform_output(&self.window, out.platform_output);
         if self.mouse_captured { self.window.set_cursor_visible(false); }
@@ -590,6 +664,7 @@ impl Game {
             self.begin();
         }
         let jobs = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
-        (jobs, out.textures_delta, out.pixels_per_point)
+        let labels = super::vr::tessellate_vr_labels(&self.egui_ctx, vr_raw_labels, out.pixels_per_point);
+        ((jobs, out.textures_delta, out.pixels_per_point), labels)
     }
 }
