@@ -139,6 +139,7 @@ fn shaders_validate() {
     ok &= check("ocean", include_str!("../src/shaders/ocean.wgsl"));
     ok &= check("shore", include_str!("../src/shaders/shore.wgsl"));
     ok &= check("hiz", include_str!("../src/shaders/hiz.wgsl"));
+    ok &= check("vr_ui", include_str!("../src/shaders/vr_ui.wgsl"));
     // AMD FSR 3.1 upscaler port: standalone compute passes (fsr3.rs).
     ok &= check("fsr3", include_str!("../src/shaders/fsr3.wgsl"));
     for (name, src) in [
@@ -159,6 +160,7 @@ fn shaders_validate() {
         ("precip", include_str!("../src/shaders/precip.wgsl")),
         ("contrails", include_str!("../src/shaders/contrails.wgsl")),
         ("scenery", include_str!("../src/shaders/scenery.wgsl")),
+        ("vr_hand", include_str!("../src/shaders/vr_hand.wgsl")),
         ("wires", include_str!("../src/shaders/wires.wgsl")),
     ] {
         ok &= check(name, &format!("{common}\n{src}"));

@@ -122,6 +122,9 @@ mod snowmap;
 mod snowtrack;
 mod world;
 mod yasim;
+pub mod vr;
+mod vr_cockpit;
+mod vr_menu;
 mod app;
 mod cli;
 mod devtools;
@@ -268,6 +271,7 @@ struct Loaded {
     group_mesh: Vec<usize>,
     piece_cut: Vec<bool>,
     piece_inner: Vec<bool>,
+    piece_cockpit_glass: Vec<bool>,
     group_pivots: Vec<(Vec3, f32)>,
     /// what the anti-aliasing takes to be flying along with the camera:
     /// everything within the aircraft's bounds, and a little around them for
@@ -275,6 +279,25 @@ struct Loaded {
     plane_box: [[f32; 4]; 2],
     /// its outside lights (glow sprites, landing-light beam)
     lamps: Vec<airframe::Lamp>,
+}
+
+/// Glass that causes stereo discomfort when rendered by the screen-space shader.
+fn is_cockpit_window_glass(spec: &aircraft::Spec, p: &airframe::Piece) -> bool {
+    if !p.glass || p.vis == airframe::Vis::FastProp || p.role == airframe::Role::Prop {
+        return false;
+    }
+    if (spec.id == 2 && p.name == "hud combiner") || p.name == "afterburner" || p.name.ends_with("plume") {
+        return false;
+    }
+    if !p.mesh.v.is_empty()
+        && p.mesh.v.iter().all(|v| {
+            let m = v.mat[0].round() as u32;
+            m == airframe::mat::PROPDISC as u32 || m == airframe::mat::PLUME as u32
+        })
+    {
+        return false;
+    }
+    true
 }
 
 impl Loaded {
@@ -305,6 +328,7 @@ impl Loaded {
         let inner_pat = |m: f32| matches!(m as u32, 7..=12 | 14 | 15 | 18..=20);
         let outer_pat = |m: f32| matches!(m as u32, 1..=6 | 13 | 16 | 17);
         let piece_inner: Vec<bool> = model.pieces.iter().map(|p| !p.glass && p.mesh.v.iter().any(|v| inner_pat(v.mat[1])) && !p.mesh.v.iter().any(|v| outer_pat(v.mat[1]))).collect();
+        let piece_cockpit_glass: Vec<bool> = model.pieces.iter().map(|p| is_cockpit_window_glass(spec, p)).collect();
         let mut group_mesh: Vec<usize> = model.groups.iter().map(|m| r.add_mesh(&m.v, &m.i)).collect();
         // A downloaded aircraft's own textures, for its pieces and its wreckage.
         if let Some(t) = &model.tex {
@@ -328,7 +352,7 @@ impl Loaded {
         let (c, h) = model.bounds();
         let plane_box = [c.extend(0.0).to_array(), (h + Vec3::splat(0.25 * spec.span / 5.5)).extend(0.0).to_array()];
         let lamps = model.lamps();
-        Loaded { spec, model, piece_mesh, group_mesh, piece_cut, piece_inner, group_pivots, plane_box, lamps }
+        Loaded { spec, model, piece_mesh, group_mesh, piece_cut, piece_inner, piece_cockpit_glass, group_pivots, plane_box, lamps }
     }
 }
 
@@ -465,6 +489,7 @@ struct Game {
     piece_cut: Vec<bool>,
     /// is the piece inside the cabin.
     piece_inner: Vec<bool>,
+    piece_cockpit_glass: Vec<bool>,
     /// each breakable group's centre and size, for the wreckage
     group_pivots: Vec<(Vec3, f32)>,
     /// the models of the other aircraft flown this session, already on the GPU
@@ -506,6 +531,13 @@ struct Game {
     hot_keys: HashSet<KeyCode>,
     cockpit_controls: Vec<(aircraft::Hotspot, Option<usize>)>,
     pit_blocks: Vec<(usize, Vec3, Vec3)>,
+    vr_cockpit: vr_cockpit::VrCockpit,
+    vr_hand_orbs: [Option<vr_cockpit::VrHandOrbInfo>; 2],
+    vr_impact_shock: f32,
+    vr_menu: vr_menu::VrMenu,
+    vr_menu_events: Vec<egui::Event>,
+    vr_menu_pointer: Option<(egui::Pos2, bool)>,
+    vr_menu_out: Option<vr_menu::VrMenuOut>,
     cam_yaw: f64,
     cam_pitch: f64,
     cam_dist: f64,
@@ -705,6 +737,8 @@ struct Game {
     settings_find: String,
     /// mouse-look speed (1 = default)
     look_sens: f64,
+    /// Virtual Reality subsystem (OpenXR headset state and comfort settings).
+    pub vr: vr::VrSystem,
     /// Settings › Camera: looking around turns the other way in the cockpit, outside (horizontal / vertical).
     invert_look_cockpit: bool,
     invert_look_outside_x: bool,

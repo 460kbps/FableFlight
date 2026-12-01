@@ -146,8 +146,9 @@ impl Game {
         });
     }
 
-    pub(crate) fn ui(&mut self, agl: f64) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32) {
+    pub(crate) fn ui(&mut self, agl: f64, cam: DVec3) -> ((Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32), vr::VrGlobeLabels) {
         let raw = self.egui_input();
+        let mut vr_raw_labels = Vec::new();
         let (lat, lon, alt) = geo::pos_to_lla(self.plane.pos);
         let (e, n, u) = geo::enu(self.plane.pos);
         let f = self.plane.forward();
@@ -198,6 +199,7 @@ impl Game {
                 self.pause_menu(ctx, &mut act, local);
                 self.credits(ctx, Credits::Full);
                 padui::focus_ring(ctx, menu::ACCENT);
+                self.vr_ui_finish(ctx);
                 return;
             }
             if self.info_open {
@@ -544,6 +546,8 @@ impl Game {
                 });
             }
             padui::focus_ring(ctx, menu::ACCENT);
+            vr_raw_labels = self.vr_cockpit_labels(ctx, cam);
+            self.vr_ui_finish(ctx);
         });
         self.egui_state.handle_platform_output(&self.window, out.platform_output);
         if self.mouse_captured { self.window.set_cursor_visible(false); }
@@ -614,6 +618,7 @@ impl Game {
             None => {}
         }
         let jobs = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
-        (jobs, out.textures_delta, out.pixels_per_point)
+        let labels = super::vr::tessellate_vr_labels(&self.egui_ctx, vr_raw_labels, out.pixels_per_point);
+        ((jobs, out.textures_delta, out.pixels_per_point), labels)
     }
 }

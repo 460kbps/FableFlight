@@ -16,3 +16,4 @@ mod sound;
 mod frame;
 mod start_menu;
 mod hud;
+mod vr;

@@ -662,6 +662,73 @@ impl Game {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             });
         });
+        card(ui, "Virtual Reality", |ui| {
+            row(ui, "OpenXR Headset Mode", "Stereo rendering and 6DOF cockpit tracking (launch with --vr or enable in the launcher; press Home to recenter)", |ui| {
+                if menu::switch(ui, &mut self.vr.enabled).changed() {
+                    if self.vr.enabled {
+                        self.cam_mode = 1;
+                    }
+                }
+            });
+            if self.vr.enabled || self.r.vr_status().is_some() {
+                let status = self.r.vr_status().unwrap_or_else(|| {
+                    if self.vr.runtime_detected {
+                        format!("{} detected — restart with --vr to connect", self.vr.runtime_name)
+                    } else {
+                        "Restart with --vr (or enable VR in the launcher) with WiVRn / SteamVR / Monado running".to_string()
+                    }
+                });
+                row(ui, "Headset status", &status, |ui| {
+                    ui.horizontal(|ui| {
+                        if self.r.xr_active() && ui.button("Recenter").clicked() {
+                            self.r.recenter_vr();
+                        }
+                        if self.vr.seat_offset != glam::Vec3::ZERO && ui.button("Reset Seat").clicked() {
+                            self.reset_vr_seat();
+                        }
+                    });
+                });
+                let mut fwd_cm = -self.vr.seat_offset.z * 100.0;
+                row(ui, "Seat Fore / Aft", "Shift your seated VR cockpit position forward toward the panel or back toward the tail", |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut fwd_cm, -35.0..=35.0).step_by(1.0).custom_formatter(|v, _| {
+                            let n = v.round() as i32;
+                            if n > 0 { format!("+{n} cm fwd") } else if n < 0 { format!("{} cm back", -n) } else { "0 cm".into() }
+                        }))
+                        .changed()
+                    {
+                        self.vr.seat_offset.z = -fwd_cm / 100.0;
+                        self.vr.seat_offset = crate::vr::clamp_seat_offset(self.vr.seat_offset);
+                    }
+                });
+                let mut up_cm = self.vr.seat_offset.y * 100.0;
+                row(ui, "Seat Height", "Raise or lower your seated VR eye height inside the cockpit", |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut up_cm, -25.0..=25.0).step_by(1.0).custom_formatter(|v, _| {
+                            let n = v.round() as i32;
+                            if n > 0 { format!("+{n} cm up") } else if n < 0 { format!("{} cm down", -n) } else { "0 cm".into() }
+                        }))
+                        .changed()
+                    {
+                        self.vr.seat_offset.y = up_cm / 100.0;
+                        self.vr.seat_offset = crate::vr::clamp_seat_offset(self.vr.seat_offset);
+                    }
+                });
+                let mut right_cm = self.vr.seat_offset.x * 100.0;
+                row(ui, "Seat Left / Right", "Shift your seated VR position left or right across the cockpit", |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut right_cm, -25.0..=25.0).step_by(1.0).custom_formatter(|v, _| {
+                            let n = v.round() as i32;
+                            if n > 0 { format!("+{n} cm right") } else if n < 0 { format!("{} cm left", -n) } else { "0 cm".into() }
+                        }))
+                        .changed()
+                    {
+                        self.vr.seat_offset.x = right_cm / 100.0;
+                        self.vr.seat_offset = crate::vr::clamp_seat_offset(self.vr.seat_offset);
+                    }
+                });
+            }
+        });
     }
 
     fn set_controls(&mut self, ui: &mut Ui) {
@@ -685,6 +752,15 @@ impl Game {
         }
         ui.add_space(14.0);
         card(ui, t!("settings.key_reference"), |ui| {
+            let t = if crate::vr::active() {
+                t!("settings.in_flight_vr_menu_shows")
+            } else if padui::active() {
+                t!("settings.in_flight_y_view_shows")
+            } else {
+                t!("settings.in_flight_tab_shows_the")
+            };
+            note(ui, t);
+            ui.add_space(6.0);
             menu::controls_list(ui);
         });
     }

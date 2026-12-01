@@ -37,6 +37,7 @@ impl Game {
         self.mouse_stick(&mut c);
         self.gamepad(dt, &mut c);
         self.joystick(&mut c);
+        self.vr_controls(dt, &mut c);
         self.autopilot(dt, &mut c);
         // the tug steers the nose wheel while it pushes.
         if let Some(p) = self.ground.push.filter(|p| !p.stopped) {
@@ -1040,6 +1041,11 @@ impl Game {
                 self.status = format!("{} {}", tr_en("Pitot heat"), if self.plane.pitot_heat { tr_en("on") } else { tr_en("off") });
                 self.status_until = self.real + 3.0;
             }
+            KeyCode::Home if self.r.xr_active() => {
+                self.r.recenter_vr();
+                self.status = "VR view recentered".into();
+                self.status_until = self.real + 3.0;
+            }
             KeyCode::Home => {
                 self.plane.anti_ice = !self.plane.anti_ice;
                 self.status = format!("{} {}", tr_en("Anti ice"), if self.plane.anti_ice { tr_en("on") } else { tr_en("off") });
@@ -1147,6 +1153,7 @@ impl Game {
             raw.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
         }
         raw.events.append(&mut self.pad_events);
+        raw.events.append(&mut self.vr_menu_events);
         // scripted clicks on the ui: pressed one pass, let go the next.
         let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         if let Some(pos) = self.ui_release.take() {
@@ -1163,9 +1170,14 @@ impl Game {
         }
         // The pad works the game whether or not the window has the keyboard,
         // and egui only lets a focused slider take the arrows in a focused window.
-        if padui::active() {
+        if padui::active() || self.r.xr_active() {
             raw.focused = true;
         }
+        let (max_click_dist, max_click_duration) = if self.r.xr_active() { (32.0, 1.4) } else { (6.0, 0.8) };
+        self.egui_ctx.options_mut(|o| {
+            o.input_options.max_click_dist = max_click_dist;
+            o.input_options.max_click_duration = max_click_duration;
+        });
         raw
     }
 
