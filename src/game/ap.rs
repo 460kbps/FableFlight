@@ -12,7 +12,13 @@ impl Game {
         while let Some(k) = self.ap_script.iter().position(|(t, _)| self.real >= *t) {
             let (_, m) = self.ap_script.remove(k);
             match m.as_str() {
-                "ap" => self.ap_toggle(),
+                "ap" => {
+                    self.ap_toggle();
+                    // (no panel popping up in clean scripted shots: --no-hud)
+                    if !self.show_hud {
+                        self.ap_bar_on = false;
+                    }
+                }
                 "hdg" => self.ap_lat(autopilot::Lat::Hdg),
                 "nav" => self.ap_lat(autopilot::Lat::Nav),
                 "gps" => self.ap_lat(autopilot::Lat::Gps),
