@@ -1069,6 +1069,15 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
         nd[0] = vec4f(dial(P0.x, vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
         title = S_KNOTS; tpos = vec2f(0.0, 0.3); tsz = 0.11;
       }
+      if (kind() == 8u) {
+        // The DR400/180's, in km/h (flight manual p. 2.03): white 95-170
+        // (Vso-Vfe), green 105-260 (Vs1-Vno), yellow 260-308, red line 308 (Vne).
+        vmax = 320.0; tn = 32.0; tper = 5.0;
+        ln = 6.0; lfirst = 50.0; lstep = 50.0; ldiv = 1.0; lh = 0.14;
+        arcs[0] = vec4f(105.0, 260.0, 0.86, 0.95); arcs[1] = vec4f(260.0, 308.0, 0.86, 0.95); arcs[2] = vec4f(95.0, 170.0, 0.79, 0.85);
+        redline = 308.0;
+        nd[0] = vec4f(dial(P0.x * 1.852, 0.0, 320.0, a0, a1), 0.86, 0.035, 0.18);
+      }
     }
     case 2u: { // altimeter: hundreds, thousands, ten thousands, pressure window
       a0 = 0.0; a1 = rad(360.0); vmax = 10.0; tn = 50.0; tper = 5.0;
@@ -1167,6 +1176,11 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       ln = 8.0; lfirst = 0.0; lstep = 500.0; ldiv = 100.0;
       arcs[0] = vec4f(2100.0, 2700.0, 0.86, 0.95); arc_col[0] = green;
       redline = 2700.0;
+      // (The DR400/180's, flight manual p. 2.06: red arc 2150-2350 rpm, green 2350-2600, red line 2700.)
+      if (kind() == 8u) {
+        arcs[0] = vec4f(2350.0, 2600.0, 0.86, 0.95);
+        arcs[1] = vec4f(2150.0, 2350.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01);
+      }
       nd[0] = vec4f(dial(P2.x, 0.0, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
       let hb = abs(uv - vec2f(0.0, -0.45)) - vec2f(0.2, 0.065);
       if (max(hb.x, hb.y) < 0.0) { bg = vec3f(0.0); tn = 0.0; ln = 0.0; }
@@ -1180,7 +1194,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       if (kind() == 10u) { arcs[0] = vec4f(15.0, 29.6, 0.86, 0.95); }
       nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
     }
-    case 8u, 9u, 10u, 11u, 12u, 13u, 16u, 18u, 34u: { // small engine gauges, dial low on the face
+    case 8u, 9u, 10u, 11u, 12u, 13u, 16u, 18u, 34u, 70u, 71u: { // small engine gauges, dial low on the face
       a0 = rad(-60.0); a1 = rad(60.0); tn = 10.0; tper = 5.0;
       q = (uv + vec2f(0.0, 0.35)) * 0.78;
       var v = 0.0; var g0 = 0.0; var g1 = 0.0;
@@ -1194,8 +1208,23 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       // (fuel flow, US gal/h: the Bonanza's, game/scene.rs `cockpit_globals` row 3 w)
       if (id == 34u) { v = G.cockpit[3].w; vmax = 30.0; g0 = 6.0; g1 = 27.0; }
       if (id == 18u) { v = select(P3.x * 1.6 + 30.0, G.cockpit[2].x, kind() == 0u || kind() == 10u); vmin = 200.0; vmax = 500.0; g0 = 200.0; g1 = 460.0; }
+      // The DR400/180's (aircraft/dr400/cabin.rs): oil in degrees C and bar
+      // (flight manual p. 2.06: 60-118 C green, red line 118; 3.8-6.5 bar
+      // green, red at 1.7 and 7.9); its three tanks in litres, from the one
+      // simulated fuel load: the wings' 40 l each above the main tank's 110 l
+      // (70: the main tank); 71: fuel pressure, mbar (35-550 normal), as the
+      // engine-driven pump delivers it running.
+      if (kind() == 8u) {
+        let litres = (P2.z + P2.w) * 3.785;
+        if (id == 8u || id == 9u) { v = clamp((litres - 110.0) * 0.5, 0.0, 40.0); vmax = 40.0; g1 = 40.0; }
+        if (id == 10u) { v = (P3.x - 32.0) / 1.8; vmin = 40.0; vmax = 140.0; g0 = 60.0; g1 = 118.0; redline = 118.0; }
+        if (id == 11u) { v = P3.y * 0.0689; vmax = 10.0; g0 = 3.8; g1 = 6.5; redline = 7.9; }
+      }
+      if (id == 70u) { v = min((P2.z + P2.w) * 3.785, 110.0); vmax = 110.0; g0 = 10.0; g1 = 110.0; }
+      if (id == 71u) { v = 320.0 * smoothstep(250.0, 700.0, P2.x); vmax = 600.0; g0 = 35.0; g1 = 550.0; }
       arcs[0] = vec4f(g0, g1, 0.86, 0.95); arc_col[0] = green;
-      if (id == 8u || id == 9u) {
+      if (kind() == 8u && id == 11u) { arcs[1] = vec4f(0.0, 1.7, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01); }
+      if (id == 8u || id == 9u || id == 70u) {
         arcs[1] = vec4f(vmin, 2.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01);
         tc = vec2f(-0.55, 0.35); tcode = 0u; tlen = 1u; th = 0.16;
       }
@@ -1353,10 +1382,12 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
     }
     case 19u, 33u: { // 172RG and DR400 fuel selector plates
       ink = 1.0 - smoothstep(0.0, px, abs(r - 0.92) - 0.02);
-      ink = max(ink, str_at(uv, vec2f(0.0,0.62), select(S_BOTH, S_MAIN, id == 33u), 0.17, px, 0.0));
+      // (The DR400/180's, flight manual p. 2.08: shut-off at the top, the main tank at the bottom.)
+      let flip = select(1.0, -1.0, id == 33u);
+      ink = max(ink, str_at(uv, vec2f(0.0,0.62 * flip), select(S_BOTH, S_MAIN, id == 33u), 0.17, px, 0.0));
       ink = max(ink, str_at(uv, vec2f(-0.62,0.0), S_L, 0.17, px, 0.0));
       ink = max(ink, str_at(uv, vec2f(0.62,0.0), S_R, 0.17, px, 0.0));
-      ink = max(ink, str_at(uv, vec2f(0.0,-0.65), S_OFF, 0.17, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0,-0.65 * flip), S_OFF, 0.17, px, 0.0));
       hub = false;
     }
     // ---- The C-130H's instruments (aircraft/c130/deck.rs `gauge_id`), all

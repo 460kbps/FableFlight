@@ -632,7 +632,9 @@ pub enum Input {
     /// the speed brake handle, 0 stowed .. 1 (`Plane::speedbrake`; the spoilers follow it in flight)
     Speedbrake,
     /// an EFIS range selector's detent (`Plane::nd_range`: 0 ZOOM, 1 10 NM .. 7 640 NM)
-    NdRange,
+    NdRange,    /// the carburettor heat and pitot heat (0 off, 1 on): the DR400's pull knob and rocker
+    CarbHeat,
+    PitotHeat,
 }
 
 /// How an input is shaped before it moves a piece.

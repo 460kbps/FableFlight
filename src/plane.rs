@@ -1106,6 +1106,8 @@ impl Plane {
             Input::Canopy => self.canopy as f32,
             Input::Speedbrake => self.speedbrake as f32,
             Input::NdRange => self.nd_range as f32,
+            Input::CarbHeat => self.carb_heat as u8 as f32,
+            Input::PitotHeat => self.pitot_heat as u8 as f32,
         }
     }
 
