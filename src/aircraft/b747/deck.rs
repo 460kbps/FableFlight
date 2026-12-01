@@ -106,6 +106,13 @@ pub const STRINGS: &[&str] = &[
     // The Blackbird's cockpits (sr71/pit.rs).
     "TEB", "OXY", "UHF", "TACAN", "LIGHTS", "DEF", "SAS", "AUTOPILOT", "SPIKE", "FWD BYPASS", "AFT BYPASS", "L UNSTART", "R UNSTART", "CIT", "FUEL LOW", "CG", "PITOT HEAT", "OIL PRESS", "SENSOR", "VIEWSIGHT", "RADAR", "MAP PROJ",
     "ALT AUTO", "FIXED PROP", "THR PROP MIX", "COWL FLAPS", "SPARE", "SUCTION", "BOTH", "MIXTURE", "THROTTLE", "IGNITION", "BOOST", "BAT", "FUEL PUMP", "PITOT HT",
+    // The Blackbird's pilot panel, consoles and dial faces after its cockpit pass (sr71/pit/front.rs, plane.wgsl `sr71_gauge`).
+    "ACCEL", "AFT TRANS", "AIR REFUEL", "ALT STEER", "ATT REF", "AUTO NAV", "BRG SEL", "CHUTE", "CMPTR", "DECR", "DISPLAY MODE", "DRAG",
+    "EMER BRAKE", "EXH GAS TEMP", "FUEL DUMP", "FUEL QTY SEL", "FWD TRANS", "HDG HOLD", "INCR", "INC FRICTION", "INLET AFT BYP",
+    "JETTISON PUSH", "KEAS", "KEAS HOLD", "LIMIT", "LIQ N2", "MACH HOLD", "MAN FUEL", "MAX A/B", "MKR", "NWS", "PITCH ROLL", "READY", "REFRIG",
+    "RESTART", "RSO BAILOUT", "RSO EJECTED", "SPIKE HYD", "STAB AUG", "SURF", "SURF HYD", "SURF LIMIT", "TANK PRESS", "TEMP IND SEL",
+    "TRIM POWER", "W/S DEICE", "YAW", "MACH", "CLIMB", "DIVE", "EAS-KNOTS", "ALTITUDE-FT", "PSIA", "INCHES AFT", "G UNITS", "% MAC", "LITERS",
+    "°F", "ANGLE OF ATTACK", "COMP INLET", "KNOTS IAS", "CIP",
     // The G650's flight deck (g650/deck.rs).
     "10", "20", "39", "A/T", "ACRT", "AFT CABIN", "AIL", "ALTITUDE", "ALTN GEAR", "ANTI-ICE HTR", "AP", "APPR", "APU CONTROL", "BATT", "BC",
     "BLEED AIR", "BRAKE PRESS", "CABIN", "CABIN ALT FT", "CABIN PRESS CTL", "CAS", "CHART", "CHECK LDG GEAR", "CKLST", "COCKPIT", "COCKPIT LIGHTS",
