@@ -626,9 +626,22 @@ fn runabout(far: bool) -> MeshData {
     m.finish()
 }
 
+/// A marina's floating pontoon, a metre long and wide (the instance
+/// stretches it), its deck 0.45 m out of the water, with cleats near.
+fn pontoon(far: bool) -> MeshData {
+    let mut m = Mb::default();
+    m.cuboid(Vec3::new(-0.5, -0.35, -0.5), Vec3::new(0.5, 0.45, 0.5), c([0.3, 0.28, 0.25], mat::DECK));
+    if !far {
+        // (Floats under the deck edges, dark.)
+        m.cuboid(Vec3::new(-0.52, -0.35, -0.5), Vec3::new(-0.42, 0.25, 0.5), c([0.04, 0.04, 0.04], mat::BLACK));
+        m.cuboid(Vec3::new(0.42, -0.35, -0.5), Vec3::new(0.52, 0.25, 0.5), c([0.04, 0.04, 0.04], mat::BLACK));
+    }
+    m.finish()
+}
+
 /// Every model, in the order of `boats::Model`, near then far.
 pub fn build() -> Vec<MeshData> {
-    let near: [fn(bool) -> MeshData; 10] = [container_ship, tanker, bulker, ropax, small_ferry, sloop, mainsail, jib, cruiser, runabout];
+    let near: [fn(bool) -> MeshData; 11] = [container_ship, tanker, bulker, ropax, small_ferry, sloop, mainsail, jib, cruiser, runabout, pontoon];
     let mut out: Vec<MeshData> = near.iter().map(|f| f(false)).collect();
     out.extend(near.iter().map(|f| f(true)));
     out
@@ -652,8 +665,9 @@ mod tests {
             assert!(v.iter().all(|x| x.col[3] > 2.45 && x.col[3] < 3.0), "model {k}: not a boat material");
             assert!(v.iter().all(|x| x.pos.iter().all(|c| c.is_finite()) && x.nrm.iter().all(|c| c.is_finite())), "model {k}");
         }
-        for k in 0..10 {
-            assert!(all[k + 10].1.len() <= all[k].1.len(), "far model {k} heavier than near");
+        let n = all.len() / 2;
+        for k in 0..n {
+            assert!(all[k + n].1.len() <= all[k].1.len(), "far model {k} heavier than near");
         }
     }
 

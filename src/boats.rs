@@ -50,10 +50,11 @@ use std::sync::Arc;
 
 /// The first mesh id of the boats among the instanced solids (game/setup.rs `solids`).
 pub const BASE: u32 = crate::power::BASE + crate::power::PIECES.len() as u32;
-/// Meshes: ten near (models.rs `build`), then their far versions.
+/// Meshes: eleven near (models.rs `build`), then their far versions.
 #[cfg(test)]
-pub const N_MESHES: u32 = 20;
-const FAR: u32 = 10;
+pub const N_MESHES: u32 = 22;
+const FAR: u32 = 11;
+const M_PONTOON: u32 = 10;
 const M_MAIN: u32 = 6;
 const M_JIB: u32 = 7;
 
@@ -161,6 +162,8 @@ struct Boat {
     trim: f64,
     anchored: bool,
     moored: bool,
+    /// from the camera (m), this frame
+    dist: f64,
 }
 
 /// A small craft out sailing or motoring (simulated).
@@ -188,6 +191,9 @@ struct Small {
     rng: Rng,
     prev: DVec2,
     prev_head: f64,
+    /// the land ahead looked for again in this long (s), and the way found round it
+    look_t: f64,
+    land: Option<(f64, bool)>,
 }
 
 /// A boat in its berth.
@@ -250,6 +256,13 @@ pub struct Boats {
     keep: Vec<u64>,
     big: Vec<(DVec2, DVec2, f64, f64)>,
     others: Vec<(DVec2, f64)>,
+    /// the moored boats drawn (distance, index), and when to choose them again
+    moored_near: Vec<(f64, usize)>,
+    moored_t: f64,
+    moored_r: f64,
+    /// the harbours' pontoons, and the water's height at each (NaN: not yet)
+    pontoons: Vec<(DVec2, DVec2, f64)>,
+    pontoon_h: Vec<f64>,
 }
 
 /// Seconds since the start of the year (UTC), for the timetables.
@@ -339,6 +352,10 @@ impl Boats {
                 region::Got::Region(r) => self.region = Some(r),
                 region::Got::Marinas(m) => {
                     self.moored.clear();
+                    self.pontoons = m.iter().flat_map(|x| x.pontoons.iter().copied()).collect();
+                    self.pontoon_h = vec![f64::NAN; self.pontoons.len()];
+                    self.moored_near.clear();
+                    self.moored_t = 0.0;
                     for mar in &m {
                         for b in &mar.berths {
                             let mut rng = Rng(b.seed ^ 0x3c);
@@ -359,6 +376,7 @@ impl Boats {
     /// Advances the boats. `cam` the camera; `src` for the map data.
     pub fn step(&mut self, dt: f64, cam: DVec3, level: Level, src: &Arc<Sources>, env: &Env) {
         let (max, small_r, ship_r, moored_r) = caps(level);
+        self.moored_r = moored_r;
         self.list.clear();
         self.frame += 1;
         self.time += dt;
@@ -409,7 +427,7 @@ impl Boats {
             // Head to the wind, each a little off it (the current, her chain).
             let off = rng.range(-0.3, 0.3);
             let head = DVec2::new(from.x * off.cos() - from.y * off.sin(), from.x * off.sin() + from.y * off.cos());
-            self.list.push(Boat { kind, ll: a.at, head, speed: 0.0, prev: None, scale: 1.0, seed: a.seed, livery: a.seed, sail: None, trim: 0.0, anchored: true, moored: false });
+            self.list.push(Boat { kind, ll: a.at, head, speed: 0.0, prev: None, scale: 1.0, seed: a.seed, livery: a.seed, sail: None, trim: 0.0, anchored: true, moored: false, dist: 0.0 });
         }
         // Small craft: out from the spots and harbours near the camera.
         let lat = cll.y;
@@ -455,7 +473,7 @@ impl Boats {
                 let kind = if k < 0.25 + 0.45 * sailing + if lake { 0.1 } else { 0.0 } { Kind::Sloop } else if k < 0.8 { Kind::Cruiser } else { Kind::Runabout };
                 let s = rng.0 | 1;
                 let head = rng.range(0.0, std::f64::consts::TAU);
-                self.small.push(Small { kind, ll: p, head, speed: 0.0, wp: p, home: at, home_r: r, idle: rng.range(0.0, 60.0), tack: if rng.next() < 0.5 { 1.0 } else { -1.0 }, tack_t: rng.range(30.0, 200.0), avoid: (0.0, 0.0), boom: 0.0, heel: 0.0, spot: seed, seed: s, rng: Rng(s), prev: p, prev_head: head });
+                self.small.push(Small { kind, ll: p, head, speed: 0.0, wp: p, home: at, home_r: r, idle: rng.range(0.0, 60.0), tack: if rng.next() < 0.5 { 1.0 } else { -1.0 }, tack_t: rng.range(30.0, 200.0), avoid: (0.0, 0.0), boom: 0.0, heel: 0.0, spot: seed, seed: s, rng: Rng(s), prev: p, prev_head: head, look_t: 0.0, land: None });
             }
         }
         // Spots left far behind: their boats go home (to be sent out again if met again).
@@ -491,19 +509,32 @@ impl Boats {
             let ph = DVec2::new(b.prev_head.sin(), b.prev_head.cos());
             let sail = (b.kind == Kind::Sloop).then_some((b.boom, b.heel));
             let trim = if b.kind != Kind::Sloop { 0.07 * smooth(3.0, 9.0, b.speed) - 0.03 * smooth(9.0, 14.0, b.speed) } else { 0.0 };
-            self.list.push(Boat { kind: b.kind, ll: b.ll, head: hd, speed: b.speed, prev: Some((b.prev, ph)), scale: 1.0, seed: b.seed, livery: b.seed, sail, trim, anchored: false, moored: false });
+            self.list.push(Boat { kind: b.kind, ll: b.ll, head: hd, speed: b.speed, prev: Some((b.prev, ph)), scale: 1.0, seed: b.seed, livery: b.seed, sail, trim, anchored: false, moored: false, dist: 0.0 });
         }
-        for m in &self.moored {
-            if to_m(m.ll, cll).length() < moored_r && m.ok != Some(false) {
-                self.list.push(Boat { kind: m.kind, ll: m.ll, head: DVec2::new(m.head.sin(), m.head.cos()), speed: 0.0, prev: None, scale: 1.0, seed: m.seed, livery: m.seed, sail: None, trim: 0.0, anchored: false, moored: true });
-            }
-        }
-        // (Boats beyond their reach are not kept this frame.)
+        // (Boats beyond their reach are not kept this frame; the nearest within the cap.)
         let (sr, shr) = (small_r, ship_r);
-        self.list.retain(|b| to_m(b.ll, cll).length() < if b.kind.small() { sr } else { shr });
+        self.list.retain_mut(|b| {
+            b.dist = to_m(b.ll, cll).length();
+            b.dist < if b.kind.small() { sr } else { shr }
+        });
         if self.list.len() > max {
-            self.list.sort_unstable_by(|a, b| to_m(a.ll, cll).length().total_cmp(&to_m(b.ll, cll).length()));
+            self.list.sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
             self.list.truncate(max);
+        }
+        // Moored boats: a cap of their own, the nearest (sorted again now and then).
+        self.moored_t -= dt.max(0.02);
+        if self.moored_t <= 0.0 {
+            self.moored_t = 1.0;
+            let mut near = std::mem::take(&mut self.moored_near);
+            near.clear();
+            near.extend(self.moored.iter().enumerate().filter(|(_, m)| m.ok != Some(false)).map(|(i, m)| (to_m(m.ll, cll).length(), i)).filter(|(d, _)| *d < moored_r));
+            near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            near.truncate(max);
+            self.moored_near = near;
+        }
+        for &(_, i) in &self.moored_near {
+            let m = &self.moored[i];
+            self.list.push(Boat { kind: m.kind, ll: m.ll, head: DVec2::new(m.head.sin(), m.head.cos()), speed: 0.0, prev: None, scale: 1.0, seed: m.seed, livery: m.seed, sail: None, trim: 0.0, anchored: false, moored: true, dist: 0.0 });
         }
         // Moored boats whose berth the terrain calls dry are not drawn.
         for m in self.moored.iter_mut().filter(|m| m.ok.is_none()) {
@@ -518,7 +549,7 @@ impl Boats {
     /// Water height under a boat (looked up again less often far away).
     fn height(&mut self, b: &Boat, d: f64, env_ground: &dyn Fn(f64, f64) -> Option<(f64, bool)>) -> Option<(f64, bool)> {
         let key = b.seed;
-        let every = if d < 3000.0 { 0.0 } else if d < 10_000.0 { 0.3 } else { 1.5 };
+        let every = if b.moored { 1.0 } else if d < 600.0 { 0.0 } else if d < 2500.0 { 0.1 } else if d < 8000.0 { 0.5 } else { 2.0 };
         if let Some(c) = self.hcache.get(&key) {
             if self.time - c.at < every {
                 return Some((c.h, c.water));
@@ -552,6 +583,10 @@ impl Boats {
             let sp = b.kind.spec();
             let pos0 = geo::lla_to_pos(b.ll.y.to_radians(), b.ll.x.to_radians(), 0.0);
             let d0 = (pos0 - cam).length();
+            // (Moored boats out of view: nothing else to do for them.)
+            if b.moored && !visible(pos0 - cam, 0.6 * sp.len.max(sp.mast) + 5.0) {
+                continue;
+            }
             let Some((h, water)) = self.height(b, d0, env.ground) else { continue };
             // (A ship planned on the coarse water that the terrain puts on land: not drawn.)
             if !water && !b.moored && !matches!(b.kind, Kind::Ferry | Kind::Ropax) && !b.kind.small() {
@@ -571,7 +606,7 @@ impl Boats {
             // Riding the waves: pitch and roll from the water's height under
             // the bow and stern, either beam (near boats only).
             let (mut pitch, mut roll) = (0.0, 0.0);
-            if d < 2500.0 && water {
+            if water && !b.moored && d < if b.kind.small() { 700.0 } else { 1500.0 } {
                 let at = |off: DVec3| {
                     let (la, lo, _) = geo::pos_to_lla(pos0 + off);
                     (env.ground)(la, lo).map(|g| g.0).unwrap_or(h)
@@ -637,6 +672,39 @@ impl Boats {
                 }
             }
         }
+        // The pontoons the moored boats lie against.
+        let n = self.pontoons.len();
+        for k in 0..n.min(16) {
+            let i = (self.frame as usize * 16 + k) % n;
+            let (a, b, _) = self.pontoons[i];
+            let mid = (a + b) * 0.5;
+            if let Some((h, _)) = (env.ground)(mid.y.to_radians(), mid.x.to_radians()) {
+                self.pontoon_h[i] = h;
+            }
+        }
+        let (cla, clo, _) = geo::pos_to_lla(cam);
+        let cll = DVec2::new(clo.to_degrees(), cla.to_degrees());
+        for (i, &(a, b, w)) in self.pontoons.iter().enumerate() {
+            let h = self.pontoon_h[i];
+            let mid = (a + b) * 0.5;
+            if h.is_nan() || to_m(mid, cll).length() > self.moored_r {
+                continue;
+            }
+            let d = to_m(b, a);
+            let len = d.length();
+            let p = geo::lla_to_pos(mid.y.to_radians(), mid.x.to_radians(), h);
+            let rel = p - cam;
+            if len < 1.0 || !visible(rel, 0.5 * len + 2.0) {
+                continue;
+            }
+            let up = p.normalize();
+            let (e, nn, _) = geo::enu(p);
+            let along = (e * d.x + nn * d.y) / len;
+            let across = along.cross(up).normalize();
+            let far = rel.length() > 600.0;
+            let m = Mat4::from_cols((across * w).as_vec3().extend(0.0), up.as_vec3().extend(0.0), (along * (len + if w < 3.0 { 2.0 } else { 0.0 })).as_vec3().extend(0.0), rel.as_vec3().extend(1.0));
+            out.push((BASE + if far { M_PONTOON + FAR } else { M_PONTOON }, inst(m, [1.0, 1.0, 1.0, 0.0], [0.0; 4])));
+        }
         self.drawn.1 = out.len() - before;
         self.list = list;
     }
@@ -679,9 +747,12 @@ fn nav_lights(b: &Boat, sp: &Spec, rel: DVec3, up: DVec3, fwd: DVec3, right: DVe
     }
     let side = |sgn: f64| (fwd + right * sgn * 1.4).normalize();
     let deck = up * if big { 0.45 * sp.mast * s } else { 1.2 };
-    l(deck + right * 0.5 * sp.beam * s - fwd * 0.1 * len, L_GREEN, side(1.0), 0.0, 1.0);
-    l(deck - right * 0.5 * sp.beam * s - fwd * 0.1 * len, L_RED, side(-1.0), 0.0, 1.0);
-    l(-fwd * 0.5 * len + up * if big { 0.4 * sp.mast * s } else { 1.0 }, L_WHITE, -fwd, 0.35, 0.8);
+    // (Sidelights over 112.5 degrees from ahead, the stern light 135 degrees
+    // aft, the masthead light 225 degrees forward: lights.wgsl fades each
+    // over a little more than its cone.)
+    l(deck + right * 0.5 * sp.beam * s - fwd * 0.1 * len, L_GREEN, side(1.0), 0.3, 1.0);
+    l(deck - right * 0.5 * sp.beam * s - fwd * 0.1 * len, L_RED, side(-1.0), 0.3, 1.0);
+    l(-fwd * 0.5 * len + up * if big { 0.4 * sp.mast * s } else { 1.0 }, L_WHITE, -fwd, 0.2, 0.8);
     if b.kind != Kind::Sloop {
         l(up * sp.mast * s + fwd * if big { 0.3 * len } else { 0.0 }, L_WHITE, fwd, -0.4, 1.0);
         if big && len > 50.0 {
@@ -726,7 +797,7 @@ fn ferries(r: &region::Route, t: f64, dt: f64, utc: f64, out: &mut Vec<Boat>) {
         };
         let (ll, head) = place(s);
         let prev = place(s - if outbound { spd * dt } else { -spd * dt });
-        Boat { kind, ll, head, speed: spd, prev: Some(prev), scale, seed: r.seed ^ hash(tt.to_bits()), livery: r.seed, sail: None, trim: 0.0, anchored: false, moored: false }
+        Boat { kind, ll, head, speed: spd, prev: Some(prev), scale, seed: r.seed ^ hash(tt.to_bits()), livery: r.seed, sail: None, trim: 0.0, anchored: false, moored: false, dist: 0.0 }
     };
     // Departures and arrivals at the first end, today's and yesterday's late ones.
     let mut any_at_a = false;
@@ -774,7 +845,7 @@ fn lane_ship(l: &region::Lane, t: f64, dt: f64, day: u32) -> Option<Boat> {
     let s = (phase + v * t).rem_euclid(l.total());
     let (p, dir) = l.at(s);
     let (pp, pdir) = l.at(s - v * dt);
-    Some(Boat { kind, ll: from_m(l.a, p), head: dir, speed: v, prev: Some((from_m(l.a, pp), pdir)), scale: 1.0, seed: hash(l.seed ^ day as u64), livery: hash(l.seed ^ day as u64), sail: None, trim: 0.0, anchored: false, moored: false })
+    Some(Boat { kind, ll: from_m(l.a, p), head: dir, speed: v, prev: Some((from_m(l.a, pp), pdir)), scale: 1.0, seed: hash(l.seed ^ day as u64), livery: hash(l.seed ^ day as u64), sail: None, trim: 0.0, anchored: false, moored: false, dist: 0.0 })
 }
 
 /// One step of a small craft: to its waypoint, off the land, clear of others.
@@ -834,27 +905,36 @@ fn step_small(b: &mut Small, dt: f64, reg: &Region, env: &Env, wind: DVec2, big:
         } * (0.7 + 0.3 * Rng(b.seed).next());
     }
     // Land ahead (some 25 s at this speed): turn to where there is water.
-    let look = (b.speed * 25.0).max(50.0);
-    let ahead = |h: f64| from_m(b.ll, DVec2::new(h.sin(), h.cos()) * look);
-    if !water(ahead(want)) {
-        let mut found = None;
-        for k in 1..=6 {
-            for s in [1.0, -1.0] {
-                let h = want + s * k as f64 * 0.5;
-                if found.is_none() && water(ahead(h)) {
-                    found = Some(h);
+    // (Looked for twice a second: the terrain's water costs a lookup.)
+    b.look_t -= dt;
+    if b.look_t <= 0.0 {
+        b.look_t = 0.5;
+        b.land = None;
+        let look = (b.speed * 25.0).max(50.0);
+        let ahead = |h: f64| from_m(b.ll, DVec2::new(h.sin(), h.cos()) * look);
+        if !water(ahead(want)) {
+            let mut found = None;
+            for k in 1..=6 {
+                for s in [1.0, -1.0] {
+                    let h = want + s * k as f64 * 0.5;
+                    if found.is_none() && water(ahead(h)) {
+                        found = Some(h);
+                    }
                 }
             }
+            b.land = Some(match found {
+                Some(h) => (h, true),
+                None => (b.head + std::f64::consts::PI, false),
+            });
+            // And somewhere else to go.
+            b.wp = b.home;
         }
-        match found {
-            Some(h) => want = h,
-            None => {
-                target = 0.0;
-                want = b.head + std::f64::consts::PI;
-            }
+    }
+    if let Some((h, go)) = b.land {
+        want = h;
+        if !go {
+            target = 0.0;
         }
-        // And somewhere else to go.
-        b.wp = b.home;
     }
     // Others close ahead: turn to starboard, slow down for ships.
     let me = b.ll;
@@ -890,7 +970,7 @@ fn step_small(b: &mut Small, dt: f64, reg: &Region, env: &Env, wind: DVec2, big:
     let acc = if b.kind == Kind::Sloop { 0.15 } else { 0.8 };
     b.speed += (target - b.speed).clamp(-acc * dt, acc * dt);
     let next = from_m(b.ll, DVec2::new(b.head.sin(), b.head.cos()) * b.speed * dt);
-    if water(next) || !water(b.ll) {
+    if reg.wet(next) || !reg.wet(b.ll) || b.land.is_none() {
         b.ll = next;
     } else {
         b.speed = 0.0;

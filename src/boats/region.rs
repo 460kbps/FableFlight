@@ -191,6 +191,8 @@ pub struct Berth {
 pub struct Marina {
     pub at: DVec2,
     pub berths: Vec<Berth>,
+    /// its pontoons and narrow piers: the middle line's ends, and the width (m)
+    pub pontoons: Vec<(DVec2, DVec2, f64)>,
     pub seed: u64,
 }
 
@@ -588,7 +590,9 @@ pub fn marinas(src: &Sources, at: DVec2) -> Vec<Marina> {
     let k = (HARBOUR_REACH / w).ceil() as i64;
     let n = 1i64 << ZH;
     let mut pois: Vec<DVec2> = Vec::new();
-    let mut piers: Vec<(DVec2, DVec2)> = Vec::new();
+    // (ends, and for a solid pier's outline the side its water is on)
+    let mut piers: Vec<(DVec2, DVec2, Option<f64>)> = Vec::new();
+    let mut docks: Vec<(DVec2, DVec2, f64)> = Vec::new();
     for dy in -k..=k {
         for dx in -k..=k {
             let (x, y) = ((c.x as i64 + dx).rem_euclid(n) as u32, c.y as i64 + dy);
@@ -628,11 +632,61 @@ pub fn marinas(src: &Sources, at: DVec2) -> Vec<Marina> {
                         if m < 2 {
                             continue;
                         }
+                        // (Tile y runs down: a ring clockwise on the tile is anticlockwise on
+                        // the ground, its inside to the left, its water to the right.)
+                        let side = closed.then(|| if crate::mvt::signed_area(ring) < 0.0 { 1.0 } else { -1.0 });
+                        let pts: Vec<DVec2> = ring.iter().map(|p| ll(*p, l.extent)).collect();
+                        // (Each piece once: the tiles overlap by a margin.)
+                        let inside = |p: [f32; 2]| (0.0..=l.extent).contains(&p[0]) && (0.0..=l.extent).contains(&p[1]);
+                        let first = inside(ring[0]);
+                        if closed && m >= 3 && first {
+                            // A narrow one is a dock: a box along its longest side.
+                            let o = pts[0];
+                            let mut best = (0.0, DVec2::X);
+                            for i in 0..m {
+                                let d = to_m(pts[(i + 1) % m], pts[i]);
+                                if d.length() > best.0 {
+                                    best = (d.length(), d / d.length());
+                                }
+                            }
+                            let (u, v) = (best.1, best.1.perp());
+                            let (mut lo, mut hi) = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
+                            for q in &pts {
+                                let r = to_m(*q, o);
+                                let c = DVec2::new(r.dot(u), r.dot(v));
+                                lo = lo.min(c);
+                                hi = hi.max(c);
+                            }
+                            let (len, wid) = (hi.x - lo.x, hi.y - lo.y);
+                            if wid < 10.0 && len > 5.0 {
+                                let mid = 0.5 * (lo.y + hi.y);
+                                docks.push((from_m(o, u * lo.x + v * mid), from_m(o, u * hi.x + v * mid), wid.max(1.5)));
+                            } else if len * wid < 40_000.0 {
+                                // A comb of fingers drawn as one outline: a strip
+                                // just inside each side makes up the narrow fingers.
+                                let s = side.unwrap_or(1.0);
+                                for i in 0..m {
+                                    let (a, b) = (pts[i], pts[(i + 1) % m]);
+                                    let d = to_m(b, a);
+                                    if d.length() < 2.0 {
+                                        continue;
+                                    }
+                                    let inward = -DVec2::new(d.y, -d.x).normalize() * s * 0.8;
+                                    docks.push((from_m(a, inward), from_m(b, inward), 1.6));
+                                }
+                            }
+                        } else if !closed {
+                            for (i, w) in pts.windows(2).enumerate() {
+                                if inside(ring[i]) && inside(ring[i + 1]) {
+                                    docks.push((w[0], w[1], 2.4));
+                                }
+                            }
+                        }
                         for i in 0..m - if closed { 0 } else { 1 } {
                             let (a, b) = (ring[i], ring[(i + 1) % m]);
                             let inside = |p: [f32; 2]| (0.0..=l.extent).contains(&p[0]) && (0.0..=l.extent).contains(&p[1]);
                             if inside(a) && inside(b) {
-                                piers.push((ll(a, l.extent), ll(b, l.extent)));
+                                piers.push((ll(a, l.extent), ll(b, l.extent), side));
                             }
                         }
                     }
@@ -645,7 +699,13 @@ pub fn marinas(src: &Sources, at: DVec2) -> Vec<Marina> {
             let seed = hash_pt(p, 11);
             let mut rng = Rng(seed);
             let mut berths: Vec<Berth> = Vec::new();
-            for &(a, b) in piers.iter().filter(|(a, b)| to_m(*a, p).length() < 600.0 || to_m(*b, p).length() < 600.0) {
+            let mut pontoons = Vec::new();
+            for &(a, b, w) in docks.iter().filter(|(a, b, _)| to_m(*a, p).length() < 600.0 || to_m(*b, p).length() < 600.0) {
+                if pontoons.len() < 400 {
+                    pontoons.push((a, b, w));
+                }
+            }
+            for &(a, b, only) in piers.iter().filter(|(a, b, _)| to_m(*a, p).length() < 600.0 || to_m(*b, p).length() < 600.0) {
                 let d = to_m(b, a);
                 let len = d.length();
                 if len < 8.0 {
@@ -656,24 +716,35 @@ pub fn marinas(src: &Sources, at: DVec2) -> Vec<Marina> {
                 let slots = ((len - 3.0) / 4.2) as usize;
                 for k in 0..slots {
                     for side in [-1.0f64, 1.0] {
-                        if rng.next() < 0.18 {
+                        if rng.next() < 0.18 || only.is_some_and(|o| o != side) {
                             continue;
                         }
                         let along = 2.5 + k as f64 * 4.2;
                         let q = from_m(a, u * along + nrm * side * 6.5);
-                        if berths.iter().any(|o| to_m(o.at, q).length() < 3.6) {
-                            continue;
-                        }
                         // Bow to the pier: the heading from the berth back to it.
                         let to = -nrm * side;
-                        berths.push(Berth { at: q, heading: to.x.atan2(to.y), seed: rng.0 | 1 });
+                        let heading = to.x.atan2(to.y);
+                        // (Clear of the boats already berthed: side by side, or end to end.)
+                        let clash = berths.iter().any(|o| {
+                            let d = to_m(o.at, q);
+                            let f = DVec2::new(o.heading.sin(), o.heading.cos());
+                            if (o.heading - heading).cos().abs() > 0.98 {
+                                d.dot(f).abs() < 11.0 && d.perp_dot(f).abs() < 3.9
+                            } else {
+                                d.length() < 11.0
+                            }
+                        });
+                        if clash {
+                            continue;
+                        }
+                        berths.push(Berth { at: q, heading, seed: rng.0 | 1 });
                     }
                 }
                 if berths.len() > 160 {
                     break;
                 }
             }
-            Marina { at: p, berths, seed }
+            Marina { at: p, berths, pontoons, seed }
         })
         .collect()
 }
@@ -720,7 +791,7 @@ impl Loader {
                     }
                     if let Some(p) = mar {
                         let m = marinas(&src, p);
-                        log::info!("boats: {} harbours near {:.3},{:.3} ({} berths)", m.len(), p.y, p.x, m.iter().map(|m| m.berths.len()).sum::<usize>());
+                        log::info!("boats: {} harbours near {:.3},{:.3} ({} berths, {} pontoons)", m.len(), p.y, p.x, m.iter().map(|m| m.berths.len()).sum::<usize>(), m.iter().map(|m| m.pontoons.len()).sum::<usize>());
                         if tx.send(Got::Marinas(m)).is_err() {
                             return;
                         }
