@@ -52,9 +52,12 @@ impl Game {
         // The boats the gulls may follow and the harbours (boats.rs; last
         // frame's, the boats are moved after the birds), in lists kept.
         let (mut lures, mut harbours) = (std::mem::take(&mut self.bird_lures), std::mem::take(&mut self.bird_harbours));
+        // (Last frame's camera: this frame's is placed after the physics. With
+        // --bird-view the camera rides a flock: the birds keep round the aircraft.)
+        let centre = if self.bird_view.is_some() { self.plane.pos } else { self.prev_cam };
         if self.boats_level() != graphics::Level::Off && level != graphics::Level::Off {
-            self.boats.lures(self.prev_cam, 4000.0, &mut lures);
-            self.boats.harbours(self.prev_cam, 4500.0, &mut harbours);
+            self.boats.lures(centre, 4000.0, &mut lures);
+            self.boats.harbours(centre, 4500.0, &mut harbours);
         } else {
             lures.clear();
             harbours.clear();
@@ -71,8 +74,7 @@ impl Game {
             shape: &self.bird_shape.1,
             flying: !self.crashed,
         };
-        // (Last frame's camera: this frame's is placed after the physics.)
-        let strikes = self.birds.step(dt, self.prev_cam, level, &plane, &env);
+        let strikes = self.birds.step(dt, centre, level, &plane, &env);
         (self.bird_lures, self.bird_harbours) = (lures, harbours);
         strikes
     }
