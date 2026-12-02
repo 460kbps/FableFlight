@@ -45,7 +45,7 @@ pub(crate) struct Args {
     pub(crate) boats: Option<graphics::Level>,
     /// --boat-view KIND,YAW,PITCH,DIST: the outside camera on the nearest
     /// boat of a kind (boats.rs `Kind`, 0 container ship .. 7 runabout, -1
-    /// any moving) instead of the aircraft (degrees off its stern and above
+    /// any moving, 8 any moored) instead of the aircraft (degrees off its stern and above
     /// the water, metres away)
     pub(crate) boat_view: Option<[f64; 4]>,
     /// --power-lines off|low|medium|high: power lines for this run (power.rs)

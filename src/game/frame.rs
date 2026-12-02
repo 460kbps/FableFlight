@@ -656,7 +656,9 @@ impl Game {
         }
         // (Paused too: the ferries keep to the clock, and the boats are placed.)
         if !in_menu {
+            crate::gputime::cpu("sim.destruction+birds");
             self.step_boats(dt);
+            crate::gputime::cpu("boats.step");
         }
         crate::gputime::cpu("sim.destruction+birds");
         let booms: Vec<f32> = self.destr.booms.drain(..).collect();
@@ -1622,7 +1624,9 @@ impl Game {
             let before = insts.len();
             self.power.instances(cam, self.power_level.unwrap_or(self.gfx_eff.power), &|rel, r| world.in_view(rel, r), &mut insts, &mut wires);
             self.power_drawn = (insts.len() - before, wires.len());
+            crate::gputime::cpu("instances(cars,airport,birds)");
             g.wake = self.boat_instances(cam, dt, sun_up < -0.02, &mut insts, &mut air_lights);
+            crate::gputime::cpu("boats.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);

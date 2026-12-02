@@ -425,7 +425,7 @@ fn boat_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px: f3
       if (win > 0.0) {
         let g = boat_glass(V, N, up, l, sh);
         let lit = step(hash1(cell + seed * 13.0), 0.55 + 0.3 * night);
-        glow = vec3f(1.0, 0.78, 0.5) * lit * night * 0.02 * G.sun_dir.w * win;
+        glow = vec3f(1.0, 0.78, 0.5) * lit * night * 0.05 * G.sun_dir.w * win;
         let c = mix(shade_lit(in.P, N, albedo, l, sh), g, win) + glow;
         g_amb = vec3f(0.0);
         return vec4f(c, 0.0);

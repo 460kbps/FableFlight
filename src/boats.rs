@@ -302,7 +302,7 @@ impl Boats {
         self.list.len()
     }
 
-    /// The nearest boat of a kind (`Kind` as a number, -1 any moving one) to
+    /// The nearest boat of a kind (`Kind` as a number, -1 any moving one, 8 a moored one) to
     /// `p`: where it floats, its heading and length (--boat-view).
     pub fn view_target(&self, kind: i32, p: DVec3) -> Option<(DVec3, DVec3, f64)> {
         const KINDS: [Kind; 8] = [Kind::Container, Kind::Tanker, Kind::Bulker, Kind::Ropax, Kind::Ferry, Kind::Sloop, Kind::Cruiser, Kind::Runabout];
@@ -310,7 +310,15 @@ impl Boats {
             let h = self.hcache.get(&b.seed).map_or(0.0, |c| c.h);
             geo::lla_to_pos(b.ll.y.to_radians(), b.ll.x.to_radians(), h)
         };
-        let b = self.list.iter().filter(|b| if kind < 0 { b.speed > 1.0 } else { KINDS.get(kind as usize) == Some(&b.kind) }).min_by(|a, b| pos(a).distance(p).total_cmp(&pos(b).distance(p)))?;
+        let b = self.list.iter().filter(|b| match kind {
+                -1 => b.speed > 1.0,
+                8 => b.moored,
+                k => KINDS.get(k as usize) == Some(&b.kind),
+            }).min_by(|a, b| {
+            // (Under way first: the moored and the anchored only if nothing else.)
+            let d = |b: &Boat| pos(b).distance(p) + if b.speed < 0.5 { 1e7 } else { 0.0 };
+            d(a).total_cmp(&d(b))
+        })?;
         let q = pos(b);
         let (e, n, _) = geo::enu(q);
         Some((q, (e * b.head.x + n * b.head.y).normalize(), b.kind.spec().len * b.scale))
@@ -472,7 +480,7 @@ impl Boats {
             }
             let me = self.small[i].ll;
             others.clear();
-            others.extend(self.small.iter().enumerate().filter(|(j, o)| *j != i && to_m(o.ll, me).length() < 300.0).map(|(_, o)| (o.ll, o.kind.spec().len)));
+            others.extend(self.small.iter().enumerate().filter(|(j, o)| *j != i && (o.ll - me).abs().max_element() < 0.004 && to_m(o.ll, me).length() < 300.0).map(|(_, o)| (o.ll, o.kind.spec().len)));
             let b = &mut self.small[i];
             step_small(b, dt * every as f64, reg, env, wind, &big, &others);
         }

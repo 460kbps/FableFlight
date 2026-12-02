@@ -420,7 +420,7 @@ fn routes(r: &Region, pieces: Vec<Vec<DVec2>>) -> Vec<Route> {
         let have = |x: i64, y: i64| r.tiles.contains_key(&(x.rem_euclid(n as i64) as u32, y as u32));
         (fx.abs() < eps && !(have(mx.round() as i64, ty) && have(mx.round() as i64 - 1, ty))) || (fy.abs() < eps && !(have(tx, my.round() as i64) && have(tx, my.round() as i64 - 1)))
     };
-    join(pieces)
+    branches(join(pieces))
         .into_iter()
         .filter(|p| p.len() >= 2)
         .map(|mut p| {
@@ -435,6 +435,53 @@ fn routes(r: &Region, pieces: Vec<Vec<DVec2>>) -> Vec<Route> {
         })
         .filter(|rt| rt.len > 300.0 && !(rt.open[0] && rt.open[1]))
         .collect()
+}
+
+/// Where several routes share a trunk out of one terminal (the tiles draw
+/// it once), a branch begins at a junction out on the water: it is carried
+/// on along the line it meets, the way that runs on most smoothly, to that
+/// line's terminal, so its ferries do not berth at the junction.
+fn branches(lines: Vec<Vec<DVec2>>) -> Vec<Vec<DVec2>> {
+    let mut out = lines.clone();
+    for (i, l) in lines.iter().enumerate() {
+        for end in [0usize, 1] {
+            let (e, inner) = if end == 0 { (l[0], l[1]) } else { (l[l.len() - 1], l[l.len() - 2]) };
+            // The other line it meets, away from that line's own ends.
+            let mut hit = None;
+            for (j, m) in lines.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                for k in 0..m.len() - 1 {
+                    let (a, b) = (to_m(m[k], e), to_m(m[k + 1], e));
+                    let ab = b - a;
+                    let t = (-a).dot(ab) / ab.length_squared().max(1e-9);
+                    if (0.0..=1.0).contains(&t) && (a + ab * t).length() < 30.0 {
+                        let along_a = m[..=k].windows(2).map(|w| to_m(w[1], w[0]).length()).sum::<f64>() + ab.length() * t;
+                        let total = m.windows(2).map(|w| to_m(w[1], w[0]).length()).sum::<f64>();
+                        if along_a > 60.0 && total - along_a > 60.0 {
+                            hit = Some((j, k, t));
+                        }
+                    }
+                }
+            }
+            let Some((j, k, _)) = hit else { continue };
+            let m = &lines[j];
+            // Coming into the junction along `dir`: on whichever way bends least.
+            let dir = to_m(e, inner).normalize_or_zero();
+            let fwd = to_m(m[k + 1], m[k]).normalize_or_zero();
+            let tail: Vec<DVec2> = if dir.dot(fwd) >= 0.0 { m[k + 1..].to_vec() } else { m[..=k].iter().rev().copied().collect() };
+            let line = &mut out[i];
+            if end == 0 {
+                let mut t: Vec<DVec2> = tail.into_iter().rev().collect();
+                t.extend(line.iter().copied());
+                *line = t;
+            } else {
+                line.extend(tail);
+            }
+        }
+    }
+    out
 }
 
 /// Lanes, anchorages and small craft's water, tile by tile (the inner 3 x 3).
@@ -723,6 +770,19 @@ mod tests {
         assert_eq!(j[0].len(), 4);
         let r = Route::new(j[0].clone(), [false, false]);
         assert!((r.len - (to_m(DVec2::new(0.0, 50.0), DVec2::new(0.2, 50.0)).length() + to_m(DVec2::new(0.2, 50.0), DVec2::new(0.3, 50.1)).length())).abs() < 25.0, "{}", r.len);
+    }
+
+    #[test]
+    fn a_branch_runs_on_along_the_trunk_to_its_terminal() {
+        // A trunk west to east, a branch leaving it halfway, north-east.
+        let trunk = vec![DVec2::new(0.0, 50.0), DVec2::new(0.05, 50.0), DVec2::new(0.1, 50.0)];
+        let branch = vec![DVec2::new(0.05, 50.0), DVec2::new(0.08, 50.03)];
+        let out = branches(vec![trunk.clone(), branch]);
+        assert_eq!(out[0], trunk);
+        // The branch now starts at the trunk's west end (coming in from the
+        // north-east, it carries on west most smoothly).
+        assert_eq!(out[1][0], DVec2::new(0.0, 50.0));
+        assert_eq!(*out[1].last().unwrap(), DVec2::new(0.08, 50.03));
     }
 
     #[test]
