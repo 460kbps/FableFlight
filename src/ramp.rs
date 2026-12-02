@@ -55,7 +55,7 @@ const LINK: u16 = 2;
 /// Cost per metre along a taxi lane and a link, against 1 on a service road.
 const COST: [f32; 3] = [1.0, 2.6, 1.6];
 /// How far right of the line the vehicles drive (m).
-const KEEP_RIGHT: [f32; 3] = [1.9, 7.0, 1.9];
+const KEEP_RIGHT: [f32; 3] = [1.0, 7.0, 1.0];
 const CELL: f32 = 50.0;
 const NONE: u32 = u32::MAX;
 
@@ -191,6 +191,9 @@ impl Net {
             let q = (p - lo) / M;
             q.x >= 0.0 && q.y >= 0.0 && (q.x as usize) < mw && (q.y as usize) < mh && mask[q.y as usize * mw + q.x as usize]
         };
+        // On the pavement itself (where the vehicles wait).
+        let boxes: Vec<(Vec2, Vec2)> = g.aprons.iter().map(|a| a[0].iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(l, h), p| (l.min(*p), h.max(*p)))).collect();
+        let paved = |p: Vec2| g.aprons.iter().zip(&boxes).any(|(a, b)| p.cmpge(b.0).all() && p.cmple(b.1).all() && in_poly(p, a));
         // The stands' boxes by 100 m cell.
         let mut sgrid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (si, s) in g.stands.iter().enumerate() {
@@ -437,12 +440,12 @@ impl Net {
                 let (p, q) = (net.nodes[a], net.nodes[e.0 as usize]);
                 let len = (q - p).length();
                 let d = (q - p) / len.max(1e-3);
-                let off = if want == ROAD { 4.7 } else { tw * 0.5 + 9.0 };
+                let off = if want == ROAD { 4.2 } else { tw * 0.5 + 9.0 };
                 let mut t = 9.0;
                 while t < len - 9.0 {
                     for side in [1.0f32, -1.0] {
                         let sp = p + d * t + right_of(d) * side * off;
-                        if in_strip(sp, 30.0) || stand_at(sp, 6.0) || !clear_of_ways(sp) {
+                        if in_strip(sp, 30.0) || stand_at(sp, 6.0) || !clear_of_ways(sp) || !paved(sp + d * 4.5) || !paved(sp - d * 4.5) {
                             continue;
                         }
                         let c = ((sp.x / 12.0).floor() as i32, (sp.y / 12.0).floor() as i32);
