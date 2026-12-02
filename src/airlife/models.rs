@@ -38,10 +38,16 @@ const TRIM: f32 = 1.0;
 
 /// Mesh ids among the airfield life's meshes; the far versions of the
 /// first `N_FAR` at `FAR +`.
+// (The aircraft are drawn by `fly::Ty::index`, in this order; the names are for the tests.)
+#[cfg_attr(not(test), allow(dead_code))]
 pub const HIGH: u32 = 0;
+#[cfg_attr(not(test), allow(dead_code))]
 pub const LOW: u32 = 1;
+#[allow(dead_code)]
 pub const AG: u32 = 2;
+#[cfg_attr(not(test), allow(dead_code))]
 pub const JUMP: u32 = 3;
+#[cfg_attr(not(test), allow(dead_code))]
 pub const GLIDER: u32 = 4;
 pub const CANOPY: u32 = 5;
 pub const PROP2: u32 = 6;

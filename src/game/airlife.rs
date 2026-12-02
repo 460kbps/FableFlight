@@ -1,8 +1,9 @@
 //! Life at the small airfields round the camera (airlife.rs): moved on
 //! with what the world tells it (the weather, the thermals, the ground, the
 //! airport traffic at the same fields, the player), drawn with its lights;
-//! the nearest circuit aircraft drawn as the game's own C172 and DR400, as
-//! the other players are (game/multiplayer.rs).
+//! the nearest circuit aircraft drawn as the game's own C172 and DR400 when
+//! that model is loaded already (the player's own type, or another player's),
+//! as the other players are drawn (game/multiplayer.rs).
 
 use crate::*;
 
@@ -70,7 +71,9 @@ impl Game {
         let full = std::mem::take(&mut self.airlife.full);
         for f in &full {
             let spec: &'static aircraft::Spec = aircraft::BUILTIN[f.kind as usize];
-            if spec.rocket().is_some() || !self.fleet_ready(spec) {
+            // (Only a model already loaded, the player's own or one the other
+            // players brought: loading one would stall a frame for most of a second.)
+            if spec.rocket().is_some() || !(std::ptr::eq(spec, self.spec) || self.hangar.iter().any(|l| std::ptr::eq(l.spec, spec))) {
                 continue;
             }
             let (model, mesh, cut, inner) = if std::ptr::eq(spec, self.spec) {

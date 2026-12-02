@@ -250,7 +250,6 @@ impl Raster {
 
 /// An airfield as the life there needs it.
 pub struct SiteData {
-    pub idx: u32,
     pub geo: Arc<Geo>,
     /// its runways (the map's, else the database's where it knows the ends)
     pub runways: Vec<Runway>,
@@ -306,7 +305,7 @@ fn site(src: &Sources, idx: u32) -> Option<SiteData> {
     for rings in &geo.aprons {
         raster.mark(rings, R_PAVED);
     }
-    Some(SiteData { idx, geo, runways, raster })
+    Some(SiteData { geo, runways, raster })
 }
 
 /// Farmland round (lat, lon) degrees for a crop duster: a rectangle of

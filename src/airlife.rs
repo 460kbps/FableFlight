@@ -40,8 +40,9 @@
 //! turning back at the ends.
 //!
 //! Levels of detail (`caps`): within a few hundred metres the circuit's
-//! high- and low-winged aircraft are the game's own C172 and DR400
-//! (game/airlife.rs, as the other players are drawn), then the models of
+//! high- and low-winged aircraft are the game's own C172 and DR400 where
+//! that model is loaded already (game/airlife.rs, as the other players are
+//! drawn; loading one just for this would stall a frame), then the models of
 //! models.rs near and far, then only their lights at dusk; parachutists are
 //! the people of the balloon baskets under a canopy. Aircraft far from the
 //! camera are moved on less often. All liveries and colours are made up.
