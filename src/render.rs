@@ -263,6 +263,10 @@ pub struct Globals {
     /// air carrying the crops' small waves has got to (along, across the
     /// wind, m, wrapped); then the waves of the gust field (gust.rs `visible`)
     pub gust: [[f32; 4]; GUST_G],
+    /// the farming year on the cropland (season.rs `fields`, terrain.wgsl
+    /// `farm_year`): the day of the farming year, how much the seasons
+    /// show, the days the spring is late here, 1 when on
+    pub fields: [f32; 4],
 }
 
 /// vec4s of Globals.gust (common.wgsl GUST_*)

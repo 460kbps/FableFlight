@@ -167,6 +167,12 @@ struct Globals {
   // `visible`): wavevector (rad/m) + phase at the camera, shell by shell from
   // the longest, GUST_PER to a shell; then their weights, two rows a shell.
   gust: array<vec4f, 123>,
+  // The farming year on the cropland (season.rs `fields`, terrain.wgsl
+  // `farm_year`): the day of the farming year (the north's calendar, the
+  // south's half a year on), how much the seasons show 0..1 (none in the
+  // tropics), the days the spring comes late here (and the autumn early),
+  // 1 when on.
+  fields: vec4f,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;
