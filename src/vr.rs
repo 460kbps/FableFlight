@@ -23,6 +23,128 @@ pub fn set_active(on: bool) {
     ACTIVE.store(on, Ordering::Relaxed);
 }
 
+/// How the tracked controllers are drawn in the cockpit.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum HandStyle {
+    /// Glowing orbs whose colour shows idle, hover and grab.
+    #[default]
+    Orbs,
+    /// Nothing drawn; the controllers still work.
+    Hidden,
+}
+
+impl HandStyle {
+    pub const ALL: [HandStyle; 2] = [HandStyle::Orbs, HandStyle::Hidden];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HandStyle::Orbs => "orbs",
+            HandStyle::Hidden => "hidden",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<HandStyle> {
+        HandStyle::ALL.into_iter().find(|h| h.name() == s)
+    }
+}
+
+/// The player's VR preferences (Settings › VR), saved in settings.json under `vr`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VrPrefs {
+    /// How the controllers are drawn.
+    pub hands: HandStyle,
+    /// The hands can take hold of the yoke or stick. Off for a physical stick or
+    /// yoke, so a hand resting near the virtual one never grabs it.
+    pub grab_flight_controls: bool,
+    /// The cockpit's own yoke or stick is drawn (off: out of the way of the panel).
+    pub show_yoke: bool,
+    /// Controller vibration, 0 (off) to 1 (full).
+    pub haptics: f32,
+    /// Engine roughness and damage shake the view (off: only the controllers shake).
+    pub cockpit_shake: bool,
+    /// Outside views keep the horizon level and follow only the heading.
+    pub level_outside: bool,
+    /// Comfort vignette while the view is turned for you: 0 off, 1 low, 2 medium, 3 high.
+    pub vignette: u8,
+    /// Requested headset refresh rate in Hz; 0 keeps the runtime's choice.
+    pub refresh_hz: f32,
+    /// Hand the runtime each eye's depth, for positional reprojection (ASW, SSW, Monado).
+    pub depth_layer: bool,
+    /// Menus go to the headset as their own layer, sampled once by the compositor (sharper text).
+    pub menu_layer: bool,
+    /// The flight pauses when the headset is taken off or its system menu opens.
+    pub auto_pause: bool,
+}
+
+impl Default for VrPrefs {
+    fn default() -> Self {
+        Self {
+            hands: HandStyle::Orbs,
+            grab_flight_controls: true,
+            show_yoke: true,
+            haptics: 1.0,
+            cockpit_shake: false,
+            level_outside: true,
+            vignette: 0,
+            refresh_hz: 0.0,
+            depth_layer: true,
+            menu_layer: true,
+            auto_pause: true,
+        }
+    }
+}
+
+impl VrPrefs {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "hands": self.hands.name(),
+            "grab_flight_controls": self.grab_flight_controls,
+            "show_yoke": self.show_yoke,
+            "haptics": self.haptics,
+            "cockpit_shake": self.cockpit_shake,
+            "level_outside": self.level_outside,
+            "vignette": self.vignette,
+            "refresh_hz": self.refresh_hz,
+            "depth_layer": self.depth_layer,
+            "menu_layer": self.menu_layer,
+            "auto_pause": self.auto_pause,
+        })
+    }
+
+    /// Reads what `to_json` wrote; anything missing or unreadable keeps its default.
+    pub fn from_json(j: &serde_json::Value) -> Self {
+        let d = Self::default();
+        let b = |k: &str, v: bool| j[k].as_bool().unwrap_or(v);
+        let f = |k: &str, v: f32| j[k].as_f64().filter(|x| x.is_finite()).map_or(v, |x| x as f32);
+        Self {
+            hands: j["hands"].as_str().and_then(HandStyle::parse).unwrap_or(d.hands),
+            grab_flight_controls: b("grab_flight_controls", d.grab_flight_controls),
+            show_yoke: b("show_yoke", d.show_yoke),
+            haptics: f("haptics", d.haptics).clamp(0.0, 1.0),
+            cockpit_shake: b("cockpit_shake", d.cockpit_shake),
+            level_outside: b("level_outside", d.level_outside),
+            vignette: j["vignette"].as_u64().map_or(d.vignette, |v| v.min(3) as u8),
+            refresh_hz: f("refresh_hz", d.refresh_hz).clamp(0.0, 500.0),
+            depth_layer: b("depth_layer", d.depth_layer),
+            menu_layer: b("menu_layer", d.menu_layer),
+            auto_pause: b("auto_pause", d.auto_pause),
+        }
+    }
+
+    /// The vignette's strength at full effect, 0..1.
+    pub fn vignette_strength(&self) -> f32 {
+        [0.0, 0.45, 0.7, 0.9][self.vignette.min(3) as usize]
+    }
+}
+
+/// How strongly the comfort vignette closes in for a view turning at `rate`
+/// rad/s without the head turning it: nothing below a gentle turn, all of it
+/// by a fast roll.
+pub fn vignette_amount(strength: f32, rate: f32) -> f32 {
+    let t = ((rate - 0.25) / 1.0).clamp(0.0, 1.0);
+    strength * t * t * (3.0 - 2.0 * t)
+}
+
 /// Base world pose of the seated cockpit head for the current frame, passed
 /// into [`crate::render::Renderer::render`] so per-eye OpenXR poses can be
 /// applied cleanly without inverting jittered projection matrices.
@@ -93,6 +215,8 @@ pub struct VrLaserDot {
 pub struct VrOverlay {
     /// Floating 3D UI quad (presents the egui texture in VR when menus/panels are open).
     pub panel: Option<VrUiQuad>,
+    /// The same panel in the recentered tracking frame, for an OpenXR menu layer.
+    pub panel_rel: Option<VrUiQuad>,
     /// 3D laser beams (active pointer ray, plus connecting pinch beam on globe).
     pub beams: Vec<VrLaserBeam>,
     /// 3D reticle dot on the UI panel + controller emitter orbs.
@@ -413,6 +537,237 @@ struct ActiveXrFrame {
     views: Vec<openxr::View>,
     images: [Option<usize>; 2],
     should_render: bool,
+    /// The near plane of this frame's reversed, infinite-far projection (for the depth layer).
+    near: f32,
+    /// Both eyes' depth was written into the depth swapchains this frame.
+    depth_written: [bool; 2],
+    /// The menu layer's pose and size in `space`, when a menu is shown on its own layer.
+    ui_quad: Option<(openxr::Posef, openxr::Extent2Df)>,
+}
+
+/// One OpenXR swapchain with its images wrapped as wgpu textures. The views
+/// drop before the textures, and the textures before the swapchain.
+#[cfg(any(windows, target_os = "linux"))]
+struct XrChain {
+    views: Vec<wgpu::TextureView>,
+    _textures: Vec<wgpu::Texture>,
+    swapchain: openxr::Swapchain<XrGfx>,
+    size: [u32; 2],
+    /// The image acquired for the frame being drawn.
+    image: Option<usize>,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl XrChain {
+    fn acquire(&mut self) -> openxr::Result<()> {
+        let i = self.swapchain.acquire_image()? as usize;
+        // (set before the wait, so a failed wait still releases it)
+        self.image = Some(i);
+        self.swapchain.wait_image(openxr::Duration::INFINITE)
+    }
+
+    fn view(&self) -> Option<&wgpu::TextureView> {
+        self.views.get(self.image?)
+    }
+
+    fn release(&mut self) -> openxr::Result<()> {
+        if self.image.take().is_some() {
+            self.swapchain.release_image()?;
+        }
+        Ok(())
+    }
+
+    fn sub_image(&self) -> openxr::SwapchainSubImage<'_, XrGfx> {
+        openxr::SwapchainSubImage::new()
+            .swapchain(&self.swapchain)
+            .image_array_index(0)
+            .image_rect(openxr::Rect2Di {
+                offset: openxr::Offset2Di { x: 0, y: 0 },
+                extent: openxr::Extent2Di { width: self.size[0] as i32, height: self.size[1] as i32 },
+            })
+    }
+}
+
+/// Vulkan format numbers for the swapchains FableFlight makes besides the eyes'.
+#[cfg(target_os = "linux")]
+const DEPTH_RAW_FORMAT: u32 = 126; // VK_FORMAT_D32_SFLOAT
+#[cfg(windows)]
+const DEPTH_RAW_FORMAT: u32 = 40; // DXGI_FORMAT_D32_FLOAT
+
+/// Creates an OpenXR swapchain and wraps its Vulkan images for wgpu.
+#[cfg(target_os = "linux")]
+fn make_chain(
+    session: &openxr::Session<XrGfx>,
+    device: &wgpu::Device,
+    raw_format: u32,
+    format: wgpu::TextureFormat,
+    [w, h]: [u32; 2],
+    label: &'static str,
+) -> anyhow::Result<XrChain> {
+    use ash::vk::{self, Handle as _};
+    let depth = format.is_depth_stencil_format();
+    let swapchain = session
+        .create_swapchain(&openxr::SwapchainCreateInfo {
+            create_flags: openxr::SwapchainCreateFlags::EMPTY,
+            usage_flags: if depth { openxr::SwapchainUsageFlags::DEPTH_STENCIL_ATTACHMENT } else { openxr::SwapchainUsageFlags::COLOR_ATTACHMENT },
+            format: raw_format,
+            sample_count: 1,
+            width: w,
+            height: h,
+            face_count: 1,
+            array_size: 1,
+            mip_count: 1,
+        })
+        .map_err(|e| anyhow::anyhow!("could not create the {label} swapchain: {e}"))?;
+    let images = swapchain.enumerate_images().map_err(|e| anyhow::anyhow!("could not list the {label} images: {e}"))?;
+    let hal_dev = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.ok_or_else(|| anyhow::anyhow!("device is not a Vulkan device"))?;
+    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    // OpenXR hands out acquired images in the attachment layout of their kind.
+    let uses = if depth { wgpu::TextureUses::DEPTH_STENCIL_WRITE } else { wgpu::TextureUses::COLOR_TARGET };
+    let mut textures = Vec::with_capacity(images.len());
+    let mut views = Vec::with_capacity(images.len());
+    for raw in images {
+        let hal_desc = wgpu::hal::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: uses,
+            memory_flags: wgpu::hal::MemoryFlags::empty(),
+            view_formats: Vec::new(),
+        };
+        // OpenXR owns the image and its memory: wgpu must never destroy it.
+        let hal_tex = unsafe { hal_dev.texture_from_raw(vk::Image::from_raw(raw), &hal_desc, Some(Box::new(|| {})), wgpu::hal::vulkan::TextureMemory::External) };
+        let desc = wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        };
+        let texture = unsafe { device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(hal_tex, &desc, uses) };
+        views.push(texture.create_view(&wgpu::TextureViewDescriptor { label: Some(label), ..Default::default() }));
+        textures.push(texture);
+    }
+    Ok(XrChain { views, _textures: textures, swapchain, size: [w, h], image: None })
+}
+
+/// Creates an OpenXR swapchain and wraps its Direct3D 12 images for wgpu.
+#[cfg(windows)]
+fn make_chain(
+    session: &openxr::Session<XrGfx>,
+    device: &wgpu::Device,
+    raw_format: u32,
+    format: wgpu::TextureFormat,
+    [w, h]: [u32; 2],
+    label: &'static str,
+) -> anyhow::Result<XrChain> {
+    use windows::core::Interface;
+    let depth = format.is_depth_stencil_format();
+    let swapchain = session
+        .create_swapchain(&openxr::SwapchainCreateInfo {
+            create_flags: openxr::SwapchainCreateFlags::EMPTY,
+            usage_flags: if depth { openxr::SwapchainUsageFlags::DEPTH_STENCIL_ATTACHMENT } else { openxr::SwapchainUsageFlags::COLOR_ATTACHMENT },
+            format: raw_format,
+            sample_count: 1,
+            width: w,
+            height: h,
+            face_count: 1,
+            array_size: 1,
+            mip_count: 1,
+        })
+        .map_err(|e| anyhow::anyhow!("could not create the {label} swapchain: {e}"))?;
+    let images = swapchain.enumerate_images().map_err(|e| anyhow::anyhow!("could not list the {label} images: {e}"))?;
+    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    let uses = if depth { wgpu::TextureUses::DEPTH_STENCIL_WRITE } else { wgpu::TextureUses::COLOR_TARGET };
+    let mut textures = Vec::with_capacity(images.len());
+    let mut views = Vec::with_capacity(images.len());
+    for raw in images {
+        let borrowed = unsafe { windows::Win32::Graphics::Direct3D12::ID3D12Resource::from_raw_borrowed(&raw) }
+            .ok_or_else(|| anyhow::anyhow!("OpenXR returned a null {label} image"))?;
+        let hal_texture = unsafe { wgpu::hal::dx12::Device::texture_from_raw(borrowed.clone(), format, wgpu::TextureDimension::D2, size, 1, 1) };
+        let desc = wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        };
+        let texture = unsafe { device.create_texture_from_hal::<wgpu::hal::api::Dx12>(hal_texture, &desc, uses) };
+        views.push(texture.create_view(&wgpu::TextureViewDescriptor { label: Some(label), ..Default::default() }));
+        textures.push(texture);
+    }
+    Ok(XrChain { views, _textures: textures, swapchain, size: [w, h], image: None })
+}
+
+/// The per-eye depth swapchains, when the runtime takes depth and has a 32-bit float depth format.
+#[cfg(any(windows, target_os = "linux"))]
+fn make_depth_chains(
+    instance: &openxr::Instance,
+    session: &openxr::Session<XrGfx>,
+    device: &wgpu::Device,
+    runtime_formats: &[u32],
+    eye_extents: [[u32; 2]; 2],
+) -> Option<[XrChain; 2]> {
+    if instance.exts().khr_composition_layer_depth.is_none() {
+        log::info!("OpenXR: the runtime takes no depth layer (XR_KHR_composition_layer_depth); reprojection is rotation-only");
+        return None;
+    }
+    if !runtime_formats.contains(&DEPTH_RAW_FORMAT) {
+        log::info!("OpenXR: the runtime has no 32-bit float depth swapchain format; no depth layer");
+        return None;
+    }
+    let make = |eye: usize| make_chain(session, device, DEPTH_RAW_FORMAT, wgpu::TextureFormat::Depth32Float, eye_extents[eye], if eye == 0 { "OpenXR left depth" } else { "OpenXR right depth" });
+    match (make(0), make(1)) {
+        (Ok(l), Ok(r)) => {
+            log::info!("OpenXR: depth layer on (positional reprojection)");
+            Some([l, r])
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            log::warn!("OpenXR: no depth layer: {e}");
+            None
+        }
+    }
+}
+
+/// The extensions FableFlight turns on when the runtime has them.
+#[cfg(any(windows, target_os = "linux"))]
+fn enable_optional_extensions(available: &openxr::ExtensionSet, enabled: &mut openxr::ExtensionSet) {
+    enabled.khr_composition_layer_depth = available.khr_composition_layer_depth;
+    enabled.fb_display_refresh_rate = available.fb_display_refresh_rate;
+}
+
+/// The refresh rates the headset offers, when the runtime can change them.
+#[cfg(any(windows, target_os = "linux"))]
+fn refresh_rates(instance: &openxr::Instance, session: &openxr::Session<XrGfx>) -> Vec<f32> {
+    if instance.exts().fb_display_refresh_rate.is_none() {
+        return Vec::new();
+    }
+    let mut rates = session.enumerate_display_refresh_rates().unwrap_or_default();
+    rates.retain(|r| r.is_finite() && *r > 1.0);
+    rates.sort_by(|a, b| a.total_cmp(b));
+    rates.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    rates
+}
+
+/// The supported rate closest to `want`.
+pub fn nearest_rate(rates: &[f32], want: f32) -> Option<f32> {
+    rates.iter().copied().min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs()))
+}
+
+/// A recentered-frame pose (the frame `XrFrame::views` and the menus use) back
+/// in the runtime's tracking space, given the recentering origin.
+pub fn to_tracking_space(origin: (Quat, Vec3), pos: Vec3, rot: Quat) -> (Vec3, Quat) {
+    let (q, p) = origin;
+    (q * pos + p, (q * rot).normalize())
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -569,6 +924,9 @@ impl XrInput {
 /// `session` MUST drop before `instance` and `_entry`.
 #[cfg(any(windows, target_os = "linux"))]
 pub struct OpenXrRuntime {
+    /// Per-eye depth swapchains (the depth layer), and the menu layer's swapchain.
+    depth: Option<[XrChain; 2]>,
+    ui: Option<XrChain>,
     views: [Vec<wgpu::TextureView>; 2],
     _textures: [Vec<wgpu::Texture>; 2],
     swapchains: [openxr::Swapchain<XrGfx>; 2],
@@ -592,6 +950,20 @@ pub struct OpenXrRuntime {
     tracking_origin: Option<(Quat, Vec3)>,
     last_head_pose: Option<(Vec3, Quat)>,
     last_hands: [XrHandState; 2],
+    /// The eye swapchains' format, as the runtime numbers it (for the menu layer's swapchain).
+    color_raw: u32,
+    /// The frame waited for at the start of the game's frame, not begun yet.
+    pending: Option<openxr::FrameState>,
+    /// The display time of the frame waited for before it.
+    prev_display: Option<openxr::Time>,
+    /// The player's choices: depth layer on, refresh rate (0 = runtime's), vibration 0..1.
+    want_depth: bool,
+    want_hz: f32,
+    applied_hz: Option<f32>,
+    haptic_gain: f32,
+    refresh_rates: Vec<f32>,
+    /// The headset's frame time, seconds (from the last frame waited for).
+    period: Option<f64>,
 }
 
 /// Linux Vulkan bootstrap: creates the OpenXR instance, queries the runtime's
@@ -636,6 +1008,7 @@ impl XrVulkanBootstrap {
         } else {
             enabled.khr_vulkan_enable = true;
         }
+        enable_optional_extensions(&available, &mut enabled);
         let xr_instance = entry
             .create_instance(
                 &openxr::ApplicationInfo {
@@ -1041,6 +1414,8 @@ impl XrVulkanBootstrap {
 
         let (sc0, tex0, view0) = make_eye_swapchain(0)?;
         let (sc1, tex1, view1) = make_eye_swapchain(1)?;
+        let depth = make_depth_chains(&self.instance, &session, device, &runtime_formats, eye_extents);
+        let rates = refresh_rates(&self.instance, &session);
         let runtime_name = self
             .instance
             .properties()
@@ -1064,6 +1439,8 @@ impl XrVulkanBootstrap {
         };
 
         Ok(OpenXrRuntime {
+            depth,
+            ui: None,
             views: [view0, view1],
             _textures: [tex0, tex1],
             swapchains: [sc0, sc1],
@@ -1087,6 +1464,15 @@ impl XrVulkanBootstrap {
             tracking_origin: None,
             last_head_pose: None,
             last_hands: [XrHandState::default(); 2],
+            color_raw: vk_fmt.as_raw() as u32,
+            pending: None,
+            prev_display: None,
+            want_depth: true,
+            want_hz: 0.0,
+            applied_hz: None,
+            haptic_gain: 1.0,
+            refresh_rates: rates,
+            period: None,
         })
     }
 }
@@ -1110,6 +1496,7 @@ impl OpenXrRuntime {
         }
         let mut enabled = openxr::ExtensionSet::default();
         enabled.khr_d3d12_enable = true;
+        enable_optional_extensions(&available, &mut enabled);
         let instance = entry
             .create_instance(
                 &openxr::ApplicationInfo {
@@ -1262,6 +1649,8 @@ impl OpenXrRuntime {
 
         let (sc0, tex0, view0) = make_eye_swapchain(0)?;
         let (sc1, tex1, view1) = make_eye_swapchain(1)?;
+        let depth = make_depth_chains(&instance, &session, device, &runtime_formats, eye_extents);
+        let rates = refresh_rates(&instance, &session);
         let runtime_name = instance
             .properties()
             .map(|p| p.runtime_name)
@@ -1284,6 +1673,8 @@ impl OpenXrRuntime {
         };
 
         Ok(Self {
+            depth,
+            ui: None,
             views: [view0, view1],
             _textures: [tex0, tex1],
             swapchains: [sc0, sc1],
@@ -1307,6 +1698,15 @@ impl OpenXrRuntime {
             tracking_origin: None,
             last_head_pose: None,
             last_hands: [XrHandState::default(); 2],
+            color_raw: dxgi_fmt,
+            pending: None,
+            prev_display: None,
+            want_depth: true,
+            want_hz: 0.0,
+            applied_hz: None,
+            haptic_gain: 1.0,
+            refresh_rates: rates,
+            period: None,
         })
     }
 }
@@ -1329,7 +1729,7 @@ impl OpenXrRuntime {
         if !self.running || self.session_state != openxr::SessionState::FOCUSED || hand >= 2 {
             return;
         }
-        let amp = amplitude.clamp(0.0, 1.0);
+        let amp = (amplitude * self.haptic_gain).clamp(0.0, 1.0);
         if amp <= 0.005 {
             return;
         }
@@ -1461,7 +1861,7 @@ impl OpenXrRuntime {
         )
     }
 
-    pub fn poll_begin(&mut self) -> anyhow::Result<Option<XrFrame>> {
+    fn poll_events(&mut self) -> anyhow::Result<()> {
         let mut event = openxr::EventDataBuffer::new();
         while let Some(ev) = self.instance.poll_event(&mut event)? {
             match ev {
@@ -1471,14 +1871,19 @@ impl OpenXrRuntime {
                         openxr::SessionState::READY => {
                             self.session.begin(openxr::ViewConfigurationType::PRIMARY_STEREO)?;
                             self.running = true;
+                            // (a new session takes the refresh rate asked for again)
+                            self.applied_hz = None;
                         }
                         openxr::SessionState::STOPPING => {
+                            // (a frame waited for is dropped with the session)
+                            self.pending = None;
                             if self.running {
                                 self.session.end()?;
                             }
                             self.running = false;
                         }
                         openxr::SessionState::EXITING | openxr::SessionState::LOSS_PENDING => {
+                            self.pending = None;
                             self.running = false;
                             self.exiting = true;
                         }
@@ -1491,45 +1896,117 @@ impl OpenXrRuntime {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    /// Asks for the refresh rate the player chose, once per session and choice.
+    fn apply_refresh_rate(&mut self) {
+        if self.refresh_rates.is_empty() || !self.running {
+            return;
+        }
+        let want = if self.want_hz > 0.0 { nearest_rate(&self.refresh_rates, self.want_hz).unwrap_or(0.0) } else { 0.0 };
+        if self.applied_hz == Some(want) {
+            return;
+        }
+        // (0 asks for the runtime's own choice again)
+        match self.session.request_display_refresh_rate(want) {
+            Ok(()) => log::info!("OpenXR: refresh rate {}", if want > 0.0 { format!("{want:.0} Hz") } else { "left to the runtime".into() }),
+            Err(e) => log::warn!("OpenXR: could not set the refresh rate to {want:.0} Hz: {e}"),
+        }
+        self.applied_hz = Some(want);
+    }
+
+    /// Waits for the headset's next frame and reads the head and hands at the
+    /// time it will be shown. Called at the start of the game's frame, so the
+    /// simulation is stepped to that time and the camera follows that head
+    /// pose. Returns the seconds between this frame's display time and the
+    /// last one's (the step that keeps motion smooth in the headset), or
+    /// `None` when the session is not running.
+    pub fn wait(&mut self) -> anyhow::Result<Option<f64>> {
+        self.poll_events()?;
         if !self.running {
             return Ok(None);
         }
-
-        let state = self.frame_wait.wait()?;
-        self.frame_stream.begin()?;
-        // Register active_frame right after frame_stream.begin() succeeds so
-        // finish() always balances it with frame_stream.end() even on error.
-        self.active_frame = Some(ActiveXrFrame {
-            display_time: state.predicted_display_time,
-            views: Vec::new(),
-            images: [None, None],
-            should_render: false,
-        });
-
-        if !state.should_render {
-            return Ok(Some(XrFrame {
-                display_time: state.predicted_display_time,
-                views: Vec::new(),
-                should_render: false,
-            }));
+        if let Some(old) = self.pending.take() {
+            // A frame waited for and never drawn: close it, or this wait would block for good.
+            self.frame_stream.begin()?;
+            self.frame_stream.end(old.predicted_display_time, self.blend, &[])?;
         }
+        self.apply_refresh_rate();
+        let state = self.frame_wait.wait()?;
+        let t = state.predicted_display_time;
+        let period = state.predicted_display_period.as_nanos() as f64 * 1e-9;
+        self.period = (period > 0.0).then_some(period);
+        let dt = self
+            .prev_display
+            .map(|p| (t.as_nanos() - p.as_nanos()) as f64 * 1e-9)
+            .filter(|d| *d > 0.0)
+            .unwrap_or(period);
+        self.prev_display = Some(t);
+        self.pending = Some(state);
+        if state.should_render {
+            self.locate(t)?;
+        }
+        self.poll_hands(t);
+        Ok(Some(dt))
+    }
 
-        let (flags, raw_views) = self.session.locate_views(
-            openxr::ViewConfigurationType::PRIMARY_STEREO,
-            state.predicted_display_time,
-            &self.space,
-        )?;
+    /// The eyes at display time `t`: the raw views (for `xrEndFrame`) and the
+    /// recentered ones, with the head pose updated; `None` without tracking.
+    fn locate(&mut self, t: openxr::Time) -> anyhow::Result<Option<(Vec<openxr::View>, Vec<openxr::View>)>> {
+        let (flags, raw_views) = self.session.locate_views(openxr::ViewConfigurationType::PRIMARY_STEREO, t, &self.space)?;
         let pose_valid = flags.contains(openxr::ViewStateFlags::ORIENTATION_VALID)
             && flags.contains(openxr::ViewStateFlags::POSITION_VALID)
             && raw_views.len() == 2;
         if !pose_valid {
-            return Ok(Some(XrFrame {
-                display_time: state.predicted_display_time,
-                views: Vec::new(),
-                should_render: false,
-            }));
+            return Ok(None);
         }
+        let mut tracked_views = raw_views.clone();
+        let quat = |o: openxr::Quaternionf| safe_quat(Quat::from_xyzw(o.x, o.y, o.z, o.w), Quat::IDENTITY);
+        let vec = |p: openxr::Vector3f| Vec3::new(p.x, p.y, p.z);
+        let mid = (vec(raw_views[0].pose.position) + vec(raw_views[1].pose.position)) * 0.5;
+        let q_left = quat(raw_views[0].pose.orientation);
+        let (origin_q, origin_p) = *self.tracking_origin.get_or_insert_with(|| (yaw_only(q_left), mid));
+        let inv_origin = origin_q.conjugate();
+        for view in tracked_views.iter_mut() {
+            let rel_q = (inv_origin * quat(view.pose.orientation)).normalize();
+            let rel_p = inv_origin * (vec(view.pose.position) - origin_p);
+            view.pose.orientation = openxr::Quaternionf { x: rel_q.x, y: rel_q.y, z: rel_q.z, w: rel_q.w };
+            view.pose.position = openxr::Vector3f { x: rel_p.x, y: rel_p.y, z: rel_p.z };
+        }
+        let (p0, p1) = (vec(tracked_views[0].pose.position), vec(tracked_views[1].pose.position));
+        let (q0, q1) = (quat(tracked_views[0].pose.orientation), quat(tracked_views[1].pose.orientation));
+        let head_q = if q0.dot(q1) < 0.0 { q0.slerp(-q1, 0.5) } else { q0.slerp(q1, 0.5) }.normalize();
+        self.last_head_pose = Some(((p0 + p1) * 0.5, head_q));
+        Ok(Some((raw_views, tracked_views)))
+    }
 
+    /// Begins drawing the frame waited for (waiting first if the game's frame
+    /// did not), with the eyes located again as late as possible.
+    pub fn poll_begin(&mut self) -> anyhow::Result<Option<XrFrame>> {
+        if self.pending.is_none() && self.wait()?.is_none() {
+            return Ok(None);
+        }
+        let Some(state) = self.pending.take() else { return Ok(None) };
+        let t = state.predicted_display_time;
+        self.frame_stream.begin()?;
+        // Registered right after begin so finish() always balances it with end, even on error.
+        self.active_frame = Some(ActiveXrFrame {
+            display_time: t,
+            views: Vec::new(),
+            images: [None, None],
+            should_render: false,
+            near: 0.1,
+            depth_written: [false; 2],
+            ui_quad: None,
+        });
+        let skip = XrFrame { display_time: t, views: Vec::new(), should_render: false };
+        if !state.should_render {
+            return Ok(Some(skip));
+        }
+        let Some((raw_views, tracked_views)) = self.locate(t)? else {
+            return Ok(Some(skip));
+        };
         for eye in 0..2 {
             let idx = self.swapchains[eye].acquire_image()? as usize;
             if let Some(af) = self.active_frame.as_mut() {
@@ -1537,63 +2014,100 @@ impl OpenXrRuntime {
             }
             self.swapchains[eye].wait_image(openxr::Duration::INFINITE)?;
         }
-
-        let mut tracked_views = raw_views.clone();
-        if let [left, right] = tracked_views.as_mut_slice() {
-            let lp = Vec3::new(left.pose.position.x, left.pose.position.y, left.pose.position.z);
-            let rp = Vec3::new(right.pose.position.x, right.pose.position.y, right.pose.position.z);
-            let mid = (lp + rp) * 0.5;
-            let q_left = safe_quat(
-                Quat::from_xyzw(
-                    left.pose.orientation.x,
-                    left.pose.orientation.y,
-                    left.pose.orientation.z,
-                    left.pose.orientation.w,
-                ),
-                Quat::IDENTITY,
-            );
-            let (origin_q, origin_p) = *self.tracking_origin.get_or_insert_with(|| (yaw_only(q_left), mid));
-            let inv_origin = origin_q.conjugate();
-            for view in tracked_views.iter_mut() {
-                let q = safe_quat(
-                    Quat::from_xyzw(
-                        view.pose.orientation.x,
-                        view.pose.orientation.y,
-                        view.pose.orientation.z,
-                        view.pose.orientation.w,
-                    ),
-                    Quat::IDENTITY,
-                );
-                let p = Vec3::new(view.pose.position.x, view.pose.position.y, view.pose.position.z);
-                let rel_q = (inv_origin * q).normalize();
-                let rel_p = inv_origin * (p - origin_p);
-                view.pose.orientation = openxr::Quaternionf { x: rel_q.x, y: rel_q.y, z: rel_q.z, w: rel_q.w };
-                view.pose.position = openxr::Vector3f { x: rel_p.x, y: rel_p.y, z: rel_p.z };
+        if self.want_depth {
+            let mut failed = None;
+            if let Some(depth) = self.depth.as_mut() {
+                for chain in depth.iter_mut() {
+                    if let Err(e) = chain.acquire() {
+                        failed = Some(e);
+                    }
+                }
             }
-            let p0 = Vec3::new(tracked_views[0].pose.position.x, tracked_views[0].pose.position.y, tracked_views[0].pose.position.z);
-            let p1 = Vec3::new(tracked_views[1].pose.position.x, tracked_views[1].pose.position.y, tracked_views[1].pose.position.z);
-            let q0 = Quat::from_xyzw(tracked_views[0].pose.orientation.x, tracked_views[0].pose.orientation.y, tracked_views[0].pose.orientation.z, tracked_views[0].pose.orientation.w);
-            let q1 = Quat::from_xyzw(tracked_views[1].pose.orientation.x, tracked_views[1].pose.orientation.y, tracked_views[1].pose.orientation.z, tracked_views[1].pose.orientation.w);
-            let head_q = if q0.dot(q1) < 0.0 { q0.slerp(-q1, 0.5) } else { q0.slerp(q1, 0.5) }.normalize();
-            self.last_head_pose = Some(((p0 + p1) * 0.5, head_q));
+            if let Some(e) = failed {
+                log::warn!("OpenXR: depth layer turned off: {e}");
+                if let Some(depth) = self.depth.as_mut() {
+                    for chain in depth.iter_mut() {
+                        let _ = chain.release();
+                    }
+                }
+                self.depth = None;
+            }
         }
-
-        self.poll_hands(state.predicted_display_time);
-
         if let Some(af) = self.active_frame.as_mut() {
             af.views = raw_views;
             af.should_render = true;
         }
-        Ok(Some(XrFrame {
-            display_time: state.predicted_display_time,
-            views: tracked_views,
-            should_render: true,
-        }))
+        Ok(Some(XrFrame { display_time: t, views: tracked_views, should_render: true }))
     }
 
     pub fn target(&self, eye: usize) -> Option<&wgpu::TextureView> {
         let idx = self.active_frame.as_ref()?.images.get(eye).copied().flatten()?;
         self.views.get(eye)?.get(idx)
+    }
+
+    /// The depth image this frame's eye `eye` writes to, when the depth layer is on.
+    pub fn depth_target(&self, eye: usize) -> Option<&wgpu::TextureView> {
+        self.active_frame.as_ref().filter(|f| f.should_render)?;
+        self.depth.as_ref()?.get(eye)?.view()
+    }
+
+    /// Records that `eye`'s depth was written, drawn with near plane `near`.
+    pub fn depth_written(&mut self, eye: usize, near: f32) {
+        if let Some(af) = self.active_frame.as_mut() {
+            af.near = near;
+            if let Some(w) = af.depth_written.get_mut(eye) {
+                *w = true;
+            }
+        }
+    }
+
+    /// The menu layer's image for this frame, `size` pixels (made again when
+    /// the size changes); `None` when it cannot be had, and the menu is then
+    /// drawn into the eyes as before.
+    pub fn ui_target(&mut self, device: &wgpu::Device, size: [u32; 2]) -> Option<wgpu::TextureView> {
+        if !self.active_frame.as_ref().is_some_and(|f| f.should_render) {
+            return None;
+        }
+        if let Some(ui) = &self.ui {
+            if ui.image.is_some() {
+                return ui.view().cloned();
+            }
+            if ui.size != size {
+                self.ui = None;
+            }
+        }
+        if self.ui.is_none() {
+            match make_chain(&self.session, device, self.color_raw, self.format, size, "OpenXR menu layer") {
+                Ok(c) => self.ui = Some(c),
+                Err(e) => {
+                    log::warn!("OpenXR: menus stay in the eyes' images: {e}");
+                    return None;
+                }
+            }
+        }
+        let ui = self.ui.as_mut()?;
+        if let Err(e) = ui.acquire() {
+            log::warn!("OpenXR: menu layer image unavailable: {e}");
+            let _ = ui.release();
+            return None;
+        }
+        ui.view().cloned()
+    }
+
+    /// Places this frame's menu layer: a panel centred at `center` with
+    /// orientation `rot` (facing +Z) in the recentered frame, `w` x `h` metres.
+    pub fn set_ui_quad(&mut self, center: Vec3, rot: Quat, w: f32, h: f32) {
+        let origin = self.tracking_origin.unwrap_or((Quat::IDENTITY, Vec3::ZERO));
+        let (p, q) = to_tracking_space(origin, center, rot);
+        if let Some(af) = self.active_frame.as_mut() {
+            af.ui_quad = Some((
+                openxr::Posef {
+                    orientation: openxr::Quaternionf { x: q.x, y: q.y, z: q.z, w: q.w },
+                    position: openxr::Vector3f { x: p.x, y: p.y, z: p.z },
+                },
+                openxr::Extent2Df { width: w.max(0.01), height: h.max(0.01) },
+            ));
+        }
     }
 
     pub fn finish(&mut self) -> anyhow::Result<()> {
@@ -1602,13 +2116,41 @@ impl OpenXrRuntime {
         for eye in 0..2 {
             if frame.images[eye].is_some() {
                 if let Err(e) = self.swapchains[eye].release_image() {
-                    if first_err.is_none() {
-                        first_err = Some(e.into());
-                    }
+                    first_err.get_or_insert(e.into());
                 }
             }
         }
+        if let Some(depth) = self.depth.as_mut() {
+            for chain in depth.iter_mut() {
+                if let Err(e) = chain.release() {
+                    first_err.get_or_insert(e.into());
+                }
+            }
+        }
+        let ui_drawn = self.ui.as_ref().is_some_and(|u| u.image.is_some());
+        if let Some(ui) = self.ui.as_mut() {
+            if let Err(e) = ui.release() {
+                first_err.get_or_insert(e.into());
+            }
+        }
         if frame.should_render && frame.images[0].is_some() && frame.images[1].is_some() && frame.views.len() == 2 {
+            // Reversed, infinite-far depth: 0 is infinitely far, 1 is the near plane.
+            let depth_on = self.want_depth && frame.depth_written == [true, true] && self.depth.is_some();
+            let depth_infos: Vec<openxr::sys::CompositionLayerDepthInfoKHR> = match (&self.depth, depth_on) {
+                (Some(depth), true) => depth
+                    .iter()
+                    .map(|chain| openxr::sys::CompositionLayerDepthInfoKHR {
+                        ty: openxr::sys::CompositionLayerDepthInfoKHR::TYPE,
+                        next: std::ptr::null(),
+                        sub_image: *chain.sub_image().as_raw(),
+                        min_depth: 0.0,
+                        max_depth: 1.0,
+                        near_z: f32::INFINITY,
+                        far_z: frame.near.max(0.001),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             let projection_views = [0, 1].map(|eye| {
                 let rect = openxr::Rect2Di {
                     offset: openxr::Offset2Di { x: 0, y: 0 },
@@ -1617,7 +2159,7 @@ impl OpenXrRuntime {
                         height: self.eye_extents[eye][1] as i32,
                     },
                 };
-                openxr::CompositionLayerProjectionView::new()
+                let view = openxr::CompositionLayerProjectionView::new()
                     .pose(frame.views[eye].pose)
                     .fov(frame.views[eye].fov)
                     .sub_image(
@@ -1625,12 +2167,38 @@ impl OpenXrRuntime {
                             .swapchain(&self.swapchains[eye])
                             .image_array_index(0)
                             .image_rect(rect),
-                    )
+                    );
+                match depth_infos.get(eye) {
+                    Some(info) => {
+                        let mut raw = view.into_raw();
+                        raw.next = info as *const openxr::sys::CompositionLayerDepthInfoKHR as *const std::ffi::c_void;
+                        // SAFETY: `depth_infos` outlives the `end` call below.
+                        unsafe { openxr::CompositionLayerProjectionView::from_raw(raw) }
+                    }
+                    None => view,
+                }
             });
+            let quad_info = frame.ui_quad.filter(|_| ui_drawn).zip(self.ui.as_ref());
+            // A menu on its own layer goes under the scene, which leaves a hole
+            // (alpha 0) where the menu shows, so the laser drawn in the scene
+            // stays in front of it.
             let projection = openxr::CompositionLayerProjection::new()
                 .space(&self.space)
+                .layer_flags(if quad_info.is_some() { openxr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA } else { openxr::CompositionLayerFlags::EMPTY })
                 .views(&projection_views);
-            self.frame_stream.end(frame.display_time, self.blend, &[&projection])?;
+            match quad_info {
+                Some(((pose, size), ui)) => {
+                    let quad = openxr::CompositionLayerQuad::new()
+                        .space(&self.space)
+                        .layer_flags(openxr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA)
+                        .eye_visibility(openxr::EyeVisibility::BOTH)
+                        .sub_image(ui.sub_image())
+                        .pose(pose)
+                        .size(size);
+                    self.frame_stream.end(frame.display_time, self.blend, &[&quad, &projection])?;
+                }
+                None => self.frame_stream.end(frame.display_time, self.blend, &[&projection])?,
+            }
         } else {
             self.frame_stream.end(frame.display_time, self.blend, &[])?;
         }
@@ -1638,6 +2206,33 @@ impl OpenXrRuntime {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// The player's choices: depth layer on, refresh rate in Hz (0: the runtime's), vibration 0..1.
+    pub fn set_prefs(&mut self, depth: bool, hz: f32, haptics: f32) {
+        self.want_depth = depth;
+        self.want_hz = hz;
+        self.haptic_gain = haptics.clamp(0.0, 1.0);
+    }
+
+    /// The headset's frame time in seconds, once a frame has been waited for.
+    pub fn period(&self) -> Option<f64> {
+        self.period.filter(|_| self.running)
+    }
+
+    /// The refresh rates the headset can be set to (empty when the runtime cannot change it).
+    pub fn refresh_rates(&self) -> &[f32] {
+        &self.refresh_rates
+    }
+
+    /// Whether the depth layer can be used with this runtime.
+    pub fn has_depth_layer(&self) -> bool {
+        self.depth.is_some()
+    }
+
+    /// The session has input focus: the headset is worn and no system menu is over the game.
+    pub fn focused(&self) -> bool {
+        self.running && self.session_state == openxr::SessionState::FOCUSED
     }
 }
 
@@ -1695,6 +2290,13 @@ pub struct VrSystem {
     pub ipd: f32,
     /// Persistent cockpit seat position offset in aircraft body frame (metres: +X right, +Y up, -Z forward).
     pub seat_offset: Vec3,
+    /// Settings › VR.
+    pub prefs: VrPrefs,
+    /// The view's orientation last frame and the comfort vignette's strength now.
+    pub prev_view_rot: Option<Quat>,
+    pub vignette: f32,
+    /// The headset had input focus last frame (for pausing when it is taken off).
+    pub was_focused: bool,
     /// Vertical field of view in degrees.
     pub fov_v: f32,
     /// Horizontal field of view in degrees.
@@ -1724,6 +2326,10 @@ impl VrSystem {
             enabled,
             ipd: QUEST_2_IPD_PRESET_2,
             seat_offset: Vec3::ZERO,
+            prefs: VrPrefs::default(),
+            prev_view_rot: None,
+            vignette: 0.0,
+            was_focused: false,
             fov_v: QUEST_2_DEFAULT_FOV_V,
             fov_h: QUEST_2_DEFAULT_FOV_H,
             runtime_detected: detected,
@@ -1737,6 +2343,27 @@ impl VrSystem {
     /// Shifts the persistent VR cockpit seat position by `delta` (body frame, metres).
     pub fn nudge_seat(&mut self, delta: Vec3) {
         self.seat_offset = clamp_seat_offset(self.seat_offset + delta);
+    }
+
+    /// The comfort vignette for a view (not counting the head) at orientation
+    /// `rot` after `dt` seconds: it closes in quickly as the view turns and
+    /// opens gently once it stops. `dt` 0 lets it fade.
+    pub fn vignette_step(&mut self, rot: Quat, dt: f64) -> f32 {
+        let dt = dt as f32;
+        let rate = match self.prev_view_rot {
+            Some(p) if dt > 1e-4 => p.angle_between(rot) / dt,
+            _ => 0.0,
+        };
+        self.prev_view_rot = (dt > 1e-4).then_some(rot);
+        // (a jump, a respawn or a change of view, is not motion)
+        let rate = if rate > 8.0 { 0.0 } else { rate };
+        let want = vignette_amount(self.prefs.vignette_strength(), rate);
+        let k = if want > self.vignette { 10.0 } else { 2.0 };
+        self.vignette += (want - self.vignette) * (1.0 - (-k * dt.max(0.011)).exp());
+        if self.prefs.vignette == 0 {
+            self.vignette = 0.0;
+        }
+        self.vignette
     }
 
     /// Resets the persistent VR cockpit seat offset back to the aircraft's default eye point.
@@ -2129,5 +2756,67 @@ mod tests {
 
         vr.reset_seat();
         assert_eq!(vr.seat_offset, Vec3::ZERO);
+    }
+
+    #[test]
+    fn vr_prefs_round_trip_and_keep_defaults_for_missing_or_bad_values() {
+        let p = VrPrefs { hands: HandStyle::Hidden, grab_flight_controls: false, show_yoke: false, haptics: 0.3, cockpit_shake: true, level_outside: false, vignette: 3, refresh_hz: 120.0, depth_layer: false, menu_layer: false, auto_pause: false };
+        assert_eq!(VrPrefs::from_json(&p.to_json()), p);
+        assert_eq!(VrPrefs::from_json(&serde_json::Value::Null), VrPrefs::default());
+        let odd = VrPrefs::from_json(&serde_json::json!({"hands": "tentacles", "haptics": 7.0, "vignette": 99, "refresh_hz": -5.0}));
+        assert_eq!(odd.hands, HandStyle::Orbs);
+        assert_eq!((odd.haptics, odd.vignette, odd.refresh_hz), (1.0, 3, 0.0));
+        for h in HandStyle::ALL {
+            assert_eq!(HandStyle::parse(h.name()), Some(h));
+        }
+    }
+
+    /// No vignette for gentle turns or with it off; most of it by a brisk roll, never past the setting.
+    #[test]
+    fn vignette_follows_the_turn_rate() {
+        assert_eq!(vignette_amount(0.9, 0.1), 0.0);
+        assert_eq!(vignette_amount(0.0, 3.0), 0.0);
+        assert!(vignette_amount(0.9, 0.7) > 0.2 && vignette_amount(0.9, 0.7) < 0.9);
+        assert!((vignette_amount(0.9, 3.0) - 0.9).abs() < 1e-6);
+        let mut vr = VrSystem::new(true);
+        vr.prefs.vignette = 2;
+        // a 1.5 rad/s roll at 90 Hz closes it in within a third of a second
+        let mut q = Quat::IDENTITY;
+        for _ in 0..30 {
+            q = Quat::from_rotation_z(1.5 / 90.0) * q;
+            vr.vignette_step(q, 1.0 / 90.0);
+        }
+        assert!(vr.vignette > 0.5, "{}", vr.vignette);
+        // and it opens again once the view holds still
+        for _ in 0..360 {
+            vr.vignette_step(q, 1.0 / 90.0);
+        }
+        assert!(vr.vignette < 0.02, "{}", vr.vignette);
+        // a respawn's jump in the view is not motion
+        vr.vignette_step(Quat::from_rotation_y(2.0), 1.0 / 90.0);
+        assert!(vr.vignette < 0.02);
+        vr.prefs.vignette = 0;
+        assert_eq!(vr.vignette_step(Quat::from_rotation_z(0.5), 1.0 / 90.0), 0.0);
+    }
+
+    #[test]
+    fn nearest_refresh_rate() {
+        let r = [72.0, 80.0, 90.0, 120.0];
+        assert_eq!(nearest_rate(&r, 90.0), Some(90.0));
+        assert_eq!(nearest_rate(&r, 100.0), Some(90.0));
+        assert_eq!(nearest_rate(&r, 500.0), Some(120.0));
+        assert_eq!(nearest_rate(&[], 90.0), None);
+    }
+
+    /// The menu layer is placed in the runtime's space: a panel 1 m ahead in
+    /// the recentered frame lands where the recentered views see it.
+    #[test]
+    fn recentered_poses_go_back_to_tracking_space() {
+        let origin = (Quat::from_rotation_y(0.7), Vec3::new(0.2, 1.1, -0.3));
+        let (p, q) = to_tracking_space(origin, Vec3::new(0.0, 0.0, -1.0), Quat::IDENTITY);
+        // the inverse of the recentering in `locate`
+        let back = origin.0.conjugate() * (p - origin.1);
+        assert!((back - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
+        assert!((origin.0.conjugate() * q).angle_between(Quat::IDENTITY) < 1e-4);
     }
 }
