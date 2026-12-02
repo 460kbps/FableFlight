@@ -1641,6 +1641,14 @@ impl Game {
             let (weekday, local) = calendar::weekday(self.doy, self.utc, clon.to_degrees());
             let sun_up = geo::enu(cam).2.dot(self.sun_dir());
             self.world.car_instances(cam, cars::activity(local as f32, weekday), sun_up, &mut insts, &mut air_lights);
+            self.night_cars = 0;
+            crate::gputime::cpu("cars.instances");
+            if sun_up < 0.06 {
+                let before = air_lights.len();
+                self.world.car_lights(cam, cars::activity(local as f32, weekday), self.time, self.details_level(), &mut air_lights);
+                self.night_cars = air_lights.len() - before;
+                crate::gputime::cpu("cars.lights");
+            }
             self.n_cars = insts.len();
             self.destr.instances(cam, &mut insts, &mut fall);
             self.destr.skin_frame(cam);

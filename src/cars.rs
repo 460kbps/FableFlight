@@ -286,7 +286,8 @@ pub struct Car {
     pub street: std::cell::Cell<(f32, u32)>,
 }
 
-fn density(class: u8) -> f32 {
+/// Cars per metre of lane a road of a class carries when the roads are at their busiest.
+pub fn density(class: u8) -> f32 {
     match class {
         0 => 1.0 / 42.0,
         1 => 1.0 / 48.0,

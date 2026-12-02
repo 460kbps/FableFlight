@@ -20,6 +20,7 @@ mod airlife;
 mod turbines;
 mod lighthouses;
 mod calendar;
+mod carlights;
 mod power;
 mod birds;
 mod buildings;
@@ -883,6 +884,8 @@ struct Game {
     /// the world's smaller touches (game/details.rs): the lighthouses round
     /// the camera (lighthouses.rs), the setting for this run if given, --detail-view
     lighthouses: lighthouses::Lighthouses,
+    /// the cars' light sprites drawn last frame (carlights.rs)
+    night_cars: usize,
     details_level: Option<graphics::Level>,
     detail_view: Option<[f64; 4]>,
     /// what --detail-view settled on looking at (it stays on it)

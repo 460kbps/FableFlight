@@ -32,6 +32,9 @@ impl Game {
 
     /// The census for each scripted shot.
     pub(crate) fn log_details(&self) {
+        if self.night_cars > 0 {
+            log::info!("car lights at night: {} sprites", self.night_cars);
+        }
         let (n, standing, nearest) = self.lighthouses.census(self.prev_cam);
         if n > 0 {
             log::info!("lighthouses {n} near ({standing} standing, nearest {nearest:.0} m; {} towers and {} lights drawn)", self.lighthouses.drawn.0, self.lighthouses.drawn.1);

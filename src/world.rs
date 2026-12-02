@@ -935,6 +935,41 @@ impl World {
         }
     }
 
+    /// At night, the cars' lights as the air sees them (carlights.rs): the
+    /// simulated cars' own on the tiles where they are drawn, streams of
+    /// lights on the main roads of the tiles beyond (out to the setting's
+    /// reach). Not where the 3D tiles hide our cars (`photo_car_light`).
+    pub fn car_lights(&self, cam: DVec3, activity: f32, time: f64, level: crate::graphics::Level, lights: &mut Vec<crate::airfield::Light>) {
+        let (stream_far, budget) = crate::carlights::caps(level);
+        if budget == 0 {
+            return;
+        }
+        let (share, car_far, _) = self.cars;
+        let fr = self.frustum.as_ref();
+        let photo = self.photo.as_deref();
+        // Nearest first, in three rings, so the budget runs out far away.
+        for ring in 0..3 {
+            for id in &self.draw_b {
+                let Some(BSlot::Ready(b)) = self.builds.get(id) else { continue };
+                let rel = b.center - cam;
+                let d = rel.length() - b.radius;
+                let near = share > 0.0 && d < car_far;
+                let r = if near { 0 } else if d < stream_far * 0.5 { 1 } else { 2 };
+                if r != ring || d >= stream_far.max(car_far) || !fr.map(|f| f.sphere(rel, b.radius)).unwrap_or(true) {
+                    continue;
+                }
+                let up = b.center.normalize().as_vec3();
+                if near {
+                    if !photo.is_some_and(|p| p.covers(b.center)) {
+                        crate::carlights::near(&b.net, &b.cars, b.center, up, cam, activity * share, stream_far.max(car_far * 2.0), budget, lights);
+                    }
+                } else {
+                    crate::carlights::streams(&b.net, b.center, up, cam, activity, time, d.max(0.0) + b.radius, budget, lights);
+                }
+            }
+        }
+    }
+
     /// The nearest stop line at traffic signals to `from`: where it is, and
     /// the road's direction there (--detail-view).
     pub fn nearest_signal(&self, from: DVec3) -> Option<(DVec3, glam::Vec3)> {
