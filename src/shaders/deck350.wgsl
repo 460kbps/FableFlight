@@ -1,6 +1,7 @@
 // The A350's flight deck (aircraft/a350/deck.rs): what its six display units,
 // the standby flight display, the FCU, EFIS and RMP windows show, and its
-// Airbus pushbutton legends. Appended to plane.wgsl after deck747.wgsl,
+// Airbus pushbutton legends; and the A320neo's (aircraft/a320), drawn from the
+// same parts (`a320()`). Appended to plane.wgsl after deck747.wgsl,
 // pit18.wgsl and deck650.wgsl, whose text and drawing helpers (str_at,
 // num_at, aa_fill, aa_line, sd_box, seg_line, put, rot2, rad, wrapa, sd_poly)
 // it uses; the strings are b747::deck::STRINGS (S_* constants).
@@ -136,9 +137,10 @@ const AB_GREY = vec3f(0.45, 0.46, 0.48);
 const AB_SKY = vec3f(0.10, 0.45, 0.85);
 const AB_GND = vec3f(0.48, 0.28, 0.10);
 const AB_TAPE = vec3f(0.22, 0.23, 0.25);
-// The A350's limits (a350/mod.rs Spec: VMO 340 kt, MMO 0.89).
-const VMO350 = 340.0;
-const MMO350 = 0.89;
+// (Their limits come with the speed bands: game/scene.rs `a350_globals`.)
+// The A320 (kind 13) shows the same pages cropped to its square units: see
+// `display350`, `ewd320` and `mcdu320`.
+fn a320() -> bool { return kind() == 13u; }
 
 fn ap350() -> u32 { return u32(G.cockpit[8].x + 0.5); }
 fn fl350() -> u32 { return u32(G.cockpit[10].y + 0.5); }
@@ -190,7 +192,7 @@ fn gear_warn350() -> bool { return !on_ground350() && O.params[4].z < 0.5 && O.p
 fn stall350() -> bool { return !on_ground350() && G.cockpit[10].w > 1.0; }
 fn sbrk_caut350() -> bool { return G.cockpit[9].z > 0.05 && O.params[4].x > 0.6; }
 fn eng_caut350() -> bool { return !on_ground350() && (fl350() & 1u) == 0u; }
-fn fuel_caut350() -> bool { return O.params[2].w < 4000.0; }
+fn fuel_caut350() -> bool { return O.params[2].w < select(4000.0, 1500.0, a320()); }
 fn master350() -> vec2f {
   if (!powered350()) { return vec2f(0.0); }
   let w = gear_warn350() || stall350();
@@ -642,7 +644,8 @@ fn low350(c0: vec3f, p: vec2f, aa: f32) -> vec3f {
     // the tracks' stops (S: 1/2, 3, FULL; F: 1+F, 2, 3, FULL)
     let st = array<f32, 3>(0.62, 0.81, 1.0);
     for (var i = 0; i < 3; i++) { c = put(c, AB_W, aa_fill(length(p - sa - sd * st[i]) - 0.006, aa)); }
-    let ft = array<f32, 4>(0.41, 0.54, 0.71, 1.0);
+    var ft = array<f32, 4>(0.41, 0.54, 0.71, 1.0);
+    if (a320()) { ft = array<f32, 4>(0.33, 0.52, 0.755, 1.0); }
     for (var i = 0; i < 4; i++) { c = put(c, AB_W, aa_fill(length(p - fa - fdir * ft[i]) - 0.006, aa)); }
     // where they are: the slats run to their notch's stop (the sim has one slat travel)
     let s_t = C17.z * select(select(0.62, 0.81, conf == 4u), 1.0, conf == 5u);
@@ -932,7 +935,8 @@ fn sd_door350(c0: vec3f, p: vec2f, aa: f32) -> vec3f {
   for (var i = 0; i < 4; i++) {
     let y = 0.24 - f32(i) * 0.19;
     for (var sd = -1; sd <= 1; sd += 2) {
-      let open = open1 && i == 0 && sd < 0;
+      // (The A320's: doors 1 and 4 open both sides; its overwing exits in between.)
+      let open = open1 && select(i == 0 && sd < 0, i == 0 || i == 3, a320());
       let b = sd_box(q, vec2f(f32(sd) * 0.10, y), vec2f(0.012, 0.03));
       c = put(c, select(AB_G, AB_A, open), aa_fill(b, aa));
     }
@@ -940,7 +944,8 @@ fn sd_door350(c0: vec3f, p: vec2f, aa: f32) -> vec3f {
   let cy = array<f32, 3>(0.12, -0.24, -0.36);
   let cn = array<u32, 3>(S_FWD, S_AFT, S_BULK);
   for (var i = 0; i < 3; i++) {
-    c = put(c, AB_G, aa_fill(sd_box(q, vec2f(0.10, cy[i]), vec2f(0.012, 0.04 - f32(i / 2) * 0.015)), aa));
+    if (a320() && i == 2) { continue; }
+    c = put(c, select(AB_G, AB_A, open1 && a320()), aa_fill(sd_box(q, vec2f(0.10, cy[i]), vec2f(0.012, 0.04 - f32(i / 2) * 0.015)), aa));
     c = txt350(c, p, vec2f(SD_CX + 0.16, cy[i] - 0.06), cn[i], 0.030, aa, AB_W, -1.0);
   }
   c = txt350(c, p, vec2f(SD_CX, 0.40), S_CKPT, 0.030, aa, AB_W, 0.0);
@@ -960,6 +965,8 @@ fn sd_eng350(c0: vec3f, p: vec2f, aa: f32) -> vec3f {
   let units = array<u32, 6>(S_PCT, S_PCT, S_KG_H, S_KG, S_PSI, S_DEGC);
   let vals = array<f32, 6>(C21.y, C21.z, round(O.params[2].z / 10.0) * 10.0, round(G.cockpit[18].z * 0.5 / 10.0) * 10.0, round(oilp), round(oilt));
   for (var i = 0; i < 6; i++) {
+    // (the LEAP has two spools)
+    if (a320() && i == 1) { continue; }
     let y = 0.30 - f32(i) * 0.135;
     c = txt350(c, p, vec2f(SD_CX, y + 0.022), labels[i], 0.032, aa, AB_W, 0.0);
     c = txt350(c, p, vec2f(SD_CX, y - 0.028), units[i], 0.026, aa, AB_C, 0.0);
@@ -991,13 +998,16 @@ fn sd_wheel350(c0: vec3f, p: vec2f, aa: f32) -> vec3f {
   let b = max(G.cockpit[10].z, select(0.0, 1.0, (fl & 32u) != 0u));
   let q = vec2f(abs(p.x - SD_CX), p.y);
   for (var i = 0; i < 4; i++) {
+    if (a320() && i > 1) { break; }
     let w = vec2f(0.22 + f32(i % 2) * 0.16, 0.0 - f32(i / 2) * 0.24);
     c = put(c, AB_W, aa_line(sd_box(q, w, vec2f(0.022, 0.045)), 0.003, aa));
     if (b > 0.05) { c = put(c, AB_G, aa_fill(sd_box(q, w + vec2f(0.0, -0.045 + 0.045 * b), vec2f(0.012, 0.042 * b)), aa)); }
     c = num350(c, p, vec2f(SD_CX + select(w.x, -w.x, p.x < SD_CX), w.y + 0.08), round(O.params[3].w / 5.0) * 5.0, 0u, 1u, 0.032, aa, AB_G, 0.0);
   }
-  c = put(c, AB_W, seg_line(q, vec2f(0.22, -0.12), vec2f(0.38, -0.12), 0.003, aa));
-  c = put(c, AB_W, seg_line(q, vec2f(0.30, -0.12), vec2f(0.30, 0.0), 0.003, aa) * step(p.y, -0.05));
+  if (!a320()) {
+    c = put(c, AB_W, seg_line(q, vec2f(0.22, -0.12), vec2f(0.38, -0.12), 0.003, aa));
+    c = put(c, AB_W, seg_line(q, vec2f(0.30, -0.12), vec2f(0.30, 0.0), 0.003, aa) * step(p.y, -0.05));
+  }
   if ((fl & 32u) != 0u) { c = txt350(c, p, vec2f(SD_CX, -0.40), S_PARK_BRK, 0.036, aa, AB_G, 0.0); }
   if (G.cockpit[9].z > 0.02) { c = txt350(c, p, vec2f(SD_CX, -0.10), S_SPD_BRK, 0.032, aa, AB_G, 0.0); }
   c = txt350(c, p, vec2f(SD_CX, 0.06), S_BRAKES, 0.028, aa, AB_W, 0.0);
@@ -1016,6 +1026,7 @@ fn sd_fctl350(c0: vec3f, p: vec2f, aa: f32) -> vec3f {
   // spoilers: the speed brake plus the roll spoilers on the wing going down
   let up = clamp(sp + max(side * C19.y, 0.0) * 0.55, 0.0, 1.0);
   for (var i = 0; i < 7; i++) {
+    if (a320() && i > 4) { break; }
     let x = 0.08 + f32(i) * 0.055;
     let y = 0.33 - f32(i) * 0.012;
     c = put(c, AB_G, seg_line(q, vec2f(x - 0.02, y), vec2f(x + 0.02, y), 0.003, aa));
@@ -1300,17 +1311,149 @@ fn sfd350(q: vec2f, aa: f32) -> vec3f {
   return c;
 }
 
+// ---------------------------------------------------------------- the A320's own pages
+
+// One of the engine dials of the A320's E/WD: an arc round o, the value t
+// (0..1 of the scale), its readout under the needle's hub, a red or amber mark at m.
+fn dial320(c0: vec3f, q: vec2f, o: vec2f, r: f32, t: f32, m: f32, v: f32, dec: u32, on: bool, aa: f32) -> vec3f {
+  var c = c0;
+  let d = q - o;
+  let a0 = -2.0;
+  let a1 = 1.35;
+  let a = atan2(d.x, d.y);
+  let rl = length(d);
+  if (a > a0 && a < a1) { c = put(c, AB_W, aa_line(rl - r, 0.006, aa)); }
+  if (a > a0 + (a1 - a0) * m && a < a1) { c = put(c, AB_R, aa_line(rl - r, 0.012, aa)); }
+  for (var i = 0; i < 4; i++) {
+    let k = a0 + (a1 - a0) * (0.4 + 0.2 * f32(i));
+    let u = vec2f(sin(k), cos(k));
+    c = put(c, AB_W, seg_line(q, o + u * (r - 0.03), o + u * r, 0.005, aa));
+  }
+  if (on) {
+    let k = a0 + (a1 - a0) * clamp(t, 0.0, 1.05);
+    let u = vec2f(sin(k), cos(k));
+    c = put(c, AB_G, seg_line(q, o + u * 0.06, o + u * (r + 0.02), 0.009, aa));
+  }
+  let b = sd_box(q, o + vec2f(0.08, -0.07), vec2f(0.125, 0.050));
+  if (b < 0.0) { c = vec3f(0.0); T350.on = false; }
+  c = put(c, AB_GREY, aa_line(b, 0.004, aa));
+  return num350(c, q, o + vec2f(0.185, -0.07), v, dec, 1u, 0.075, aa, AB_G, 1.0);
+}
+
+// The E/WD (a square unit, q -1..1): N1 and EGT dials, N2 and fuel flow, the
+// thrust limit, the fuel on board and the slats and flaps; under the line
+// the warnings and cautions (left) and the memos (right), as ecam350's.
+fn ewd320(q: vec2f, aa: f32) -> vec3f {
+  var c = vec3f(0.0);
+  let C16 = G.cockpit[16];
+  let fl = fl350();
+  let on = (fl & 1u) != 0u || O.params[2].x > 0.05;
+  let n1 = O.params[2].x * 100.0;
+  let egt = O.params[2].y;
+  let s = select(1.0, -1.0, q.x < -0.28);
+  let ox = -0.28 + s * 0.40;
+  if (q.y > 0.56) { c = dial320(c, q, vec2f(ox, 0.70), 0.19, n1 / 110.0, 0.945, round(n1 * 10.0) / 10.0, 1u, on, aa); }
+  else if (q.y > 0.15) { c = dial320(c, q, vec2f(ox, 0.31), 0.17, egt / 1200.0, 0.90, round(egt), 0u, on, aa); }
+  c = txt350(c, q, vec2f(-0.28, 0.76), S_N1, 0.070, aa, AB_W, 0.0);
+  c = txt350(c, q, vec2f(-0.28, 0.67), S_PCT, 0.055, aa, AB_C, 0.0);
+  c = txt350(c, q, vec2f(-0.28, 0.37), S_EGT, 0.070, aa, AB_W, 0.0);
+  c = txt350(c, q, vec2f(-0.28, 0.28), S_DEGC, 0.055, aa, AB_C, 0.0);
+  c = txt350(c, q, vec2f(-0.28, 0.09), S_N2, 0.060, aa, AB_W, 0.0);
+  c = num350(c, q, vec2f(ox + 0.12, 0.09), G.cockpit[21].y, 1u, 1u, 0.075, aa, AB_G, 1.0);
+  c = txt350(c, q, vec2f(-0.28, -0.03), S_FF, 0.060, aa, AB_W, 0.0);
+  c = txt350(c, q, vec2f(-0.28, -0.11), S_KG_H, 0.045, aa, AB_C, 0.0);
+  c = num350(c, q, vec2f(ox + 0.12, -0.03), round(O.params[2].z / 10.0) * 10.0, 0u, 1u, 0.075, aa, AB_G, 1.0);
+  // the thrust limit
+  c = txt350(c, q, vec2f(0.62, 0.88), select(S_CLB, S_TOGA, C16.w < 1.5), 0.075, aa, AB_C, 1.0);
+  c = num350(c, q, vec2f(0.88, 0.88), C16.z, 1u, 1u, 0.075, aa, AB_G, 1.0);
+  c = txt350(c, q, vec2f(0.90, 0.88), S_PCT, 0.055, aa, AB_C, -1.0);
+  // the fuel on board
+  c = txt350(c, q, vec2f(-0.95, -0.28), S_FOB, 0.070, aa, AB_W, -1.0);
+  c = num350(c, q, vec2f(-0.28, -0.28), round(O.params[2].w / 20.0) * 20.0, 0u, 1u, 0.080, aa, AB_G, 1.0);
+  c = txt350(c, q, vec2f(-0.22, -0.28), S_KG, 0.060, aa, AB_C, -1.0);
+  // the slats and flaps
+  let code = u32(G.cockpit[17].y + 0.5);
+  let conf = code % 10u;
+  let w = vec2f(0.58, 0.02);
+  c = put(c, AB_W, aa_line(max(length((q - w) * vec2f(1.0, 2.6)) - 0.12, w.y - 0.006 - q.y), 0.005, aa));
+  if (conf > 0u || G.cockpit[17].z > 0.01 || G.cockpit[17].w > 0.01) {
+    let sa = w + vec2f(-0.14, -0.01);
+    let fa = w + vec2f(0.14, -0.01);
+    let sd = vec2f(-0.18, -0.11);
+    let fd = vec2f(0.20, -0.13);
+    let ft = array<f32, 4>(0.33, 0.52, 0.755, 1.0);
+    for (var i = 0; i < 4; i++) {
+      c = put(c, AB_W, aa_fill(length(q - fa - fd * ft[i]) - 0.008, aa));
+      if (i > 0) { c = put(c, AB_W, aa_fill(length(q - sa - sd * array<f32, 4>(0.0, 0.67, 0.81, 1.0)[i]) - 0.008, aa)); }
+    }
+    let st = G.cockpit[17].z * select(select(0.67, 0.81, conf == 3u || conf == 4u), 1.0, conf == 5u);
+    c = put(c, AB_G, aa_fill(arrow350(q, sa + sd * st, normalize(vec2f(0.11, -0.18)), 0.026, 0.045), aa));
+    c = put(c, AB_G, aa_fill(arrow350(q, fa + fd * G.cockpit[17].w, normalize(vec2f(0.13, 0.20)), 0.026, 0.045), aa));
+    c = txt350(c, q, vec2f(0.28, 0.06), S_S, 0.060, aa, AB_W, 0.0);
+    c = txt350(c, q, vec2f(0.90, 0.06), S_F, 0.060, aa, AB_W, 0.0);
+    let names = array<u32, 6>(S_0, S_1, S_1_F, S_2, S_3, S_FULL);
+    c = txt350(c, q, vec2f(0.58, -0.22), names[min(conf, 5u)], 0.075, aa, select(AB_G, AB_C, code >= 10u), 0.0);
+  }
+  c = put(c, AB_W, seg_line(q, vec2f(-0.96, -0.39), vec2f(0.28, -0.39), 0.005, aa));
+  c = put(c, AB_W, seg_line(q, vec2f(0.52, -0.39), vec2f(0.96, -0.39), 0.005, aa));
+  c = put(c, AB_W, seg_line(q, vec2f(0.40, -0.43), vec2f(0.40, -0.95), 0.005, aa));
+  var y = -0.49;
+  if (master350().x > 0.5) {
+    if (gear_warn350()) { c = txt350(c, q, vec2f(-0.95, y), S_GEAR_NOT_DOWN, 0.075, aa, AB_R, -1.0); y -= 0.12; }
+    if (stall350()) { c = txt350(c, q, vec2f(-0.95, y), S_STALL, 0.075, aa, AB_R, -1.0); y -= 0.12; }
+  }
+  if (eng_caut350()) { c = txt350(c, q, vec2f(-0.95, y), S_ENG_1_2_FAIL, 0.075, aa, AB_A, -1.0); y -= 0.12; }
+  if (fuel_caut350()) { c = txt350(c, q, vec2f(-0.95, y), S_FUEL_LO_LEVEL, 0.075, aa, AB_A, -1.0); y -= 0.12; }
+  if (sbrk_caut350()) { c = txt350(c, q, vec2f(-0.95, y), S_SPEEDBRAKE_EXT, 0.075, aa, AB_A, -1.0); y -= 0.12; }
+  if (y > -0.5) { c = txt350(c, q, vec2f(-0.95, y), S_SEAT_BELTS, 0.070, aa, AB_G, -1.0); }
+  var m = -0.49;
+  if ((fl & 32u) != 0u) { c = txt350(c, q, vec2f(0.46, m), S_PARK_BRK, 0.070, aa, AB_G, -1.0); m -= 0.12; }
+  if ((fl & 2u) != 0u) { c = txt350(c, q, vec2f(0.46, m), S_IGNITION, 0.070, aa, AB_G, -1.0); m -= 0.12; }
+  if (G.cockpit[9].z > 0.02) { c = txt350(c, q, vec2f(0.46, m), S_SPEED_BRK, 0.070, aa, AB_G, -1.0); m -= 0.12; }
+  if (O.params[5].w > 0.5) { c = txt350(c, q, vec2f(0.46, m), S_LDG_LT, 0.070, aa, AB_G, -1.0); }
+  return c;
+}
+
+// An MCDU's PROG page (its keys are decorative): live GS, IAS, FOB and UTC. w: x -1.3..1.3, y -1..1.
+fn mcdu320(w: vec2f, aa: f32) -> vec3f {
+  var c = vec3f(0.005, 0.008, 0.010);
+  c = txt350(c, w, vec2f(0.0, 0.86), S_PROGRESS, 0.12, aa, AB_W, 0.0);
+  let labels = array<u32, 4>(S_GS, S_IAS, S_FOB, S_UTC);
+  let vals = array<f32, 4>(round(O.params[3].y), round(O.params[0].x), round(O.params[2].w / 100.0) / 10.0, floor(O.params[4].y / 3600.0) * 100.0 + floor((O.params[4].y % 3600.0) / 60.0));
+  let i = clamp(i32(floor((0.72 - w.y) / 0.36)), 0, 3);
+  let y = 0.60 - f32(i) * 0.36;
+  c = txt350(c, w, vec2f(-1.2, y), labels[i], 0.10, aa, AB_W, -1.0);
+  return num350(c, w, vec2f(1.2, y - 0.10), vals[i], select(0u, 1u, i == 2), select(1u, 4u, i == 3), 0.13, aa, select(AB_G, AB_C, i == 2), 1.0);
+}
+
 // ---------------------------------------------------------------- the dispatcher
 
-fn display350(id: u32, uv: vec2f, px: f32) -> vec3f {
+fn display350(id0: u32, uv: vec2f, px: f32) -> vec3f {
   if (!powered350()) { return vec3f(0.0); }
+  var id = id0;
   T350.on = false;
   let C8 = G.cockpit[8];
   let bits = ap350();
   let pu = max(px, 0.003);
-  let s = uv * vec2f(1.5, 1.0);
-  let aa = max(px * 0.9, 0.0025);
+  var s = uv * vec2f(1.5, 1.0);
+  var aa = max(px * 0.9, 0.0025);
   var c = vec3f(0.0);
+  if (a320()) {
+    // The A320's square units: the A350's PFD and ND without their lower
+    // bands, the ECAM's SD page and permanent data.
+    switch id0 {
+      case 100u, 104u: { s = vec2f(uv.x * 0.75 - 0.75, uv.y * 0.75 + 0.25); id = 101u; aa = max(px * 0.7, 0.002); }
+      case 101u, 103u: { s = vec2f(uv.x * 0.75 + 0.75, uv.y * 0.75 + 0.25); id = 101u; aa = max(px * 0.7, 0.002); }
+      case 102u: { return text350(ewd320(uv, max(px * 0.9, 0.004))); }
+      case 105u: {
+        s = vec2f(uv.x * 0.70 - 0.79, select(0.47 - (1.0 - uv.y) * 0.70, -0.565 - (-0.45 - uv.y) * 0.70, uv.y < -0.44));
+        id = 102u;
+        aa = max(px * 0.65, 0.002);
+      }
+      case 113u: { return text350(mcdu320(uv * vec2f(1.3, 1.0), max(px * 1.5, 0.008))); }
+      default: {}
+    }
+  }
   switch id {
     // The inner DUs: the captain's PFD left, ND right; the F/O's ND left, PFD right.
     case 101u, 103u: {

@@ -1167,6 +1167,7 @@ text.aircraft.four_engine_turboprop_military_transport = "Quadriturbopropulseur 
 text.aircraft.twin_engine_long_range_business_jet = "Biréacteur d'affaires long-courrier, 36 t. Croisière à Mach 0,85-0,90 entre 41 000 et 51 000 ft, MMO 0,925 ; volets 10/20/39, approche vers 130 kt. / aérofreins, Z inverseurs, touche verrière : porte-escalier."
 text.aircraft.six_seat_single_300_hp = "Monomoteur six places, 300 ch, train rentrant, double porte cargo. Solide, vif et bien harmonisé : croisière à 170 kt."
 text.aircraft.long_range_twin_aisle_airliner = "Biréacteur long-courrier à double couloir, 220 t. Croisière à Mach 0,85 entre 35 000 et 43 000 ft ; commandes de vol électriques, becs et volets 1/2/3/FULL, approche vers 140 kt. / aérofreins, Z inverseurs, touche verrière : porte 1L."
+text.aircraft.short_haul_single_aisle_airliner = "Biréacteur court-courrier monocouloir, 70 t. Croisière à Mach 0,78 entre 33 000 et 39 000 ft ; commandes de vol électriques, becs et volets 1/2/3/FULL, approche vers 135 kt. / aérofreins, Z inverseurs, touche verrière : portes, V : un siège hublot en cabine."
 text.controls.flying = "PILOTAGE"
 text.controls.view = "VUE"
 text.controls.world = "MONDE"

@@ -58,9 +58,9 @@ impl Game {
         if pw {
             flags |= mp_proto::F_NAV | mp_proto::F_STROBE | mp_proto::F_BEACON;
         }
-        // (The G650's, the C-130's and the A350's landing lights follow their switches
+        // (The G650's, the C-130's and the Airbuses' landing lights follow their switches
         // alone, as their own exteriors show them.)
-        if pw && (if matches!(p.spec.id, 9 | 11 | 12) { p.landing_lights } else { p.gear_down }) {
+        if pw && (if matches!(p.spec.id, 9 | 11 | 12 | 13) { p.landing_lights } else { p.gear_down }) {
             flags |= mp_proto::F_LANDING;
         }
         if p.on_ground {

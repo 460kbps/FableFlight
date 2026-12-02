@@ -252,7 +252,7 @@ const D_TAIL: f32 = 65.26;
 
 /// Column `col` of a station table at x: a cubic through the stations with
 /// finite-difference slopes (a350.py `hermite`, which shapes the skin).
-fn hermite<const N: usize, const C: usize>(t: &[[f32; C]; N], x: f32, col: usize) -> f32 {
+pub(crate) fn hermite<const N: usize, const C: usize>(t: &[[f32; C]; N], x: f32, col: usize) -> f32 {
     let x = x.clamp(t[0][0], t[N - 1][0]);
     for i in 0..N - 1 {
         let (x0, x1) = (t[i][0], t[i + 1][0]);
@@ -355,13 +355,13 @@ pub const WS_R: [f32; 4] = [0.05, 0.10, 0.10, 0.05];
 pub const SIDE_WINDOWS: [[[f32; 2]; 4]; 2] = [[[2.26, 5.88], [3.16, 6.02], [3.40, 6.86], [3.14, 6.70]], [[3.30, 6.04], [3.82, 6.12], [3.98, 6.98], [3.56, 6.89]]];
 pub const SW_R: [[f32; 4]; 2] = [[0.06, 0.08, 0.08, 0.08], [0.06, 0.08, 0.08, 0.08]];
 
-fn lerpf(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerpf(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
 /// A closed outline through these 2D corners, each rounded off to its
 /// radius (a350.py `fillet`).
-fn fillet(corners: &[[f32; 2]; 4], r: &[f32; 4], n: usize) -> Vec<Vec2> {
+pub(crate) fn fillet(corners: &[[f32; 2]; 4], r: &[f32; 4], n: usize) -> Vec<Vec2> {
     let mut out = Vec::new();
     for i in 0..4 {
         let (p, a, b) = (Vec2::from(corners[i]), Vec2::from(corners[(i + 3) % 4]), Vec2::from(corners[(i + 1) % 4]));
@@ -381,7 +381,7 @@ fn fillet(corners: &[[f32; 2]; 4], r: &[f32; 4], n: usize) -> Vec<Vec2> {
     out
 }
 
-fn densify(p: &[Vec2], step: f32) -> Vec<Vec2> {
+pub(crate) fn densify(p: &[Vec2], step: f32) -> Vec<Vec2> {
     let mut out = Vec::new();
     for (i, &a) in p.iter().enumerate() {
         let b = p[(i + 1) % p.len()];
@@ -454,7 +454,7 @@ const W_DIH_OUT: f32 = 0.087489;
 const W_BLEND: [f32; 2] = [8.0, 12.0];
 const W_INC: [f32; 2] = [2.5, -1.5];
 
-fn pl<const N: usize>(t: &[[f32; 2]; N], x: f32) -> f32 {
+pub(crate) fn pl<const N: usize>(t: &[[f32; 2]; N], x: f32) -> f32 {
     if x <= t[0][0] {
         return t[0][1];
     }

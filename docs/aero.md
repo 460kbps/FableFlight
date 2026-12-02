@@ -106,7 +106,7 @@ load factor that holds the climb or descent it wants.
 
 ### An Airbus normal law
 
-A type with a `Spec::law` (the A350, `a350::LAW`) has the Airbus normal law
+A type with a `Spec::law` (the A320, `a320::LAW`, and the A350, `a350::LAW`) has the Airbus normal law
 as the command the inversion flies (`Plane::airbus_law`), in place of the
 plain g and roll-rate laws: let go, it holds the flight path and the bank (up
 to 33°); the stick asks for load and roll rate on top; and the protections
