@@ -431,7 +431,9 @@ impl Boats {
         }
         // Small craft: out from the spots and harbours near the camera.
         let lat = cll.y;
-        let act = activity(local_hour(env.utc, cll.x), env.doy, lat, wind.length(), env.rain, env.storms);
+        // (More pleasure craft out at the weekend: calendar.rs; the factor is made up.)
+        let weekend = if crate::calendar::is_weekend(crate::calendar::weekday(env.doy, env.utc, cll.x).0) { 1.3 } else { 1.0 };
+        let act = (activity(local_hour(env.utc, cll.x), env.doy, lat, wind.length(), env.rain, env.storms) * weekend).min(1.0);
         let mut spots = std::mem::take(&mut self.spots);
         spots.clear();
         for s in &reg.spots {

@@ -527,15 +527,45 @@ pub fn step(net: &RoadNet, cars: &mut Vec<Car>, dt: f32, up: Vec3, tick: u32) ->
     exits
 }
 
-/// How busy the roads are through the day (0..1) by local hour.
-pub fn activity(hour: f32) -> f32 {
-    let bump = |c: f32, w: f32| (-((hour - c) / w).powi(2)).exp();
-    (0.1 + 0.9 * (bump(8.3, 2.2) + bump(17.5, 2.8) + 0.7 * bump(13.0, 3.0))).min(1.0)
+/// How busy the roads are through the day (0..1) by local hour and day of
+/// the week (calendar.rs: 0 Monday .. 6 Sunday). On the working days the
+/// morning and evening rush hours, Friday's a little longer into the
+/// evening; on Saturday a late and slow start, busiest round midday with
+/// the shopping; on Sunday quieter still, an afternoon of outings and the
+/// drive home in the evening. Friday and Saturday nights a little busier.
+/// (The shapes are the usual ones of traffic counts in Europe and North
+/// America, not any one road's.)
+pub fn activity(hour: f32, weekday: u32) -> f32 {
+    // (Hours past midnight still belong to the evening before.)
+    let bump = |c: f32, w: f32| {
+        let d = (hour - c + 12.0).rem_euclid(24.0) - 12.0;
+        (-(d / w).powi(2)).exp()
+    };
+    let (base, a) = match weekday {
+        5 => (0.1, 0.12 * bump(8.3, 2.2) + 0.85 * bump(12.3, 3.2) + 0.55 * bump(17.0, 3.0) + 0.15 * bump(23.0, 2.5)),
+        6 => (0.07, 0.05 * bump(8.3, 2.2) + 0.45 * bump(11.5, 2.5) + 0.6 * bump(16.0, 3.0) + 0.4 * bump(19.0, 2.0)),
+        4 => (0.1, bump(8.3, 2.2) + 1.05 * bump(17.0, 3.3) + 0.75 * bump(13.0, 3.0) + 0.15 * bump(22.5, 2.5)),
+        _ => (0.1, bump(8.3, 2.2) + bump(17.5, 2.8) + 0.7 * bump(13.0, 3.0)),
+    };
+    (base + 0.9 * a).min(1.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weekends_start_late_and_sundays_are_quiet() {
+        // The weekday morning rush; on Saturday at that hour few are out,
+        // more by midday; Sunday quieter than Saturday through the day.
+        assert!(activity(8.3, 1) > 0.9);
+        assert!(activity(8.3, 5) < 0.5 * activity(8.3, 1));
+        assert!(activity(12.5, 5) > activity(8.3, 5) + 0.3);
+        let day = |wd: u32| (6..22).map(|h| activity(h as f32, wd)).sum::<f32>();
+        assert!(day(6) < day(5) && day(5) < day(2) + 1.0, "{} {} {}", day(6), day(5), day(2));
+        // The small hours, quiet every day; Saturday night busier than Tuesday's.
+        assert!(activity(3.5, 2) < 0.2 && activity(0.5, 5) > activity(0.5, 1));
+    }
 
     /// The packed-key order is the stable sort by lane and distance it replaced,
     /// ties, negative zero and all.

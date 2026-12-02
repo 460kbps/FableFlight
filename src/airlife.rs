@@ -533,7 +533,8 @@ impl AirLife {
         let day_k = ss(0.02, 0.25, el).max(if lit && local > 12.0 { 0.6 * ss(-0.12, 0.0, el) } else { 0.0 });
         let seas = season(env.doy, s.lat);
         let dayr = 0.5 + 0.9 * unit(hash(s.seed ^ env.doy.floor() as u64));
-        let weekend = if (env.doy.floor() as u32) % 7 >= 5 { 1.3 } else { 1.0 };
+        // (More flying at the weekend, the real one there: calendar.rs. The factor is made up.)
+        let weekend = if crate::calendar::is_weekend(crate::calendar::weekday(env.doy, env.utc, s.lon).0) { 1.3 } else { 1.0 };
         let forced = self.force.is_some();
         s.act = (day_k * (0.3 + 0.7 * seas) * wx * dayr * weekend).min(1.5);
         s.glide = if s.roles.gliding.is_some() { ss(0.08, 0.3, el) * (0.1 + 0.9 * seas.powf(1.5)) * wx * (1.0 - ss(7.0, 11.0, env.wind)) * dayr.min(1.0) } else { 0.0 };

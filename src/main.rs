@@ -19,6 +19,7 @@ mod trains;
 mod airlife;
 mod turbines;
 mod lighthouses;
+mod calendar;
 mod power;
 mod birds;
 mod buildings;

@@ -1187,9 +1187,9 @@ impl Game {
         crate::gputime::cpu("world.photo3d_stream");
         if dt > 0.0 {
             self.world.update_traffic(dt as f32, focus_abs);
-            let local = (self.utc + geo::pos_to_lla(focus_abs).1.to_degrees() / 15.0).rem_euclid(24.0);
+            let (weekday, local) = calendar::weekday(self.doy, self.utc, geo::pos_to_lla(focus_abs).1.to_degrees());
             let player = (!self.crashed && !in_menu).then_some(self.plane.pos);
-            self.world.update_airports(dt as f32, self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32, (cars::activity(local as f32) * 1.2).clamp(0.25, 1.0), player, focus_abs);
+            self.world.update_airports(dt as f32, self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32, (cars::activity(local as f32, weekday) * 1.2).clamp(0.25, 1.0), player, focus_abs);
         }
 
         crate::gputime::cpu("world.traffic+airports_sim");
@@ -1638,9 +1638,9 @@ impl Game {
         let mut fall = Vec::new();
         let mut air_lights = if no_aircraft() { Vec::new() } else { own_lights };
         if !in_menu {
-            let local = (self.utc + clon.to_degrees() / 15.0).rem_euclid(24.0);
+            let (weekday, local) = calendar::weekday(self.doy, self.utc, clon.to_degrees());
             let sun_up = geo::enu(cam).2.dot(self.sun_dir());
-            self.world.car_instances(cam, cars::activity(local as f32), sun_up, &mut insts, &mut air_lights);
+            self.world.car_instances(cam, cars::activity(local as f32, weekday), sun_up, &mut insts, &mut air_lights);
             self.n_cars = insts.len();
             self.destr.instances(cam, &mut insts, &mut fall);
             self.destr.skin_frame(cam);
