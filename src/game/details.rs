@@ -45,9 +45,9 @@ impl Game {
             (snow::Mode::Always, _) | (_, None) => icing::oat_at(gh, snow::freezing_guess(self.snow, la.to_degrees(), self.doy)) + day_swing,
             (_, Some(f)) => icing::oat_at(gh, f),
         };
-        // Damp at dawn, driest in the afternoon, damper under cloud and in rain.
+        // Dampest before dawn, driest in the afternoon (as the temperature swings), damper under cloud and in rain.
         let humid = self.wx.humidity.map(|h| h as f64).unwrap_or_else(|| {
-            (0.66 + 0.2 * (std::f64::consts::TAU * (local - 5.0) / 24.0).cos() + 0.12 * self.wx.clouds as f64 + 0.3 * self.cam_rain as f64).clamp(0.3, 1.0)
+            (0.66 - 0.2 * (std::f64::consts::TAU * (local - 15.0) / 24.0).cos() + 0.12 * self.wx.clouds as f64 + 0.3 * self.cam_rain as f64).clamp(0.3, 1.0)
         });
         let foot = geo::lla_to_pos(la, lo, gh);
         let wind = smoke::WIND_H.map(|h| self.wx.steady(foot, h));

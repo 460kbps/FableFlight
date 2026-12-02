@@ -47,7 +47,7 @@ use crate::geo::{self, TileId};
 use crate::graphics::Level;
 use crate::render::{Inst, MeshVertex};
 use glam::{DVec3, Vec3};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::io::Read;
 use std::sync::OnceLock;
 
@@ -157,7 +157,7 @@ impl Data {
         let u32_at = |p: usize| u32::from_le_bytes(raw[p..p + 4].try_into().unwrap());
         assert_eq!(u32_at(4), 1, "stacks: unknown version (rebuild it with assets/mkstacks.py)");
         let n = u32_at(8) as usize;
-        let mut cells = HashMap::with_capacity(n);
+        let mut cells = HashMap::with_capacity_and_hasher(n, Default::default());
         let mut p = 12 + n * 8;
         for k in 0..n {
             let q = 12 + k * 8;
@@ -573,11 +573,11 @@ fn shape(kind: Kind, r0: f32, env: &Env, wind: f64, seed: u64) -> Shape {
     match kind {
         Kind::Wood => Shape {
             r0: r0.max(0.18),
-            rise: cap(26.0 / (1.0 + u / 1.4) + 3.0, 8.0) as f32 * vary as f32,
+            rise: cap(36.0 / (1.0 + u / 1.4) + 4.0, 10.0) as f32 * vary as f32,
             tr: 7.0,
-            life: (32.0 + 30.0 * moist) as f32 * vary as f32,
-            spread: (0.12 + 0.09 * u) as f32,
-            tau: (1.2 + 0.9 * unit(seed, 8)) as f32,
+            life: (19.0 + 18.0 * moist) as f32 * vary as f32,
+            spread: (0.055 + 0.04 * u) as f32,
+            tau: (2.6 + 2.0 * unit(seed, 8)) as f32,
         },
         Kind::Boiler => Shape {
             r0: 0.12,
@@ -585,7 +585,7 @@ fn shape(kind: Kind, r0: f32, env: &Env, wind: f64, seed: u64) -> Shape {
             tr: 2.0,
             life: (4.0 + 10.0 * smooth(7.0, -6.0, env.temp) * (0.4 + 0.6 * moist)) as f32,
             spread: (0.18 + 0.08 * u) as f32,
-            tau: 2.2,
+            tau: 3.3,
         },
         Kind::Stack => Shape {
             r0,
@@ -875,7 +875,7 @@ impl Smoke {
                     self.pick_d.push((d2 * w, *k));
                 }
             }
-            let room = c.max * 3 / 4;
+            let room = c.max * 5 / 8;
             if self.pick_d.len() > room {
                 self.pick_d.select_nth_unstable_by(room, |a, b| a.0.total_cmp(&b.0));
                 self.pick_d.truncate(room);
@@ -936,7 +936,7 @@ impl Smoke {
         }
         // Bonfires: on dry, quiet days in the season, for a few hours from mid-morning.
         let calm = env.wind[0].length() < 9.0 && env.rain < 0.05;
-        let p = bonfire_season(season_day) * if wd >= 5 { 0.14 } else { 0.07 };
+        let p = bonfire_season(season_day) * if wd >= 5 { 0.08 } else { 0.04 };
         for (i, &(pos, seed)) in t.yards.iter().enumerate() {
             let d = seed ^ (day as u64).wrapping_mul(0x2545_F491_4F6C_DD1D);
             let start = 9.5 + 5.0 * unit(d, 5);
