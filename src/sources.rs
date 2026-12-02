@@ -438,6 +438,12 @@ impl Sources {
                     vt.buildings.push(BuildingPoly { rings: cur, height, min_height, colour });
                 }
             }
+            // A lighthouse's own outline is drawn as its tower (lighthouses.rs), not as a block.
+            let towers = crate::lighthouses::in_tile(id, vt.extent);
+            if !towers.is_empty() {
+                let unit_m = (id.width_m() / vt.extent as f64) as f32;
+                vt.buildings.retain(|b| !towers.iter().any(|p| mvt::signed_area(&b.rings[0]).abs() * unit_m * unit_m < 600.0 && crate::buildings::point_in_ring(*p, &b.rings[0])));
+            }
         }
         if let Some(l) = layers.remove("transportation") {
             transportation(l, vt.extent, &mut vt.roads);

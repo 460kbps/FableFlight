@@ -18,6 +18,7 @@ mod boatwake;
 mod trains;
 mod airlife;
 mod turbines;
+mod lighthouses;
 mod power;
 mod birds;
 mod buildings;
@@ -878,6 +879,13 @@ struct Game {
     airlife_puppets: std::collections::HashMap<u32, Plane>,
     airlife_full: Vec<u32>,
     airlife_pose: Vec<Mat4>,
+    /// the world's smaller touches (game/details.rs): the lighthouses round
+    /// the camera (lighthouses.rs), the setting for this run if given, --detail-view
+    lighthouses: lighthouses::Lighthouses,
+    details_level: Option<graphics::Level>,
+    detail_view: Option<[f64; 4]>,
+    /// what --detail-view settled on looking at (it stays on it)
+    detail_at: Option<DVec3>,
     /// the flown aircraft's shape for bird strikes, and which type it is of
     bird_shape: (&'static str, birds::Shape),
     /// an airport start being prepared: (airport, the airfield if it could be put together, runway, on approach, keep the local time)

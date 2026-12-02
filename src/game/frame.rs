@@ -663,6 +663,8 @@ impl Game {
             crate::gputime::cpu("trains.step");
             self.step_airlife(dt, in_menu);
             crate::gputime::cpu("airlife.step");
+            self.step_details(dt_real);
+            crate::gputime::cpu("details.step");
         }
         crate::gputime::cpu("sim.destruction+birds");
         let booms: Vec<f32> = self.destr.booms.drain(..).collect();
@@ -1071,6 +1073,10 @@ impl Game {
                     dir = (at - cam).normalize();
                     upv = u;
                 }
+            }
+            // (--detail-view: looking at the nearest lighthouse, stadium, signalled junction.)
+            if let Some((c, d, u)) = self.detail_view_target() {
+                (cam, dir, upv) = (c, d, u);
             }
             self.cam_pos = cam;
             self.cam_look = self.plane.pos;
@@ -1661,6 +1667,8 @@ impl Game {
             crate::gputime::cpu("trains.instances");
             self.airlife_instances(cam, dt, sun_up < 0.08, &mut insts, &mut air_lights, &mut people, &mut objs);
             crate::gputime::cpu("airlife.instances");
+            self.detail_instances(cam, sun_up, &mut insts, &mut air_lights);
+            crate::gputime::cpu("details.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1776,6 +1784,7 @@ impl Game {
                 if self.boats.count() > 0 {
                     log::info!("boats {} ({} drawn in {} pieces, nearest {:.0} m)", self.boats.count(), self.boats.drawn.0, self.boats.drawn.1, self.boats.nearest);
                 }
+                self.log_details();
                 if self.turbines.count() > 0 {
                     let (d, h) = self.turbines.nearest(self.prev_cam);
                     log::info!("wind turbines {} near ({} standing, {} pieces drawn, nearest {:.0} m, its foot at {:.0} m)", self.turbines.count(), self.turbines.standing(), self.turbine_insts, d, h);
