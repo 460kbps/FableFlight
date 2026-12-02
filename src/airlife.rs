@@ -303,16 +303,19 @@ impl AirLife {
     }
 
     /// What everyone is doing, for the log: role and leg, how many, and the height of the first above its field.
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, cam: DVec3) -> String {
         let mut seen: Vec<(Role, Leg, usize, f32)> = Vec::new();
-        for c in &self.crafts {
+        // (The field nearest the camera only, and the crop dusters.)
+        let near = self.sites.iter().min_by(|a, b| (a.fr.origin - cam).length().total_cmp(&(b.fr.origin - cam).length()));
+        for c in self.crafts.iter().filter(|c| near.is_none_or(|s| s.idx == c.site) || c.role == Role::Duster) {
             let h = c.h - self.sites.iter().find(|s| s.idx == c.site).and_then(|s| s.pat).map_or(c.gh, |p| p.ref_h);
             match seen.iter_mut().find(|x| x.0 == c.role && x.1 == c.leg) {
                 Some(x) => x.2 += 1,
                 None => seen.push((c.role, c.leg, 1, h)),
             }
         }
-        seen.iter().map(|(r, l, n, h)| format!("{r:?}/{l:?} x{n} ({h:.0} m)")).collect::<Vec<_>>().join(", ")
+        let name = near.map_or("", |s| Db::get().apts[s.idx as usize].ident.as_str());
+        format!("{name}: {}", seen.iter().map(|(r, l, n, h)| format!("{r:?}/{l:?} x{n} ({h:.0} m)")).collect::<Vec<_>>().join(", "))
     }
 
     pub fn count(&self) -> (usize, usize, usize) {
@@ -557,8 +560,16 @@ impl AirLife {
             let slots = [(Leg::Upwind, pat.len * 0.7, 0.0, 120.0), (Leg::Crosswind, pat.len + 250.0, pat.d * 0.5, 230.0), (Leg::Downwind, pat.len * 0.6, pat.d, pat.alt), (Leg::Downwind, -100.0, pat.d, pat.alt - 20.0), (Leg::Base, -pat.b - 50.0, pat.d * 0.45, pat.alt * 0.6), (Leg::Final, -1100.0, 0.0, 0.0)];
             let n_up = (n_circuit * 2).div_ceil(3).min(room);
             let off = (unit(hash(seed ^ clk as u64 / 600)) * 6.0) as usize;
+            let pl = player_in(env, &fr, &pat);
             for k in 0..n_up {
                 let (leg, a, c, h) = slots[(off + k * 6 / n_up.max(1)) % 6];
+                // (Not in the player's way: nobody put ahead of them on base or final, or close by.)
+                if let Some((pa, pc, ph, _, _)) = pl {
+                    let landing = pa < 300.0 && pa > -9000.0 && pc.abs() < 2500.0 && ph < 900.0;
+                    if (landing && matches!(leg, Leg::Base | Leg::Final)) || (Vec2::new(pa - a, pc - c).length() < 1500.0 && (ph + pat.ref_h - (pat.ref_h + h)).abs() < 300.0) {
+                        continue;
+                    }
+                }
                 let h = if leg == Leg::Final { pat.ref_h + (pat.aim - a) * 3.5f32.to_radians().tan() } else { pat.ref_h + h };
                 let hdg = match leg {
                     Leg::Upwind | Leg::Final => ang(pat.u),
@@ -1972,6 +1983,43 @@ mod tests {
             }
             assert!(done, "stuck at {:?} heading {}", c.p, c.hdg);
         }
+    }
+
+    /// The circuit gives way to the player: no base turn while they come in
+    /// on final, no landing or line-up while they are on the runway.
+    #[test]
+    fn the_player_is_given_way_to() {
+        let (pat, fr) = flat_site();
+        let th = |_: DVec3, _: f64| 0.0;
+        let gr = |_: f64, _: f64| None;
+        let ot = |_: u32| None;
+        let env_with = |player: Option<Player>| Env { utc: 12.0, doy: 180.0, wind_from: 0.0, wind: 3.0, rain: 0.0, storms: 0.0, clouds: 0.0, sun: fr.u, thermal: &th, ground: &gr, player, others: &ot };
+        let at = |a: f32, c: f32, h: f32| fr.world(pat.pt(a, c), (pat.ref_h + h) as f64);
+        let along = fr.dir3(pat.u.extend(0.0)) * 35.0;
+        let me = {
+            let mut c = Craft::new(1, Ty::High, Role::Circuit, 0, fr, pat.pt(-pat.b - 10.0, pat.d), pat.ref_h + 260.0, std::f32::consts::PI, 3);
+            c.set(Leg::Downwind);
+            c
+        };
+        let none = Others::default();
+        // Nobody about: turn base.
+        assert!(base_clear(&me, &pat, &[], &env_with(None), &none, &fr));
+        // The player 3 km out on final, coming in: extend.
+        let on_final = Player { pos: at(-3000.0, 0.0, 180.0), vel: along, ground: false };
+        assert!(!base_clear(&me, &pat, &[], &env_with(Some(on_final)), &none, &fr));
+        // The player flying away from the field: no matter.
+        let away = Player { pos: at(-3000.0, 0.0, 180.0), vel: -along, ground: false };
+        assert!(base_clear(&me, &pat, &[], &env_with(Some(away)), &none, &fr));
+        // The player on the runway: nobody lands or lines up.
+        let rolling = Player { pos: at(300.0, 0.0, 0.0), vel: along, ground: true };
+        let mut fin = me.clone();
+        fin.p = pat.pt(-300.0, 0.0);
+        fin.set(Leg::Final);
+        assert!(!land_clear(&fin, &pat, &[], &env_with(Some(rolling)), &none, &fr));
+        assert!(!lineup_clear(0, &pat, &[], &env_with(Some(rolling)), &none, &fr));
+        assert!(land_clear(&fin, &pat, &[], &env_with(None), &none, &fr));
+        // The airport traffic's arrival far out on final: extend too.
+        assert!(!base_clear(&me, &pat, &[], &env_with(None), &Others { final_at: Some(3000.0), ..Default::default() }, &fr));
     }
 
     /// The models' constants agree with the meshes.

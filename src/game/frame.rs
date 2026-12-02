@@ -1767,7 +1767,7 @@ impl Game {
                 let (als, alc, alj) = self.airlife.count();
                 if als > 0 {
                     log::info!("airfield life: {als} fields, {alc} aircraft, {alj} parachutists ({} drawn in {} pieces, {} as full models, nearest {:.0} m)", self.airlife.drawn.0, self.airlife.drawn.1, self.airlife_full.len(), self.airlife.nearest);
-                    log::info!("airfield life: {}", self.airlife.summary());
+                    log::info!("airfield life: {}", self.airlife.summary(cam));
                 }
                 if self.trains.count() > 0 {
                     let (near, moving, held) = self.trains.census();
