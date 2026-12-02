@@ -365,9 +365,10 @@ impl Craft {
         let err = wrap(want - self.hdg);
         // (Slowly round the corners, and to a stop at the end.)
         let left: f32 = to.length() + self.path[self.path_i..].windows(2).map(|w| (w[1] - w[0]).length()).sum::<f32>();
-        let vt = v_max.min((left * 0.6).max(1.0)) * (1.0 - 0.7 * ss(0.3, 1.2, err.abs()));
+        // (Slowing nearly to a stop to swing round a sharp corner, so it never circles a point it cannot reach.)
+        let vt = v_max.min((left * 0.6).max(1.0)) * (1.0 - 0.85 * ss(0.25, 0.9, err.abs()));
         self.v += (vt - self.v).clamp(-2.0 * dt, 1.0 * dt);
-        self.hdg = wrap(self.hdg + err.clamp(-0.6 * dt, 0.6 * dt) * (self.v / 3.0).min(1.0).max(0.3));
+        self.hdg = wrap(self.hdg + err.clamp(-0.7 * dt, 0.7 * dt));
         self.p += dirv(self.hdg) * self.v * dt;
         self.throttle = 0.25;
         false
@@ -502,6 +503,9 @@ impl Craft {
                     self.h = ground;
                     self.vs = 0.0;
                     self.set(Leg::Rollout);
+                } else if a > pat.len * 0.6 && !glider {
+                    // Floated too far down a short strip: go round.
+                    self.set(Leg::Upwind);
                 }
             }
             Leg::Rollout => {
@@ -524,7 +528,9 @@ impl Craft {
                 } else {
                     self.throttle = if touch_go { 0.3 } else { 0.1 };
                     let stop = if touch_go { sp.fin * 0.75 } else { 0.0 };
-                    let decel = if glider { 1.8 } else { 2.2 };
+                    // (Harder on the brakes when the strip is short.)
+                    let left = (pat.len - a - 15.0).max(5.0);
+                    let decel = if glider { 1.8f32 } else { 2.2 }.max(self.v * self.v / (2.0 * left)).min(5.0);
                     self.v = (self.v - decel * dt).max(stop);
                     self.pitch += ((if self.v < 18.0 { tail } else { 0.04 }) - self.pitch) * (dt * 1.5).min(1.0);
                     if glider {

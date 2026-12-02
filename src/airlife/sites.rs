@@ -98,6 +98,7 @@ pub const R_WATER: u8 = 4;
 pub const R_PAVED: u8 = 8;
 pub const R_FARM: u8 = 16;
 pub const R_GRASS: u8 = 32;
+pub const R_TOWN: u8 = 64;
 
 pub struct Raster {
     /// local position of the first cell's corner, cell size, cells a side
@@ -182,6 +183,11 @@ impl Raster {
                     };
                     r.mark(&conv(rings), flag);
                 }
+                for (class, rings) in &vt.landuse {
+                    if matches!(*class, crate::sources::LU_RESIDENTIAL | crate::sources::LU_COMMERCIAL | crate::sources::LU_INDUSTRIAL) {
+                        r.mark(&conv(rings), R_TOWN);
+                    }
+                }
                 for (_, rings) in &vt.water {
                     r.mark(&conv(rings), R_WATER);
                 }
@@ -196,6 +202,47 @@ impl Raster {
             x = (x + 1) % size;
         }
         r
+    }
+
+    /// Marks as woods what the satellite image shows as trees (where the
+    /// game grows its trees, trees.rs, though the map draws no wood there):
+    /// dark, green and rough-textured.
+    pub fn trees_from_imagery(&mut self, src: &Sources, origin: DVec3) {
+        let (e, n, _) = geo::enu(origin);
+        let mut imgs: Vec<(TileId, Option<image::RgbaImage>)> = Vec::new();
+        for j in 0..self.n {
+            for i in 0..self.n {
+                let c = self.lo + (Vec2::new(i as f32, j as f32) + 0.5) * self.cell;
+                let (la, lo, _) = geo::pos_to_lla(origin + e * c.x as f64 + n * c.y as f64);
+                let id = TileId::at(la, lo, DATA_ZOOM);
+                let k = match imgs.iter().position(|t| t.0 == id) {
+                    Some(k) => k,
+                    None => {
+                        imgs.push((id, src.imagery(id).ok()));
+                        imgs.len() - 1
+                    }
+                };
+                let Some(img) = &imgs[k].1 else { continue };
+                let (u, v) = id.frac(la, lo);
+                let (w, h) = (img.width() as i64, img.height() as i64);
+                let (px, py) = ((u * w as f64) as i64, (v * h as f64) as i64);
+                let (mut g, mut l, mut l2) = (0.0, 0.0, 0.0);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let p = img.get_pixel((px + dx).clamp(0, w - 1) as u32, (py + dy).clamp(0, h - 1) as u32);
+                        g += crate::buildings::greenness([p[0], p[1], p[2]]);
+                        let lum = (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0;
+                        l += lum;
+                        l2 += lum * lum;
+                    }
+                }
+                let (g, l) = (g / 9.0, l / 9.0);
+                let rough = (l2 / 9.0 - l * l).max(0.0).sqrt();
+                if g > 0.3 && l < 78.0 && rough > 5.0 {
+                    self.f[j * self.n + i] |= R_WOOD;
+                }
+            }
+        }
     }
 }
 
@@ -242,6 +289,7 @@ fn site(src: &Sources, idx: u32) -> Option<SiteData> {
         return None;
     }
     let mut raster = Raster::build(src, geo.origin, 1800.0, 20.0);
+    raster.trees_from_imagery(src, geo.origin);
     // The runways, taxiways and aprons are paved (or mown) ground to keep off.
     for r in &runways {
         let side = crate::airports::right_of(r.dir) * (r.width * 0.5 + 6.0);
@@ -265,35 +313,52 @@ fn site(src: &Sources, idx: u32) -> Option<SiteData> {
 /// open farmland, if there is one (searched from `seed`).
 fn farm(src: &Sources, lat: f64, lon: f64, seed: u64) -> Option<Farm> {
     let origin = geo::lla_to_pos(lat.to_radians(), lon.to_radians(), 0.0);
-    let r = Raster::build(src, origin, 1500.0, 25.0);
+    let mut r = Raster::build(src, origin, 1500.0, 25.0);
+    r.trees_from_imagery(src, origin);
     let mut h = hash(seed);
-    let block = R_BUILDING | R_WOOD | R_WATER | R_PAVED;
-    for k in 0..80 {
-        h = hash(h ^ k);
-        let p = Vec2::new(unit(h) - 0.5, unit(hash(h)) - 0.5) * 2400.0;
-        if r.at(p) & R_FARM == 0 {
-            continue;
-        }
-        let ang = unit(hash(h ^ 3)) * std::f32::consts::PI;
-        let d = Vec2::new(ang.sin(), ang.cos());
-        let s = Vec2::new(d.y, -d.x);
-        for (len, width) in [(650.0, 260.0), (480.0, 200.0), (350.0, 160.0)] {
-            let mut ok = true;
-            'f: for i in 0..=8 {
-                for j in 0..=4 {
-                    let q = p + d * (len * (i as f32 / 8.0 - 0.5)) + s * (width * (j as f32 / 4.0 - 0.5));
-                    let f = r.at(q);
-                    if f & R_FARM == 0 || f & block != 0 {
-                        ok = false;
-                        break 'f;
+    let block = R_BUILDING | R_WOOD | R_WATER | R_PAVED | R_TOWN;
+    // (Where the map draws little farmland, as over much of North America,
+    // open country away from towns, woods and water is taken to be fields:
+    // made up, but that is what most of it is.)
+    for mapped in [true, false] {
+        let field = |f: u8| if mapped { f & R_FARM != 0 && f & block == 0 } else { f & (block | R_GRASS) == 0 };
+        for k in 0..80 {
+            h = hash(h ^ k);
+            let p = Vec2::new(unit(h) - 0.5, unit(hash(h)) - 0.5) * 2400.0;
+            if !field(r.at(p)) {
+                continue;
+            }
+            let ang = unit(hash(h ^ 3)) * std::f32::consts::PI;
+            let d = Vec2::new(ang.sin(), ang.cos());
+            let s = Vec2::new(d.y, -d.x);
+            for (len, width) in [(650.0, 260.0), (480.0, 200.0), (350.0, 160.0)] {
+                // (A few odd samples are let through: a tree line, a farmyard's
+                // shade, the image's noise; never a building, water or a town.)
+                let mut ok = true;
+                let mut odd = 0;
+                'f: for i in 0..=8 {
+                    for j in 0..=4 {
+                        let q = p + d * (len * (i as f32 / 8.0 - 0.5)) + s * (width * (j as f32 / 4.0 - 0.5));
+                        let f = r.at(q);
+                        if f & (R_BUILDING | R_WATER | R_PAVED | R_TOWN) != 0 {
+                            ok = false;
+                            break 'f;
+                        }
+                        if !field(f) {
+                            odd += 1;
+                            if odd > 4 {
+                                ok = false;
+                                break 'f;
+                            }
+                        }
                     }
                 }
-            }
-            // (And room at the ends to pull up and turn: no buildings close by.)
-            if ok && r.clear(p + d * (len * 0.5 + 60.0), 50.0, R_BUILDING) && r.clear(p - d * (len * 0.5 + 60.0), 50.0, R_BUILDING) {
-                let (e, n, _) = geo::enu(origin);
-                let (la, lo, _) = geo::pos_to_lla(origin + e * p.x as f64 + n * p.y as f64);
-                return Some(Farm { at: (la.to_degrees(), lo.to_degrees()), dir: d, len, width });
+                // (And room at the ends to pull up and turn: no buildings close by.)
+                if ok && r.clear(p + d * (len * 0.5 + 60.0), 50.0, R_BUILDING) && r.clear(p - d * (len * 0.5 + 60.0), 50.0, R_BUILDING) {
+                    let (e, n, _) = geo::enu(origin);
+                    let (la, lo, _) = geo::pos_to_lla(origin + e * p.x as f64 + n * p.y as f64);
+                    return Some(Farm { at: (la.to_degrees(), lo.to_degrees()), dir: d, len, width });
+                }
             }
         }
     }
@@ -356,6 +421,28 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `FARM=41.42,-88.76 cargo test --release farm_probe -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn farm_probe() {
+        let cache = dirs::cache_dir().unwrap().join("fablegame");
+        let src = Sources::new(crate::fetch::Fetcher::new(cache, false), String::new());
+        let v: Vec<f64> = std::env::var("FARM").unwrap_or("41.42,-88.76".into()).split(',').filter_map(|x| x.parse().ok()).collect();
+        let origin = geo::lla_to_pos(v[0].to_radians(), v[1].to_radians(), 0.0);
+        let mut r = Raster::build(&src, origin, 1500.0, 25.0);
+        r.trees_from_imagery(&src, origin);
+        let mut hist = [0usize; 8];
+        for f in &r.f {
+            for (b, h) in hist.iter_mut().enumerate() {
+                if f & (1 << b) != 0 {
+                    *h += 1;
+                }
+            }
+        }
+        println!("{} cells; building wood water paved farm grass town: {:?}; empty {}", r.f.len(), hist, r.f.iter().filter(|f| **f == 0).count());
+        println!("{:?}", farm(&src, v[0], v[1], 7));
+    }
 
     #[test]
     fn gliding_sites_and_drop_zones_are_found_by_name() {

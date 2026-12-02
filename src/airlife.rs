@@ -228,6 +228,8 @@ pub struct Jumper {
 /// A crop duster's patch of country: its key, and the field when found.
 struct Patch {
     key: u64,
+    /// its middle, planet frame
+    at: DVec3,
     asked: bool,
     farm: Option<sites::Farm>,
     flying: bool,
@@ -284,6 +286,8 @@ pub struct AirLife {
     pub nearest: f64,
     /// --airlife-view: a kind wanted in view (made to happen near the camera if it is not)
     pub force: Option<i32>,
+    forced: Option<u32>,
+    forced_patch: Option<u64>,
 }
 
 /// Seconds since the start of the year (UTC), for the schedules.
@@ -374,7 +378,8 @@ impl AirLife {
             for (i, d) in db.near(clat, clon, cap.reach) {
                 let a = &db.apts[i as usize];
                 let Some(mut roles) = sites::roles(i, a) else { continue };
-                if self.force.is_some_and(|k| (1..=4).contains(&k)) && n == 0 {
+                if self.force.is_some_and(|k| (1..=4).contains(&k)) && n == 0 && self.forced.is_none_or(|f| f == i) {
+                    self.forced = Some(i);
                     // (--airlife-view: the nearest field made a gliding site or a drop zone.)
                     roles.gliding = roles.gliding.or(Some(if self.force == Some(2) { Launch::Aerotow } else { Launch::Winch }));
                     roles.dropzone = roles.dropzone || matches!(self.force, Some(3) | Some(4));
@@ -1119,8 +1124,13 @@ impl AirLife {
                 let key = hash((i as u64).wrapping_mul(0x9e37_79b9) ^ (j as u64).wrapping_mul(0x85eb_ca6b) ^ day << 40);
                 let start = 6.5 + unit(hash(key ^ 1)) as f64 * 10.0;
                 let len = 1.5 + unit(hash(key ^ 2)) as f64 * 1.5;
-                let today = unit(key) < 0.13 * seas * wx || (forced && di == 0 && dj == 0);
-                let working = today && (calm || forced) && (forced || (local > start && local < start + len));
+                // (--airlife-view 5: the patch under the camera when it was first asked for.)
+                let force_here = forced && self.forced_patch.is_none_or(|f| f == key) && (self.forced_patch.is_some() || (di == 0 && dj == 0));
+                if force_here {
+                    self.forced_patch = Some(key);
+                }
+                let today = unit(key) < 0.13 * seas * wx || force_here;
+                let working = today && (calm || force_here) && (force_here || (local > start && local < start + len));
                 let (la, lo) = ((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell / clat.to_radians().cos().max(0.2));
                 let near = (geo::lla_to_pos(la.to_radians(), lo.to_radians(), 0.0) - cam).length() < reach + 2500.0;
                 let idx = self.patches.iter().position(|p| p.key == key);
@@ -1136,6 +1146,9 @@ impl AirLife {
                         }
                         if !near {
                             self.patches.swap_remove(k);
+                            if self.forced_patch == Some(key) {
+                                self.forced_patch = None;
+                            }
                         }
                     }
                     continue;
@@ -1143,7 +1156,7 @@ impl AirLife {
                 let k = match idx {
                     Some(k) => k,
                     None => {
-                        self.patches.push(Patch { key, asked: false, farm: None, flying: false });
+                        self.patches.push(Patch { key, at: geo::lla_to_pos(la.to_radians(), lo.to_radians(), 0.0), asked: false, farm: None, flying: false });
                         self.patches.len() - 1
                     }
                 };
@@ -1176,6 +1189,12 @@ impl AirLife {
                 }
             }
         }
+        // Patches left far behind are forgotten.
+        let fp = self.forced_patch;
+        self.patches.retain(|p| (p.at - cam).length() < reach + 12_000.0);
+        if fp.is_some_and(|k| !self.patches.iter().any(|p| p.key == k)) {
+            self.forced_patch = None;
+        }
         // Dusters whose patch is gone fly off.
         let patches = &self.patches;
         for c in self.crafts.iter_mut().filter(|c| c.role == Role::Duster && c.leg != Leg::Ferry && !patches.iter().any(|p| p.key == c.seed)) {
@@ -1201,7 +1220,7 @@ impl AirLife {
             1 => c.role == Role::Glider && c.leg.airborne() && c.leg != Leg::Winch,
             2 => (c.role == Role::Tug && c.link.is_some()) || c.leg == Leg::Winch || (c.role == Role::Glider && c.leg == Leg::LineUp),
             3 => c.role == Role::Jump,
-            5 => c.role == Role::Duster,
+            5 => c.role == Role::Duster && c.leg != Leg::Ferry,
             6 => !c.leg.airborne(),
             _ => c.leg.airborne(),
         };
@@ -1934,6 +1953,24 @@ mod tests {
         }
         assert_eq!(j.phase, 3);
         assert!(j.p.length() < 120.0, "landed {:.0} m from the target", j.p.length());
+    }
+
+    /// Taxiing reaches the end of a path that starts behind it, round tight corners.
+    #[test]
+    fn taxiing_gets_there() {
+        let (_, fr) = flat_site();
+        for v_max in [2.5f32, 6.0] {
+            let mut c = Craft::new(1, Ty::Glider, Role::Glider, 0, fr, Vec2::ZERO, 0.0, 0.0, 7);
+            c.go(Leg::LineUp, vec![Vec2::new(-12.0, -6.0), Vec2::new(-20.0, 4.0), Vec2::new(-20.0, 7.0)]);
+            let mut done = false;
+            for _ in 0..(120.0 / 0.05) as usize {
+                if c.taxi(0.05, v_max, 0.0) {
+                    done = true;
+                    break;
+                }
+            }
+            assert!(done, "stuck at {:?} heading {}", c.p, c.hdg);
+        }
     }
 
     /// The models' constants agree with the meshes.
