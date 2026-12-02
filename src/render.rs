@@ -257,7 +257,16 @@ pub struct Globals {
     /// north axis + the trail layer to read; the camera from the near and the
     /// far square's centres (m); their half sides (m)
     pub wake: [[f32; 4]; 4],
+    /// the gusts drawn on the ground and water (game/scene.rs `gust_globals`,
+    /// common.wgsl `gust_band`): the surface wind's direction (planet frame,
+    /// toward) + 1 when on; its speed (m/s), gustiness 0..1, -, -; where the
+    /// air carrying the crops' small waves has got to (along, across the
+    /// wind, m, wrapped); then the waves of the gust field (gust.rs `visible`)
+    pub gust: [[f32; 4]; GUST_G],
 }
+
+/// vec4s of Globals.gust (common.wgsl GUST_*)
+pub const GUST_G: usize = 3 + crate::gust::VIS_ROWS;
 
 /// Raindrops drawn around the camera in rain (as many as the rain is heavy show).
 pub const RAIN_DROPS: u32 = 131072;

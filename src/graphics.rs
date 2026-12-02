@@ -253,6 +253,9 @@ impl Graphics {
         row(ui, t!("graphics.contrails"), t!("graphics.contrails_hint"), |ui| {
             menu::switch(ui, &mut self.contrails);
         });
+        row(ui, t!("graphics.gusts"), t!("graphics.gusts_hint"), |ui| {
+            menu::switch(ui, &mut self.gusts);
+        });
         row(ui, t!("graphics.terrain_detail"), "", |ui| levels(ui, &mut self.terrain, false));
         row(ui, t!("graphics.scenery_distance"), &help("", t!("graphics.scenery_reach", 7.5 * self.reach())), |ui| levels(ui, &mut self.scenery, false));
         let k = self.city_k();

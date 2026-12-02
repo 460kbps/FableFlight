@@ -159,6 +159,14 @@ struct Globals {
   // north axis + which trail layer to read (0, 1); the camera from the near
   // and the far square's centres (m, on those axes); their half sides (m).
   wake: array<vec4f, 4>,
+  // Gusts drawn on the ground and water (game/scene.rs gust_globals, gust_band
+  // below): the surface wind's direction (planet frame, toward) + 1 when on;
+  // its speed (m/s), gustiness 0..1; where the air carrying the crops' small
+  // waves has got to (along, across the wind, m, wrapped at GUST_WRAP); then
+  // GUST_WAVES waves of the gust field the aircraft flies through (gust.rs
+  // `visible`): wavevector (rad/m) + phase at the camera, shell by shell from
+  // the longest, GUST_PER to a shell; then their weights, four to a row.
+  gust: array<vec4f, 116>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;
@@ -1947,6 +1955,44 @@ fn cirrus(pp: vec3f) -> f32 {
 // Position in metres on the camera's local tangent plane, continuous as the camera moves.
 fn wave_coord(p: vec3f) -> vec2f {
   return vec2f(dot(p, G.east.xyz) + G.east.w, dot(p, G.north.xyz) + G.north.w);
+}
+// ------------------------------------------------------------------- gusts
+// The gusts drawn on the ground and water (G.gust, game/scene.rs gust_globals):
+// the waves of the aircraft's own gust field (gust.rs `visible`), 1.5 km down
+// to 31 m long, GUST_PER to a shell.
+const GUST_WAVES = 90;
+const GUST_PER = 6;
+// Where the crops' small waves wrap (m, game/scene.rs GUST_WRAP).
+const GUST_WRAP = 6144.0;
+// Nothing is drawn beyond this (m): what is left of the bands there is a few
+// pixels across, deep in the haze. They fade out from GUST_FADE.
+const GUST_FAR = 9000.0;
+const GUST_FADE = 5000.0;
+fn gust_on() -> bool { return G.gust[0].w > 0.0; }
+// The surface wind's direction (east, north on the camera's tangent plane).
+fn gust_dir() -> vec2f {
+  return normalize(vec2f(dot(G.gust[0].xyz, G.east.xyz), dot(G.gust[0].xyz, G.north.xyz)) + vec2f(1e-6, 0.0));
+}
+// The gust along the surface wind at P (camera-relative), in units of its RMS:
+// the field the aircraft flies through. Waves shorter than 2 minw (m) fade out
+// and those shorter than minw are left out, so nothing smaller than a dozen
+// pixels is drawn to shimmer, and far away only the long bands cost anything.
+fn gust_band(P: vec3f, minw: f32) -> f32 {
+  let kmax = 6.2831853 / minw;
+  var u = 0.0;
+  for (var s = 0; s < GUST_WAVES / GUST_PER; s++) {
+    let i0 = s * GUST_PER;
+    let fade = 1.0 - smoothstep(0.5 * kmax, kmax, length(G.gust[3 + i0].xyz));
+    if (fade <= 0.0) { break; }
+    var su = 0.0;
+    for (var j = 0; j < GUST_PER; j++) {
+      let i = i0 + j;
+      let w = G.gust[3 + i];
+      su += G.gust[3 + GUST_WAVES + i / 4][i % 4] * cos(dot(w.xyz, P) + w.w);
+    }
+    u += su * fade;
+  }
+  return u;
 }
 // Position in the ocean's own coordinates (m, east and north), which wrap at a
 // multiple of every cascade's size (ocean.rs WRAP).

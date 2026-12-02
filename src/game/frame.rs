@@ -1369,6 +1369,7 @@ impl Game {
             det_hmean: [[0.5; 4]; 4],
             flood: [[0.0; 4]; 16],
             wake: [[0.0; 4]; 4],
+            gust: self.gust_globals(in_menu, cam, delta, dt),
             pit_adapt: [dir.x as f32, dir.y as f32, dir.z as f32, if self.cam_mode == 1 && !self.crashed && !in_menu { self.head.adapt } else { 0.0 }],
         };
         if !in_menu {

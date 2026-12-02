@@ -857,6 +857,12 @@ struct Game {
     /// boats and ships on the water near the camera (boats.rs), and the setting for this run if given
     boats: boats::Boats,
     boats_level: Option<graphics::Level>,
+    /// the gusts drawn on the ground and water (game/scene.rs `gust_globals`):
+    /// how far the drawn field has slipped from the aircraft's while it was
+    /// high (planet frame, m), and where the air carrying the crops' small
+    /// waves has got to (along, across the wind, m)
+    gust_slip: DVec3,
+    gust_roll: DVec2,
     boat_view: Option<[f64; 4]>,
     /// trains on the railways near the camera (trains.rs), and the setting for this run if given
     trains: trains::Trains,

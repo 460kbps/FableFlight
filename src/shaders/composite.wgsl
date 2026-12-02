@@ -433,7 +433,16 @@ fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
     g2g = mix(g2.g, 0.5, smoothstep(2.5, 10.0, fp));
   }
   let calm = 1.0 - smoothstep(1.5, 7.0, wind);
-  let ruffle = smoothstep(0.28, 0.72, g1r * 0.65 + g2g * 0.45 - 0.02 + 0.2 * (1.0 - st.z) - 0.3 * calm);
+  // Cat's paws: the gusts of the field the aircraft flies through (common.wgsl
+  // gust_band) ruffling the water as they sweep across it, glassy in the lulls
+  // between. Plainest in light airs on lakes; on the open sea in a fresh wind
+  // the whole surface is already roughened and they fade into it.
+  var paws = 0.0;
+  if (gust_on() && dist < GUST_FAR) {
+    let kp = smoothstep(0.5, 2.5, wind) * (1.0 - smoothstep(6.0, 12.0, wind)) * select(0.6, 1.0, wclass > 1.5) * (1.0 - smoothstep(GUST_FADE, GUST_FAR, dist));
+    if (kp > 0.01) { paws = kp * clamp(gust_band(P, max(12.0 * fp, 0.012 * dist)), -2.5, 2.5); }
+  }
+  let ruffle = smoothstep(0.28, 0.72, g1r * 0.65 + g2g * 0.45 - 0.02 + 0.2 * (1.0 - st.z) - 0.3 * calm + 0.22 * paws);
   st.z *= mix(0.3, 1.2, ruffle);
   st.y *= mix(0.8, 1.1, ruffle);
   let surf = breakers(wc, shore_at(P), wclass, fp, t);

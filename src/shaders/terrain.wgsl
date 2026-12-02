@@ -360,6 +360,59 @@ fn ground(uv: vec2f, wc: vec2f, img: vec3f, slope: f32, dx: vec2f, dy: vec2f, V:
   return g;
 }
 
+// ------------------------------------------------------------ wind on the crops
+// Wind waves over long grass and standing crops: the gust field (common.wgsl
+// gust_band) rolling across presses the stalks over as each gust passes, and
+// pressed over they show their pale sides and heads seen downwind, their
+// shaded faces seen into the wind. Inside the gusts the canopy also ripples in
+// short waves across the wind (honami), carried along by the air just above
+// it. Returns what the ground's colour is multiplied by.
+fn gust_ground(P: vec3f, uv: vec2f, img: vec3f, dist: f32, fw: f32) -> f32 {
+  if (!gust_on() || dist > GUST_FAR) { return 1.0; }
+  // Nothing standing to wave in the dormant season (season.rs).
+  let live = 1.0 - smoothstep(0.3, 0.9, G.alto.w);
+  let wind = G.gust[1].x;
+  var s = live * smoothstep(1.5, 7.0, wind) * (0.75 + 0.5 * G.gust[1].y) * (1.0 - smoothstep(GUST_FADE, GUST_FAR, dist));
+  if (s < 0.01) { return 1.0; }
+  let mdim = vec2f(textureDimensions(t_mask, 0));
+  let m = textureLoad(t_mask, vec2i(clamp(floor(uv * mdim), vec2f(0.0), mdim - 1.0)), 0);
+  let cls = u32(round(m.b * 255.0)) & 15u;
+  let sum = img.r + img.g + img.b + 0.02;
+  let gex = (2.0 * img.g - img.r - img.b) / sum;
+  let yel = (img.r + img.g - 2.0 * img.b) / sum;
+  var k = 0.0;
+  switch cls {
+    case GC_GRASS: { k = 1.0; }
+    // A crop standing green or ripe, not the bare earth of a ploughed field.
+    case GC_FARM: { k = max(smoothstep(0.03, 0.1, gex), smoothstep(0.1, 0.16, yel) * smoothstep(0.18, 0.24, sum / 3.0)); }
+    case GC_WET: { k = 0.7; }
+    case GC_SCRUB: { k = 0.45; }
+    // Mown turf.
+    case GC_PITCH: { k = 0.2; }
+    case 0u: { k = 0.5 * clamp(gex * 9.0 - 0.1, 0.0, 1.0); }
+    default: {}
+  }
+  s *= k;
+  if (s < 0.01) { return 1.0; }
+  let u = clamp(gust_band(P, max(12.0 * fw, 0.012 * dist)), -2.5, 2.5);
+  let wd = gust_dir();
+  let ph = vec2f(dot(P, G.east.xyz), dot(P, G.north.xyz));
+  let look = dot(normalize(ph + vec2f(1e-3, 0.0)), wd);
+  // Seen from above the stalks pressed over all look a little paler; low
+  // over the field it depends on which way they lean.
+  let graze = 1.0 - abs(dot(P, G.up.xyz)) / max(dist, 1e-3);
+  let face = mix(0.6, 0.45 + 0.55 * look, graze);
+  var f = (0.07 + 0.09 * graze) * u * face;
+  // The honami near by, only where the pixels are small enough to show them.
+  let hk = 1.0 - smoothstep(0.12, 0.5, fw);
+  if (hk > 0.0) {
+    let ww = vec2f(dot(ph, wd), dot(ph, vec2f(-wd.y, wd.x))) + G.gust[2].xy;
+    let hn = textureSampleLevel(t_wave, s_repeat, ww / vec2f(16.0, 64.0), max(log2(fw * 256.0 / 16.0), 0.0)).a;
+    f += 0.07 * (hn - 0.5) * 2.0 * hk * face * (0.3 + 0.7 * smoothstep(-1.0, 1.5, u));
+  }
+  return 1.0 + s * f;
+}
+
 // ------------------------------------------------------------ material samples
 // c: colour relative to the layer's mean, h: height 0..1, hm: metres,
 // n: world-space normal tilt, cav: cavity.
@@ -1039,7 +1092,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
     albedo = mix(img, c, fade);
     N = normalize(N + nd * fade);
   }
-  albedo = season_ground(albedo);
+  albedo = season_ground(albedo) * gust_ground(in.P, in.uv, img, dist, fw);
   // Snow lying on the ground (snow.rs): from the height above the snow line,
   // the slope and the way the ground faces, broken by noise into tongues and
   // bare patches near the line. Water returned above; roads and runways are
@@ -1158,6 +1211,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
 // Distant tiles completely beyond det_far and outside the 3D tiles zone: no
 // close-up detail, POM, or hex-tiling code -> tiny register count and high GPU occupancy.
 @fragment fn fs_far(in: VOut) -> GOut {
+  let fwp = max(length(dpdx(in.P)), length(dpdy(in.P)));
   let duvx = dpdx(in.uv);
   let duvy = dpdy(in.uv);
   let img = textureSample(t_img, s_aniso, in.uv).rgb;
@@ -1172,7 +1226,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
       return GOut(vec4f(img, 1.0), vec4f(max(depth, 0.15), wclass, shore, 1.0), 0.0);
     }
   }
-  var albedo = season_ground(img);
+  var albedo = season_ground(img) * gust_ground(in.P, in.uv, img, length(in.P), fwp);
   let pp = in.P - G.planet.xyz;
   let pr = length(pp);
   let upn = pp / pr;
