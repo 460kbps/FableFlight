@@ -516,6 +516,8 @@ enum TrailKey {
     Live(u64, u8),
     Airport(u32, u32, u8),
     Mp(u32, u8),
+    /// a crop duster's spray (airlife.rs): its key, one per pass
+    Spray(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -668,6 +670,7 @@ impl Contrails {
         live_planes: &[live::Plane],
         airport_airborne: &[(u32, u32, u8, DVec3, DVec3)],
         mp_players: &[Remote],
+        spray: &[(u32, DVec3, DVec3)],
     ) {
         if dt <= 0.0 {
             return;
@@ -946,6 +949,19 @@ impl Contrails {
                     });
                 }
             }
+        }
+
+        // 2e. Crop dusters' spray (airlife.rs): a low, short-lived mist
+        //     that drifts with the surface wind, not a contrail at all, but
+        //     drawn the same way.
+        for &(key, pos, vel) in spray {
+            if (pos - cam).length() > 6000.0 {
+                continue;
+            }
+            let (e, n, _) = geo::enu(pos);
+            let to = (wx.wind_from + 180.0).to_radians();
+            let env = ContrailEnv { temp_k: 293.0, pressure_pa: 101_325.0, rhi: 0.0, rhw: 0.6, t_sac: 0.0, strength: 1.0, supersat: 0.0, life: 9.0, spread_rate: 1.6, wind: (e * to.sin() + n * to.cos()) * wx.wind, shear_dir: Vec3::ZERO, shear_strength: 0.0 };
+            emitters.push(ActiveEmitter { key: TrailKey::Spray(key), pos, vel, env, radius0: 2.2, density0: 0.55, is_player: false, preseed: false });
         }
 
         // 3. Emit nodes for each active emitter (with adaptive distance-based spacing & live pre-seeding).
@@ -1325,6 +1341,7 @@ fn seed_for_key(key: TrailKey) -> f32 {
         TrailKey::Live(id, e) => (id as u32) ^ ((id >> 32) as u32) ^ (e as u32).wrapping_mul(19_349_663),
         TrailKey::Airport(a, m, e) => a.wrapping_mul(73_856_093) ^ m.wrapping_mul(19_349_663) ^ (e as u32).wrapping_mul(83_492_791),
         TrailKey::Mp(id, e) => id.wrapping_mul(2_654_435_761) ^ (e as u32).wrapping_mul(83_492_791),
+        TrailKey::Spray(k) => k.wrapping_mul(40_503) ^ 0x5bd1_e995,
     };
     (shash(x) & 0xffff) as f32 / 65535.0
 }
@@ -1417,7 +1434,7 @@ mod tests {
             let dt = 0.1;
             plane.pos += plane.vel * dt;
             let cam = plane.pos - north * 120.0;
-            ct.step(dt, cam, &wx, 170.0, Some((&plane, true)), &[], &[], &[]);
+            ct.step(dt, cam, &wx, 170.0, Some((&plane, true)), &[], &[], &[], &[]);
             if step == 5 {
                 first_pos = Some(ct.trails[&TrailKey::Player(0)].nodes[0].pos);
             }
@@ -1450,7 +1467,7 @@ mod tests {
             make_live("a00002", "A320", 3, east * 25_000.0),
         ];
         let mut ct = Contrails::new();
-        ct.step(0.1, cam, &wx, 180.0, None, &planes, &[], &[]);
+        ct.step(0.1, cam, &wx, 180.0, None, &planes, &[], &[], &[]);
         // 4 trails for nearby B747 + 1 merged trail for distant A320 = 5 trails total!
         assert_eq!(ct.trail_count(), 5, "expected 4 near B747 + 1 merged distant A320 trails");
         assert!(ct.total_nodes() >= 40, "live cruising traffic should pre-seed trailing history immediately");
@@ -1465,7 +1482,7 @@ mod tests {
             .collect();
         ct.clear();
         for _ in 0..20 {
-            ct.step(0.25, cam, &wx, 180.0, None, &swarm, &[], &[]);
+            ct.step(0.25, cam, &wx, 180.0, None, &swarm, &[], &[], &[]);
         }
         let mut draw = DrawData::default();
         let view = Mat4::from_cols(

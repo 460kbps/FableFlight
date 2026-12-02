@@ -16,6 +16,7 @@ mod balloons;
 mod boats;
 mod boatwake;
 mod trains;
+mod airlife;
 mod turbines;
 mod power;
 mod birds;
@@ -868,6 +869,15 @@ struct Game {
     trains: trains::Trains,
     trains_level: Option<graphics::Level>,
     train_view: Option<[f64; 4]>,
+    /// life at the small airfields round the camera (airlife.rs), the setting for this run if given, --airlife-view
+    airlife: airlife::AirLife,
+    airlife_level: Option<graphics::Level>,
+    airlife_view: Option<[f64; 4]>,
+    /// the circuit aircraft drawn as the game's own models: their stand-in
+    /// `Plane`s, which were drawn this frame, and the pose list kept between frames
+    airlife_puppets: std::collections::HashMap<u32, Plane>,
+    airlife_full: Vec<u32>,
+    airlife_pose: Vec<Mat4>,
     /// the flown aircraft's shape for bird strikes, and which type it is of
     bird_shape: (&'static str, birds::Shape),
     /// an airport start being prepared: (airport, the airfield if it could be put together, runway, on approach, keep the local time)

@@ -661,6 +661,8 @@ impl Game {
             crate::gputime::cpu("boats.step");
             self.step_trains(dt);
             crate::gputime::cpu("trains.step");
+            self.step_airlife(dt, in_menu);
+            crate::gputime::cpu("airlife.step");
         }
         crate::gputime::cpu("sim.destruction+birds");
         let booms: Vec<f32> = self.destr.booms.drain(..).collect();
@@ -1041,6 +1043,19 @@ impl Game {
                     let (y, pt) = (yaw.to_radians(), pitch.to_radians());
                     let at = p + u * (0.08 * len);
                     cam = at + (-f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (at - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--airlife-view: looking at the nearest of a kind at the small airfields.)
+            if let Some([kind, yaw, pitch, dist]) = self.airlife_view {
+                if let Some((p, f, size)) = self.airlife.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let f = (f - u * f.dot(u)).normalize_or(f);
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    let at = p + u * (0.15 * size);
+                    cam = at + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
                     dir = (at - cam).normalize();
                     upv = u;
                 }
@@ -1644,6 +1659,8 @@ impl Game {
             crate::gputime::cpu("boats.instances");
             self.train_instances(cam, sun_up < 0.02, &mut insts, &mut air_lights);
             crate::gputime::cpu("trains.instances");
+            self.airlife_instances(cam, dt, sun_up < 0.08, &mut insts, &mut air_lights, &mut people, &mut objs);
+            crate::gputime::cpu("airlife.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1747,6 +1764,11 @@ impl Game {
                     let (w, s, st) = self.power.counts();
                     log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
                 }
+                let (als, alc, alj) = self.airlife.count();
+                if als > 0 {
+                    log::info!("airfield life: {als} fields, {alc} aircraft, {alj} parachutists ({} drawn in {} pieces, {} as full models, nearest {:.0} m)", self.airlife.drawn.0, self.airlife.drawn.1, self.airlife_full.len(), self.airlife.nearest);
+                    log::info!("airfield life: {}", self.airlife.summary());
+                }
                 if self.trains.count() > 0 {
                     let (near, moving, held) = self.trains.census();
                     log::info!("trains {} ({} drawn in {} pieces, nearest {:.0} m; {near} within 3 km, {moving} running, {held} held up)", self.trains.count(), self.trains.drawn.0, self.trains.drawn.1, self.trains.nearest);
@@ -1801,7 +1823,7 @@ impl Game {
                     _ => None,
                 })
                 .collect();
-            self.contrails.step(dt, cam, &self.wx, self.doy, Some((&self.plane, !self.crashed)), &self.live.planes, &apt_air, &self.mp_players);
+            self.contrails.step(dt, cam, &self.wx, self.doy, Some((&self.plane, !self.crashed)), &self.live.planes, &apt_air, &self.mp_players, &self.airlife.spray);
             self.contrails.build_draw(cam, vp, &mut self.contrail_draw);
         } else {
             if !self.gfx.contrails && self.contrails.trail_count() > 0 {

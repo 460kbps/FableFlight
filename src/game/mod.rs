@@ -14,6 +14,7 @@ mod combat;
 mod obstacles;
 mod boats;
 mod trains;
+mod airlife;
 mod sound;
 mod frame;
 mod start_menu;

@@ -315,6 +315,15 @@ impl Graphics {
                 }
             });
         });
+        let ac = crate::airlife::caps(self.airlife);
+        let airlife = if ac.craft > 0 { t!("graphics.airlife_caps", ac.craft, ac.reach / 1000.0) } else { t!("graphics.no_airlife").to_string() };
+        row(ui, t!("graphics.airlife"), &help(t!("graphics.airlife_hint"), airlife), |ui| {
+            menu::segments(ui, |ui| {
+                for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
+                    menu::seg(ui, &mut self.airlife, l, l.label());
+                }
+            });
+        });
         let km = crate::power::reach(self.power) / 1000.0;
         let power = if km > 0.0 { t!("graphics.power_lines_caps", km) } else { t!("graphics.no_power_lines").to_string() };
         row(ui, t!("graphics.power_lines"), &help(t!("graphics.power_lines_hint"), power), |ui| {
