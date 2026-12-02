@@ -119,6 +119,8 @@ fn c(rgb: [f32; 3], m: f32) -> [f32; 4] {
 const ONE: [f32; 3] = [1.0, 1.0, 1.0];
 const DARK: [f32; 3] = [0.035, 0.033, 0.03];
 const STEEL: [f32; 3] = [0.5, 0.5, 0.52];
+/// grey roofs
+const ROOFC: [f32; 3] = [0.34, 0.34, 0.35];
 
 /// A cylinder along z (a tank, a boiler), `n` sides, capped.
 fn cyl_z(m: &mut Mb, x: f32, y: f32, r: f32, z0: f32, z1: f32, n: usize, col: [f32; 4]) {
@@ -270,7 +272,7 @@ fn loft(m: &mut Mb, rings: &[(f32, Vec<(Vec2, f32)>)], rgb: [f32; 3]) {
             let p = |q: Vec2, z: f32| Vec3::new(q.x, q.y, z);
             // (The materials of the section nearer the middle.)
             let mm = if z0.abs() < z1.abs() { a[i].1 } else { b[i].1 };
-            let col = if mm == mat::UNDER { DARK } else { rgb };
+            let col = if mm == mat::UNDER { DARK } else if mm == mat::ROOF { ROOFC } else { rgb };
             m.poly(&[p(a[i].0, *z0), p(a[j].0, *z0), p(b[j].0, *z1), p(b[i].0, *z1)], c(col, mm));
         }
     }
@@ -682,6 +684,14 @@ mod tests {
                 assert!(hi.x - lo.x <= d.w + 0.1, "type {t}: {lo} {hi}");
                 assert!(hi.y <= d.h + 0.4 && lo.y >= -0.01, "type {t}: {lo} {hi}");
             }
+            // The middle models lighter than the near ones (the detail is
+            // mostly in the shader: windows, seams, grime).
+            let (near, mid) = (all[t as usize].1.len() / 3, all[(MID + t as u32) as usize].1.len() / 3);
+            println!("type {t}: {near} triangles near, {mid} middle");
+            assert!(near < 3000 && mid < near && mid < 400, "type {t}: {near} / {mid}");
         }
+        let (b, f) = (all[M_BOGIE as usize].1.len() / 3, all[FAR_PAX as usize].1.len() / 3);
+        println!("bogie {b}, far box {f}");
+        assert!(b < 400 && f < 60);
     }
 }

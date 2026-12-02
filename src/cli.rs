@@ -53,7 +53,7 @@ pub(crate) struct Args {
     /// --train-view KIND,YAW,PITCH,DIST: the outside camera on the nearest
     /// moving train of a kind (trains.rs `KINDS`, 0 regional, 1 intercity,
     /// 2 high-speed, 3 freight, 4 metro, 5 tram, 6 light rail, 7 narrow
-    /// gauge, 8 heritage; -1 any), from YAW degrees off its nose, PITCH up, DIST m
+    /// gauge, 8 heritage; -1 any, -2 any on a bridge), from YAW degrees off its nose, PITCH up, DIST m
     pub(crate) train_view: Option<[f64; 4]>,
     /// --power-lines off|low|medium|high: power lines for this run (power.rs)
     pub(crate) power_lines: Option<graphics::Level>,

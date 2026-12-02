@@ -1747,7 +1747,8 @@ impl Game {
                     log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
                 }
                 if self.trains.count() > 0 {
-                    log::info!("trains {} ({} drawn in {} pieces, nearest {:.0} m)", self.trains.count(), self.trains.drawn.0, self.trains.drawn.1, self.trains.nearest);
+                    let (near, moving, held) = self.trains.census();
+                    log::info!("trains {} ({} drawn in {} pieces, nearest {:.0} m; {near} within 3 km, {moving} running, {held} held up)", self.trains.count(), self.trains.drawn.0, self.trains.drawn.1, self.trains.nearest);
                 }
                 if self.boats.count() > 0 {
                     log::info!("boats {} ({} drawn in {} pieces, nearest {:.0} m)", self.boats.count(), self.boats.drawn.0, self.boats.drawn.1, self.boats.nearest);

@@ -908,10 +908,11 @@ pub fn build(cx: &Ctx, vt: &VecTile, src: &crate::sources::Sources, mesh: &mut M
                         }
                     }
                 }
-                // Keep trees off the carriageway.
+                // Keep trees off the carriageway (and a railway's clearance:
+                // the trains are wider than the ribbon).
                 let k = RASTER as f32 / ext;
                 for i in 0..n - 1 {
-                    let w = half + 1.0;
+                    let w = half + if line.class == RC_RAIL { 3.5 } else { 1.0 };
                     let q: Vec<[f32; 2]> = [side(i, 1.0, w), side(i, -1.0, w), side(i + 1, -1.0, w), side(i + 1, 1.0, w)].iter().map(|p| [p[0] * k, p[1] * k]).collect();
                     crate::mvt::fill_rings(&mut out.mask, RASTER, RASTER, &[q], 1);
                 }

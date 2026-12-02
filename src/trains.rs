@@ -351,13 +351,13 @@ pub fn service(hour: f64, freight: bool) -> f64 {
 /// Trains an hour each way on a line at the peak, and their average speed (stops included, m/s).
 fn line_rate(l: Line) -> (f64, f64) {
     match l {
-        Line::Main => (7.0, 30.0),
-        Line::Branch => (2.0, 22.0),
-        Line::Narrow => (1.5, 14.0),
+        Line::Main => (10.0, 30.0),
+        Line::Branch => (3.0, 22.0),
+        Line::Narrow => (2.0, 14.0),
         Line::Heritage => (0.5, 10.0),
-        Line::Metro => (12.0, 11.0),
-        Line::Tram => (8.0, 6.0),
-        Line::Light => (6.0, 9.0),
+        Line::Metro => (15.0, 11.0),
+        Line::Tram => (10.0, 6.0),
+        Line::Light => (8.0, 9.0),
     }
 }
 
@@ -366,14 +366,28 @@ impl Trains {
         self.list.len()
     }
 
+    /// For the log: trains within 3 km, running, held up (stopped, not at a stop).
+    pub fn census(&self) -> (usize, usize, usize) {
+        let near = self.list.iter().filter(|t| t.dist < 3000.0).count();
+        let moving = self.list.iter().filter(|t| t.v > 0.5).count();
+        let held = self.list.iter().filter(|t| t.wait > 10.0).count();
+        (near, moving, held)
+    }
+
     /// The nearest moving train of a kind (`Kind` as its index in KINDS, -1
-    /// any) to `p`: its leading car's middle, the way it runs, its length (--train-view).
+    /// any, -2 any on a bridge) to `p`: its leading car's middle, the way it
+    /// runs, its length (--train-view).
     pub fn view_target(&self, kind: i32, p: DVec3) -> Option<(DVec3, DVec3, f64)> {
         let net = self.net.as_deref()?;
+        let on_bridge = |t: &Train| {
+            let (c, s) = t.behind(t.cars[0].mid as f64);
+            let ch = &net.chains[c as usize];
+            (0.0..=ch.len).contains(&s) && ch.seg[ch.seg_at(s).0] & 2 != 0
+        };
         let best = self
             .list
             .iter()
-            .filter(|t| !t.gone && (kind < 0 || KINDS.get(kind as usize) == Some(&t.kind)))
+            .filter(|t| !t.gone && (kind == -1 || kind == -2 && on_bridge(t) || KINDS.get(kind as usize) == Some(&t.kind)))
             .map(|t| {
                 let c = &t.cars[0];
                 let (ch, s) = t.behind(c.mid as f64);
@@ -515,9 +529,10 @@ impl Trains {
             let sv = if freight { 0.7 * service(hour, false) + 0.3 * service(hour, true) } else { service(hour, false) };
             let sv = if ch.line == Line::Heritage && !(9.0..18.0).contains(&hour) { 0.0 } else { sv };
             let e = ch.len * rate * sv / (3600.0 * v);
-            // (Near the camera first.)
-            let d = (ch.p2[ch.p2.len() / 2] - cam2).length();
-            let near = (1.3 - d / caps.reach).clamp(0.15, 1.0);
+            // (Near the camera first: the far ones are hardly seen, and the
+            // count is capped.)
+            let d = (ch.p2[ch.p2.len() / 2] - cam2).length() - ch.len * 0.5;
+            let near = 1.0 / (1.0 + (d.max(0.0) / 2500.0).powi(2));
             want += e * near;
             self.weights.push(e * near);
         }
@@ -552,12 +567,23 @@ impl Trains {
             if !ch.closed && ch.len < t.len + 20.0 && ch.links[if dir > 0 { 0 } else { 1 }].is_empty() {
                 continue;
             }
-            // Head somewhere along, the whole train on the line behind it.
+            // Head somewhere along, the whole train on the line behind it
+            // (of three tries, the nearest the camera).
+            let along = |rng: &mut Rng, lo: f64, hi: f64| {
+                let mut best = (f64::INFINITY, 0.0);
+                for _ in 0..3 {
+                    let x = rng.range(lo, hi);
+                    let d = (ch.p2_at(x).0 - cam2).length();
+                    if d < best.0 {
+                        best = (d, x);
+                    }
+                }
+                best.1
+            };
             let s = if ch.closed {
-                rng.range(0.0, ch.len)
+                along(&mut rng, 0.0, ch.len)
             } else if ch.len > t.len + 20.0 {
-                let x = rng.range(t.len + 10.0, ch.len - 10.0);
-                if dir > 0 { x } else { ch.len - x }
+                if dir > 0 { along(&mut rng, t.len + 10.0, ch.len - 10.0) } else { along(&mut rng, 10.0, ch.len - t.len - 10.0) }
             } else if dir > 0 {
                 ch.len - 5.0
             } else {
@@ -675,7 +701,7 @@ impl Trains {
                 }
                 let lit = if t.passenger() && pax { 1.0 } else { 0.0 };
                 if night && !hidden && dist < caps.reach {
-                    car_lights(t, c, ci, last, &d, pos - cam, upv, fwd, right, dist, caps.near, lit > 0.0, lights);
+                    car_lights(c, ci, last, &d, pos - cam, upv, fwd, right, dist, caps.near, lit > 0.0, lights);
                 }
                 if hidden || dist > caps.far + 50.0 {
                     strip = None;
@@ -793,7 +819,7 @@ impl Trains {
 
 /// A train's lamps and lit windows as lights (lights.wgsl units: a car's headlight is 60).
 #[allow(clippy::too_many_arguments)]
-fn car_lights(t: &Train, c: &Car, ci: usize, last: usize, d: &models::Dims, rel: DVec3, up: DVec3, fwd: DVec3, right: DVec3, dist: f64, near: f64, lit: bool, out: &mut Vec<crate::airfield::Light>) {
+fn car_lights(c: &Car, ci: usize, last: usize, d: &models::Dims, rel: DVec3, up: DVec3, fwd: DVec3, right: DVec3, dist: f64, near: f64, lit: bool, out: &mut Vec<crate::airfield::Light>) {
     use crate::airfield::{Light, L_WHITE};
     if out.len() + 4 > crate::render::MAX_DYN_LIGHTS - 1100 {
         return;
@@ -817,8 +843,16 @@ fn car_lights(t: &Train, c: &Car, ci: usize, last: usize, d: &models::Dims, rel:
         out.push(l(at, [255, 24, 14], -fwd, -0.2, if dist > 600.0 { 24.0 } else { 12.0 }));
     }
     // Windows: where the windows are too small to see, a glow a car.
-    if lit && t.v > -1.0 && dist > near {
-        out.push(l(up * (d.h as f64 * 0.6 * c.scale[1] as f64), [255, 236, 200], DVec3::ZERO, 0.0, 14.0 * len / 26.0));
+    if lit && dist > near {
+        // (Two a car, so the train reads as a line of light.)
+        let at = up * (d.h as f64 * 0.6 * c.scale[1] as f64);
+        if len > 15.0 {
+            for k in [-0.25, 0.25] {
+                out.push(l(at + fwd * (len * k), [255, 236, 200], DVec3::ZERO, 0.0, 12.0));
+            }
+        } else {
+            out.push(l(at, [255, 236, 200], DVec3::ZERO, 0.0, 12.0 * len / 13.0));
+        }
     }
 }
 
@@ -1152,11 +1186,13 @@ fn enter_ok(net: &Net, occ: &[Occ], me: u32, l: net::Link, _kind: Kind) -> bool 
 }
 
 fn pick_link(t: &mut Train, net: &Net, occ: &[Occ], me: u32, links: &[net::Link]) -> Option<net::Link> {
-    let ok: Vec<net::Link> = links.iter().copied().filter(|l| enter_ok(net, occ, me, *l, t.kind)).collect();
-    if !ok.is_empty() {
+    let kind = t.kind;
+    let ok = |l: &&net::Link| enter_ok(net, occ, me, **l, kind);
+    let n = links.iter().filter(ok).count();
+    if n > 0 {
         // The straightest mostly.
-        let k = if ok.len() > 1 && t.rng.next() < 0.3 { 1 + t.rng.pick(ok.len() - 1) } else { 0 };
-        return Some(ok[k]);
+        let k = if n > 1 && t.rng.next() < 0.3 { 1 + t.rng.pick(n - 1) } else { 0 };
+        return links.iter().filter(ok).nth(k).copied();
     }
     // Wrong way on a double line if it is clear (a single track joining one, say).
     links.iter().copied().find(|l| !occ.iter().any(|o| o.train != me && o.chain == l.chain && o.dir != l.dir))
