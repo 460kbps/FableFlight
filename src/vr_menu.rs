@@ -128,7 +128,7 @@ impl VrMenuOut {
                 }
             })
             .collect();
-        VrOverlay { panel, beams, dots, time: real_time }
+        VrOverlay { panel, panel_rel: self.panel, beams, dots, time: real_time }
     }
 }
 

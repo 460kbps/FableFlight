@@ -2,7 +2,7 @@
 
 FableFlight's experimental PC VR mode renders both eyes at the runtime's recommended per-eye resolution, with 6DOF head tracking. The live desktop mirror runs without VSync and keeps menus and settings clickable.
 
-[Launch](#launch) · [Windows](#windows) · [Linux](#linux) · [Cockpit controls and performance](#cockpit-controls-and-performance) · [Troubleshooting](#troubleshooting)
+[Launch](#launch) · [Windows](#windows) · [Linux](#linux) · [VR settings](#vr-settings) · [Menus, globe, and cockpit controls](#menus-globe-and-cockpit-controls) · [Troubleshooting](#troubleshooting)
 
 ## Launch
 
@@ -10,7 +10,7 @@ FableFlight's experimental PC VR mode renders both eyes at the runtime's recomme
 2. Start the runtime and make sure the headset is connected and awake.
 3. Run `cargo run --release -- --vr` or launch the built game with `--vr` (for example, `fablegame.exe --vr`). Add `--no-menu` to go straight to the cockpit.
 
-You can also enable **Start in VR mode** in `fableflight-launcher`, or toggle VR under **Settings → Camera → Virtual Reality** and restart. Check the main menu banner or that settings panel for connection and runtime status.
+You can also enable **Start in VR mode** in `fableflight-launcher`, or turn on **OpenXR headset** under **Settings → VR** and restart. Check the main menu banner or that settings page for connection and runtime status.
 
 ## Windows
 
@@ -55,6 +55,27 @@ XR_RUNTIME_JSON="$HOME/.local/share/Steam/steamapps/common/SteamVR/steamxr_linux
   cargo run --release -- --vr
 ```
 
+## VR settings
+
+**Settings → VR** holds everything specific to the headset. The settings are saved in `settings.json` under `vr`.
+
+| Setting | What it does |
+|---|---|
+| **OpenXR headset**, **Recenter**, **Seat** | Turns VR on at the next start, recenters the view, and moves your seat. |
+| **Refresh rate** | Offered when the runtime supports `XR_FB_display_refresh_rate` (Quest Link, Virtual Desktop and some others). **Auto** keeps the headset's own setting. A steady lower rate looks smoother than a higher rate that drops frames. |
+| **Show hand orbs** | The glowing spheres at your controllers that light up over a control and while you hold it. With this off nothing is drawn, but the controllers still work. |
+| **Grab the yoke or stick** | Turn this off if you fly with a physical stick or yoke. A hand resting nearby then never takes hold of the virtual one, and switches and levers still work. |
+| **Show the yoke or stick** | Hides the cockpit's yoke or stick, together with the buttons mounted on it, so it does not block the panel. |
+| **Controller vibration** | Sets the strength of all haptics: buffet, touchdowns, turbulence and switch clicks. |
+| **Cockpit shake** | Off by default. A rough engine or damage then vibrates the controllers instead of shaking your view. |
+| **Level horizon outside** | On by default. Outside views keep the horizon level and turn only with the aircraft's heading, rather than pitching and rolling you with the camera. |
+| **Comfort vignette** | Darkens the edges of the view while the aircraft rolls or the camera turns you without your head moving. |
+| **Pause when the headset comes off** | Pauses the flight when the session loses focus: the headset was removed or its system menu opened. |
+| **Sharp menus** | Sends menus to the headset as their own OpenXR quad layer. The compositor samples that layer once at full resolution, which is sharper than drawing the menu into each eye. Turn this off if your runtime shows menus incorrectly. |
+| **Depth for reprojection** | Submits each eye's depth (`XR_KHR_composition_layer_depth`). When a frame is late, ASW, SSW or Monado can then correct for head movement as well as head rotation. If the runtime does not accept depth, the setting says so. |
+
+The simulation steps to the headset's predicted display time, which `xrWaitFrame` reports at the start of each frame. Aircraft, ground and traffic therefore move smoothly in the headset, and the game's FPS limit does not apply in VR. **Dynamic quality** under **Settings → Graphics** aims at the headset's frame time.
+
 ## Menus, globe, and cockpit controls
 
 | Action | Control |
@@ -65,8 +86,8 @@ XR_RUNTIME_JSON="$HOME/.local/share/Steam/steamapps/common/SteamVR/steamxr_linux
 | **Globe zoom (two-hand pinch)** | On the `Fly` globe screen, squeeze **Grip** on both controllers (or hold both **Triggers** over the open globe) and spread your hands apart to zoom in, pinch them together to zoom out, and move both hands together to pan/circle the globe. |
 | **Globe pan & pick** | Squeeze **Grip** on one controller and move your hand to grab and circle the globe directly (or drag **Trigger** on the open globe, or use left stick to pan and right stick to zoom). Tap **Trigger** on the globe to pick a spot or airport; double-trigger to take off. |
 | **Search & keyboard** | Click any search box with the VR laser and type on your **physical PC keyboard**, or point and click keys on the compact **VR Keyboard** at the bottom of the screen (click **Hide** if you only want the physical keyboard). |
-| **Recenter** | Press **Y** (left) or **Left Stick Click**, press **Home**, middle-click in the cockpit, use your gamepad's view reset, or select **Recenter** under **Settings → Camera → Virtual Reality**. This maps your current physical head pose to the pilot seat while keeping the horizon level. |
-| **Seat position** | Press **B** (right) or **Right Stick Click** in flight and use the **Seat** bar (**Back**, **Fwd**, **Down**, **Up**, **Reset**), or adjust **Seat Fore / Aft**, **Seat Height**, and **Seat Left / Right** under **Settings → Camera → Virtual Reality**. Your seat offset moves your eyes and VR hands together and is saved between flights. |
+| **Recenter** | Press **Y** (left) or **Left Stick Click**, press **Home**, middle-click in the cockpit, use your gamepad's view reset, or select **Recenter** under **Settings → VR**. This maps your current physical head pose to the pilot seat while keeping the horizon level. |
+| **Seat position** | Press **B** (right) or **Right Stick Click** in flight and use the **Seat** bar (**Back**, **Fwd**, **Down**, **Up**, **Reset**), or adjust **Seat Fore / Aft**, **Seat Height**, and **Seat Left / Right** under **Settings → VR**. Your seat offset moves your eyes and VR hands together and is saved between flights. |
 | **Switch seats** | Press **C** to switch between pilot and rear or co-pilot views on multi-seat aircraft. |
 | **Reduce reprojection** | Lower **Render Scale** or the **Graphics** preset under **Settings → Graphics**. VR disables TAA and temporal upscalers automatically. **FSR 1** and **Bilinear** remain available. |
 
@@ -77,4 +98,5 @@ XR_RUNTIME_JSON="$HOME/.local/share/Steam/steamapps/common/SteamVR/steamxr_linux
 - **`OpenXR requires a different graphics adapter`** — Assign the game to the runtime's GPU in Windows graphics settings.
 - **USB Quest missing from `adb devices` or listed as `unauthorized`** — Check Developer Mode in the Meta Horizon mobile app, accept the headset's USB debugging prompt, and try a data-capable cable. Retry with `adb kill-server && adb start-server && adb devices`. On Debian-based systems with permission errors, install `android-sdk-platform-tools-common` for udev rules or add your user with `sudo usermod -aG plugdev "$USER"` and log out and back in.
 - **Wi-Fi discovery or streaming fails** — On Arch with WiVRn, install `avahi` and run `sudo systemctl enable --now avahi-daemon`. With Fedora's firewalld, allow the `mdns` service and ports `9757/tcp` and `9757/udp` for WiVRn, or ports `9943/tcp`, `9944/tcp`, and `9944/udp` for ALVR. Use `firewall-config` or `firewall-cmd --permanent` and reload the firewall after applying permanent rules. USB via ADB is also an option.
+- **Menus look wrong, flicker, or are missing** — Turn off **Settings → VR → Sharp menus**. The menus are then drawn into the eyes as before.
 - **Need startup logs** — Run `RUST_LOG=info cargo run --release -- --vr` to see the selected runtime, Vulkan version, swapchain format, per-eye resolution, and initialization errors.

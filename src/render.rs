@@ -1232,6 +1232,8 @@ pub struct Frame<'a> {
     pub vr_overlay: crate::vr::VrOverlay,
     /// 3D-anchored globe labels/markers projected per VR eye before the floating UI panel
     pub vr_globe: crate::vr::VrGlobeLabels,
+    /// comfort vignette strength this frame (Settings › VR)
+    pub vr_vignette: f32,
 }
 
 #[repr(C)]
@@ -1242,6 +1244,106 @@ struct VrOvUniform {
     quad_c: [f32; 4],
     quad_r: [f32; 4],
     quad_u: [f32; 4],
+    /// this eye's field of view as tangents: left, right, down, up
+    fov_tan: [f32; 4],
+    /// x: comfort vignette strength
+    vig: [f32; 4],
+}
+
+/// What VR draws besides the eyes' scene: the menu on its own OpenXR layer,
+/// the depth layer and the comfort vignette (Settings › VR).
+struct VrExtras {
+    /// the menu panel cutting its hole in the scene, when the menu is on its own layer
+    p_ui_hole: wgpu::RenderPipeline,
+    p_vignette: wgpu::RenderPipeline,
+    /// the headset blit that keeps alpha (for the scene and the menu layer)
+    p_xr_blit_a: Option<wgpu::RenderPipeline>,
+    /// the scene's depth into the depth layer
+    p_xr_depth: Option<wgpu::RenderPipeline>,
+    /// Settings › VR: menus on their own layer
+    menu_layer: bool,
+    /// this frame's menu is on its own layer
+    layer_now: bool,
+    /// this frame's vignette strength, and the eye being drawn's field of view (tangents)
+    vignette: f32,
+    fov_tan: [f32; 4],
+}
+
+impl VrExtras {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        d: &wgpu::Device,
+        post_layout: &wgpu::PipelineLayout,
+        m_post: &wgpu::ShaderModule,
+        ui_layout: &wgpu::PipelineLayout,
+        m_ui: &wgpu::ShaderModule,
+        ui_fmt: wgpu::TextureFormat,
+        xr_fmt: Option<wgpu::TextureFormat>,
+    ) -> Self {
+        let ui_pipe = |label: &str, vs: &str, fs: &str, blend: wgpu::BlendState| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(ui_layout),
+                vertex: wgpu::VertexState { module: m_ui, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: m_ui,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: ui_fmt, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // the hole: colour * (1 - menu alpha), alpha 0
+        let hole = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
+        };
+        let p_ui_hole = ui_pipe("vr ui hole", "vs_quad", "fs_hole", hole);
+        let p_vignette = ui_pipe("vr vignette", "vs_vig", "fs_vig", wgpu::BlendState::ALPHA_BLENDING);
+        let p_xr_blit_a = xr_fmt.map(|f| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("xr blit alpha"),
+                layout: Some(post_layout),
+                vertex: wgpu::VertexState { module: m_post, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: m_post,
+                    entry_point: Some(if f.is_srgb() { "fs_blit_srgb_a" } else { "fs_blit_a" }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: f, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let p_xr_depth = xr_fmt.map(|_| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("xr depth"),
+                layout: Some(post_layout),
+                vertex: wgpu::VertexState { module: m_post, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: m_post, entry_point: Some("fs_xr_depth"), compilation_options: Default::default(), targets: &[] }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        Self { p_ui_hole, p_vignette, p_xr_blit_a, p_xr_depth, menu_layer: true, layer_now: false, vignette: 0.0, fov_tan: [-1.0, 1.0, -1.0, 1.0] }
+    }
 }
 
 struct Targets {
@@ -1393,6 +1495,7 @@ pub struct Renderer {
     vr_ui_view: wgpu::TextureView,
     bg_vr_ui: wgpu::BindGroup,
     vr_ui_size: [u32; 2],
+    vrx: VrExtras,
     #[cfg(any(windows, target_os = "linux"))]
     vr_ov_eye: Option<([[f32; 4]; 4], [f32; 4])>,
     #[cfg(any(windows, target_os = "linux"))]
@@ -3614,11 +3717,16 @@ impl Renderer {
         });
         let vr_ui_size = [config.width.max(1), config.height.max(1)];
         let (vr_ui_tex, vr_ui_view, bg_vr_ui) = Self::make_vr_ui_target(d, ui_fmt, vr_ui_size[0], vr_ui_size[1], &l_vr_ui, &vr_ov_ub, &s_vr_ui);
+        #[cfg(any(windows, target_os = "linux"))]
+        let xr_fmt = xr.as_ref().map(|x| x.format());
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let xr_fmt: Option<wgpu::TextureFormat> = None;
+        let vrx = VrExtras::new(d, &pl(&l_post), &m_post, &pl_vr_ui, &m_vr_ui, ui_fmt, xr_fmt);
 
         Ok(Self {
             ground_mats,
             casc_ub, bg_casc, bg_tileu, l_dres, l_ao, p_gtao, p_ao_blur, p_dres, p_road, p_field, p_lights, dyn_lights, p_vr_hand, vr_orb_vbuf, vr_orb_ibuf, vr_orb_nidx, vr_orb_inst,
-            l_vr_ui, s_vr_ui, p_vr_ui_quad, p_vr_beam, p_vr_dot, vr_ov_ub, vr_beam_inst, vr_dot_inst, vr_ui_tex, vr_ui_view, bg_vr_ui, vr_ui_size,
+            l_vr_ui, s_vr_ui, p_vr_ui_quad, p_vr_beam, p_vr_dot, vr_ov_ub, vr_beam_inst, vr_dot_inst, vr_ui_tex, vr_ui_view, bg_vr_ui, vr_ui_size, vrx,
             #[cfg(any(windows, target_os = "linux"))]
             vr_ov_eye: None,
             #[cfg(any(windows, target_os = "linux"))]
@@ -3660,6 +3768,67 @@ impl Renderer {
     pub fn xr_active(&self) -> bool {
         #[cfg(any(windows, target_os = "linux"))]
         { self.xr.as_ref().is_some_and(|x| !x.is_exiting()) }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { false }
+    }
+
+    /// Waits for the headset's next frame (see `OpenXrRuntime::wait`): the
+    /// seconds to step the simulation by so it matches the headset's display
+    /// times, or `None` without a running VR session.
+    pub fn xr_wait(&mut self) -> Option<f64> {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let xr = self.xr.as_mut()?;
+            match xr.wait() {
+                Ok(dt) => dt,
+                Err(e) => {
+                    log::error!("OpenXR frame wait failed: {e}");
+                    self.xr_error = Some(e.to_string());
+                    None
+                }
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { None }
+    }
+
+    /// Settings › VR, as far as drawing and the headset go.
+    pub fn set_vr_prefs(&mut self, p: &crate::vr::VrPrefs) {
+        self.vrx.menu_layer = p.menu_layer;
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(xr) = self.xr.as_mut() {
+            xr.set_prefs(p.depth_layer, p.refresh_hz, p.haptics);
+        }
+    }
+
+    /// The refresh rates the headset can be set to (empty: the runtime decides).
+    pub fn xr_refresh_rates(&self) -> Vec<f32> {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().map(|x| x.refresh_rates().to_vec()).unwrap_or_default() }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { Vec::new() }
+    }
+
+    /// The headset's frame time in seconds, while a VR session runs.
+    pub fn xr_period(&self) -> Option<f64> {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().and_then(|x| x.period()) }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { None }
+    }
+
+    /// Whether the runtime takes each eye's depth.
+    pub fn xr_has_depth_layer(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().is_some_and(|x| x.has_depth_layer()) }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { false }
+    }
+
+    /// The headset is worn and no system menu covers the game.
+    pub fn xr_focused(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().is_some_and(|x| x.focused()) }
         #[cfg(not(any(windows, target_os = "linux")))]
         { false }
     }
@@ -4554,7 +4723,9 @@ impl Renderer {
                 let mut ui = f.egui.take();
                 let vr_globe = std::mem::take(&mut f.vr_globe);
                 let mut drew_vr = false;
+                self.vrx.layer_now = false;
                 if xr_frame.should_render && xr_frame.views.len() == 2 {
+                    self.vrx.vignette = f.vr_vignette;
                     // Upload egui texture deltas once, and rasterize egui into the VR UI
                     // offscreen texture once per frame whenever a 3D VR menu panel is shown.
                     if let Some((_, delta, _)) = &mut ui {
@@ -4579,6 +4750,37 @@ impl Renderer {
                                     .forget_lifetime();
                                 self.egui.render(&mut rp, jobs, &sd);
                             }
+                            // Settings › VR › Sharp menus: the menu goes to the headset as its own
+                            // layer, sampled once by the compositor instead of drawn into each eye.
+                            if self.vrx.menu_layer {
+                                if let (Some(rel), Some(pipe)) = (f.vr_overlay.panel_rel, self.vrx.p_xr_blit_a.as_ref()) {
+                                    let size = self.vr_ui_size;
+                                    if let Some(view) = self.xr.as_mut().and_then(|xr| xr.ui_target(&self.device, size)) {
+                                        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                            label: Some("vr menu layer"),
+                                            layout: &self.l_post,
+                                            entries: &[
+                                                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.vr_ui_view) },
+                                                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.black) },
+                                                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.targets.depth) },
+                                            ],
+                                        });
+                                        {
+                                            let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(&view, true))], None));
+                                            rp.set_pipeline(pipe);
+                                            rp.set_bind_group(0, &self.bg0, &[]);
+                                            rp.set_bind_group(1, &bg, &[]);
+                                            rp.draw(0..3, 0..1);
+                                        }
+                                        let (right, up) = (rel.right.normalize_or(glam::Vec3::X), rel.up.normalize_or(glam::Vec3::Y));
+                                        let rot = glam::Quat::from_mat3(&glam::Mat3::from_cols(right, up, right.cross(up).normalize_or(glam::Vec3::Z)));
+                                        if let Some(xr) = self.xr.as_mut() {
+                                            xr.set_ui_quad(rel.center, rot, rel.half_w * 2.0, rel.half_h * 2.0);
+                                        }
+                                        self.vrx.layer_now = true;
+                                    }
+                                }
+                            }
                             self.queue.submit([enc.finish()]);
                         }
                     }
@@ -4600,6 +4802,7 @@ impl Renderer {
                         let (ov_vp, _) = crate::vr::eye_matrices(base, eye_pos, eye_rot, v.fov, 0.05);
                         let eye_world = base.cockpit_rot * (eye_pos - base.head_pos);
                         self.vr_ov_eye = Some((ov_vp.to_cols_array_2d(), [eye_world.x, eye_world.y, eye_world.z, 1.0]));
+                        self.vrx.fov_tan = [v.fov.angle_left.tan(), v.fov.angle_right.tan(), v.fov.angle_down.tan(), v.fov.angle_up.tan()];
                         self.vr_globe_eye = (!vr_globe.is_empty()).then(|| (vr_globe.project_for_eye(vp, out_w, out_h), vr_globe.pixels_per_point));
                         eye_frame.g.view_proj = vp.to_cols_array_2d();
                         eye_frame.g.inv_view_proj = inv_vp.to_cols_array_2d();
@@ -4644,7 +4847,8 @@ impl Renderer {
                 }
             }
         }
-        if self.headless || self.is_device_lost() {
+        // (a hidden window: nothing to show, and a present could wait for it forever)
+        if self.headless || self.is_device_lost() || self.occluded {
             if let Some((_, delta, _)) = &mut egui_in {
                 for id in delta.free.drain() {
                     self.egui.free_texture(&id);
@@ -4742,7 +4946,8 @@ impl Renderer {
             self.configure_out();
         }
         // a hidden window gets no frame callbacks, so a vsynced present would wait forever (wayland).
-        if self.occluded && !self.headless && !self.scripted {
+        // (a headset's eyes do not go through the window: a minimised mirror must not blank them)
+        if self.occluded && !self.headless && !self.scripted && !in_xr {
             std::thread::sleep(std::time::Duration::from_millis(30));
             if let Some((_, delta, _)) = &mut f.egui {
                 for id in delta.free.drain() {
@@ -6313,7 +6518,8 @@ impl Renderer {
                 let has_panel = f.vr_overlay.panel.is_some();
                 let n_beams = f.vr_overlay.beams.len().min(8);
                 let n_dots = f.vr_overlay.dots.len().min(8);
-                if has_panel || n_beams > 0 || n_dots > 0 {
+                let vignette = self.vrx.vignette;
+                if has_panel || n_beams > 0 || n_dots > 0 || vignette > 0.003 {
                     let (qc, qr, qu) = if let Some(p) = f.vr_overlay.panel {
                         (
                             [p.center.x, p.center.y, p.center.z, p.half_w],
@@ -6323,7 +6529,7 @@ impl Renderer {
                     } else {
                         ([0.0; 4], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, f.vr_overlay.time])
                     };
-                    let ov = VrOvUniform { view_proj: ov_vp, eye_pos: ov_eye, quad_c: qc, quad_r: qr, quad_u: qu };
+                    let ov = VrOvUniform { view_proj: ov_vp, eye_pos: ov_eye, quad_c: qc, quad_r: qr, quad_u: qu, fov_tan: self.vrx.fov_tan, vig: [vignette, 0.0, 0.0, 0.0] };
                     q.write_buffer(&self.vr_ov_ub, 0, bytemuck::bytes_of(&ov));
                     if n_beams > 0 {
                         q.write_buffer(&self.vr_beam_inst, 0, bytemuck::cast_slice(&f.vr_overlay.beams[..n_beams]));
@@ -6334,7 +6540,7 @@ impl Renderer {
                     let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(out, false))], None));
                     rp.set_bind_group(0, &self.bg_vr_ui, &[]);
                     if has_panel {
-                        rp.set_pipeline(&self.p_vr_ui_quad);
+                        rp.set_pipeline(if self.vrx.layer_now { &self.vrx.p_ui_hole } else { &self.p_vr_ui_quad });
                         rp.draw(0..6, 0..1);
                     }
                     if n_beams > 0 {
@@ -6346,6 +6552,10 @@ impl Renderer {
                         rp.set_pipeline(&self.p_vr_dot);
                         rp.set_vertex_buffer(0, self.vr_dot_inst.slice(..));
                         rp.draw(0..6, 0..n_dots as u32);
+                    }
+                    if vignette > 0.003 {
+                        rp.set_pipeline(&self.vrx.p_vignette);
+                        rp.draw(0..3, 0..1);
                     }
                 }
                 mark(&mut enc, "vr_ui_overlay");
@@ -6404,12 +6614,39 @@ impl Renderer {
         mark(&mut enc, "ui");
         if let Some(sview) = sview.filter(|_| direct.is_none() && !blitted_standby) {
             #[cfg(any(windows, target_os = "linux"))]
-            let blit_pipe = if in_xr { self.p_xr_blit.as_ref().unwrap_or(&self.p_blit) } else { &self.p_blit };
+            let blit_pipe = if in_xr {
+                // (with the menu on its own layer, the hole the scene leaves for it must reach the headset)
+                let keep_alpha = if self.vrx.layer_now { self.vrx.p_xr_blit_a.as_ref() } else { None };
+                keep_alpha.or(self.p_xr_blit.as_ref()).unwrap_or(&self.p_blit)
+            } else {
+                &self.p_blit
+            };
             #[cfg(not(any(windows, target_os = "linux")))]
             let blit_pipe = &self.p_blit;
             full(&mut enc, sview, true, blit_pipe, &t.bg_blit);
             mark(&mut enc, "blit");
         }
+        // The eye's depth for the runtime's positional reprojection (Settings › VR).
+        #[cfg(any(windows, target_os = "linux"))]
+        let xr_depth_eye = if in_xr {
+            let depth_view = self.xr_eye.and_then(|eye| Some((eye, self.xr.as_ref()?.depth_target(eye)?.clone())));
+            match (depth_view, self.vrx.p_xr_depth.as_ref()) {
+                (Some((eye, dv)), Some(pipe)) => {
+                    let ds = wgpu::RenderPassDepthStencilAttachment { view: &dv, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None };
+                    let mut rp = enc.begin_render_pass(&pass_desc(&[], Some(ds)));
+                    rp.set_pipeline(pipe);
+                    rp.set_bind_group(0, &self.bg0, &[]);
+                    rp.set_bind_group(1, &t.bg_blit, &[]);
+                    rp.draw(0..3, 0..1);
+                    drop(rp);
+                    mark(&mut enc, "xr_depth");
+                    Some(eye)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let bgra = out_format(&self.config) == wgpu::TextureFormat::Bgra8Unorm;
         let still = f.g.detail[3] < -0.5;
         let shot = f.shot.map(|path| {
@@ -6439,6 +6676,10 @@ impl Renderer {
             enc.transition_resources(std::iter::empty(), [(&t.ldr_tex, wgpu::TextureUses::COPY_SRC), (&fg.ui, wgpu::TextureUses::RESOURCE)].into_iter().map(|(texture, state)| wgpu::TextureTransition { texture, selector: None, state }));
         }
         self.queue.submit([enc.finish()]);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let (Some(eye), Some(xr)) = (xr_depth_eye, self.xr.as_mut()) {
+            xr.depth_written(eye, f.g.misc[0].max(0.01));
+        }
         if !second_eye {
             if let Some(c) = self.frame_clock.as_mut() {
                 c.after_submit();
