@@ -402,7 +402,7 @@ fn gust_ground(P: vec3f, uv: vec2f, img: vec3f, dist: f32, fw: f32) -> f32 {
   // over the field it depends on which way they lean.
   let graze = 1.0 - abs(dot(P, G.up.xyz)) / max(dist, 1e-3);
   let face = mix(0.6, 0.45 + 0.55 * look, graze);
-  var f = (0.07 + 0.09 * graze) * u * face;
+  var f = (0.045 + 0.065 * graze) * u * face;
   // The honami near by, only where the pixels are small enough to show them.
   let hk = 1.0 - smoothstep(0.12, 0.5, fw);
   if (hk > 0.0) {

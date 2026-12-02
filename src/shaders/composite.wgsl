@@ -442,8 +442,10 @@ fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
     let kp = smoothstep(0.5, 2.5, wind) * (1.0 - smoothstep(6.0, 12.0, wind)) * select(0.6, 1.0, wclass > 1.5) * (1.0 - smoothstep(GUST_FADE, GUST_FAR, dist));
     if (kp > 0.01) { paws = kp * clamp(gust_band(P, max(12.0 * fp, 0.012 * dist)), -2.5, 2.5); }
   }
-  let ruffle = smoothstep(0.28, 0.72, g1r * 0.65 + g2g * 0.45 - 0.02 + 0.2 * (1.0 - st.z) - 0.3 * calm + 0.22 * paws);
+  let ruffle = smoothstep(0.28, 0.72, g1r * 0.65 + g2g * 0.45 - 0.02 + 0.2 * (1.0 - st.z) - 0.3 * calm + 0.35 * paws);
   st.z *= mix(0.3, 1.2, ruffle);
+  // (Where a gust is ruffling it, the short wind waves under the ripples grow too.)
+  st.y *= 1.0 + 0.2 * clamp(paws, -1.0, 1.5);
   st.y *= mix(0.8, 1.1, ruffle);
   let surf = breakers(wc, shore_at(P), wclass, fp, t);
   // A boat's track smooths the ripples for minutes (the slick behind a hull).
