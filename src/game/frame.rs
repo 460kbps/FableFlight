@@ -1076,6 +1076,18 @@ impl Game {
                     upv = u;
                 }
             }
+            // (--bird-view: looking at the nearest flock doing something.)
+            if let Some([kind, yaw, pitch, dist]) = self.bird_view {
+                if let Some((p, f)) = self.birds.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let f = (f - u * f.dot(u)).normalize_or(u.any_orthonormal_vector());
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    cam = p + (-f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (p - cam).normalize();
+                    upv = u;
+                }
+            }
             // (--detail-view: looking at the nearest lighthouse, stadium, signalled junction.)
             if let Some((c, d, u)) = self.detail_view_target() {
                 (cam, dir, upv) = (c, d, u);
@@ -1784,6 +1796,9 @@ impl Game {
                 if self.power.counts().0 > 0 {
                     let (w, s, st) = self.power.counts();
                     log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
+                }
+                if self.birds.count() > 0 {
+                    log::info!("birds: {}", self.birds.census());
                 }
                 let (als, alc, alj) = self.airlife.count();
                 if als > 0 {

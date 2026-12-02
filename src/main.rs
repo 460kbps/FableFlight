@@ -873,6 +873,8 @@ struct Game {
     trains: trains::Trains,
     trains_level: Option<graphics::Level>,
     train_view: Option<[f64; 4]>,
+    /// --bird-view: looking at the nearest flock of a kind (birds.rs `view_target`)
+    bird_view: Option<[f64; 4]>,
     /// life at the small airfields round the camera (airlife.rs), the setting for this run if given, --airlife-view
     airlife: airlife::AirLife,
     airlife_level: Option<graphics::Level>,

@@ -54,12 +54,16 @@
 //! feathers, a note; no damage). At most one strike every 1.5 s counts,
 //! so a flight through a murmuration gives a strike or two, not dozens.
 //!
-//! Cost: only birds within 250 m of the camera or 300 m of the aircraft
-//! steer every frame; the rest steer every fourth frame (staggered) and
-//! between times glide on along their velocity. Flocks are culled whole
-//! against the view, and those wholly beyond the near distance get one
-//! instance a bird with no banking worked out. Nothing is allocated per
-//! frame once the flocks are made.
+//! Cost: only birds within 60 m of the camera or of the aircraft's path
+//! (300 m ahead) steer every frame, the others within 250 m of the camera
+//! every other frame, the rest every fourth (beyond 700 m every eighth;
+//! staggered), gliding on along
+//! their velocity in between; the strike test sweeps the whole way since
+//! the last steer, so none slips through. Flocks are culled whole against
+//! the view; those wholly beyond the near distance get one instance a bird
+//! with no banking worked out, and a murmuration's starlings get moving
+//! wings within 80 m only. Nothing is allocated per frame once the flocks
+//! are made.
 
 use crate::geo;
 use crate::graphics::Level;
@@ -544,6 +548,12 @@ const G: f64 = 9.81;
 const NEAR_CAM: f64 = 250.0;
 const NEAR_PLANE: f64 = 300.0;
 const LOD: u64 = 4;
+/// Every frame within this of the camera, or of the aircraft's path ahead (m);
+/// every other frame out to NEAR_CAM.
+const NEAR_EVERY: f64 = 60.0;
+const NEAR_PATH: f64 = 60.0;
+/// Beyond this (m) a bird is a speck of a few pixels: it steers every 2 LOD-th frame.
+const FAR_CAM: f64 = 700.0;
 /// The least time between two strikes that count (s).
 const STRIKE_GAP: f64 = 1.5;
 /// A murmuration goes down into its roost once the sun is this low (sine
@@ -647,6 +657,39 @@ impl Birds {
 
     pub fn count(&self) -> usize {
         self.flocks.iter().map(|f| f.birds.len()).sum()
+    }
+
+    /// The nearest flock to `p` doing something (0 gulls after a boat, 1
+    /// over a harbour, 2 a murmuration, 3 a skein of geese, -1 any): its
+    /// centre and its way (planet frame), for --bird-view.
+    pub fn view_target(&self, kind: i32, p: DVec3) -> Option<(DVec3, DVec3)> {
+        let f = self
+            .flocks
+            .iter()
+            .filter(|f| match kind {
+                0 => f.follow.is_some(),
+                1 => f.circling && f.circle_left.is_infinite(),
+                2 => f.murmuration,
+                3 => f.migrating,
+                _ => true,
+            })
+            .min_by(|a, b| a.c.distance(p).total_cmp(&b.c.distance(p)))?;
+        let way = if f.v.length_squared() > 1.0 { f.v } else { bearing(f.c, f.heading.to_degrees()) };
+        Some((f.c, way.normalize()))
+    }
+
+    /// For the log: what the flocks are doing.
+    pub fn census(&self) -> String {
+        let n = |p: &dyn Fn(&Flock) -> bool| self.flocks.iter().filter(|f| p(f)).map(|f| f.birds.len()).sum::<usize>();
+        format!(
+            "{} gulls after boats, {} over harbours, {} wheeling over the shore, {} in a murmuration{}, {} geese in skeins",
+            n(&|f| f.follow.is_some()),
+            n(&|f| f.circling && f.circle_left.is_infinite()),
+            n(&|f| f.circling && f.circle_left.is_finite()),
+            n(&|f| f.murmuration),
+            if self.flocks.iter().any(|f| f.settle.is_some()) { " (going down to roost)" } else { "" },
+            n(&|f| f.migrating),
+        )
     }
 
     /// Starts a flock of `kind` at `c` (planet frame, at the height wanted).
@@ -906,7 +949,9 @@ impl Birds {
             }
             let reach = m.reach[f.kind as usize];
             // All beyond the near distance: a speck a bird, the view tested once.
-            if dc - f.radius > NEAR_SPANS * sp.span {
+            // (A murmuration's starlings get their wings nearer only: a few pixels across beyond.)
+            let near_d = if f.murmuration { 200.0 } else { NEAR_SPANS } * sp.span;
+            if dc - f.radius > near_d {
                 let up = up_at(f.c);
                 let check = dc + f.radius > far;
                 for b in f.birds.iter().filter(|b| b.alive) {
@@ -925,7 +970,7 @@ impl Birds {
                 if d > far || !visible(rel, sp.span) {
                     continue;
                 }
-                let (base, near) = frame(b, rel, d, sp, px, reach);
+                let (base, near) = frame(b, rel, d, near_d, px, reach);
                 if !near {
                     out.push((mesh_id(f.kind, 5), inst(base)));
                     continue;
@@ -1115,8 +1160,10 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
     let lead_phase = f.birds.first().map_or(0.0, |b| b.phase);
     let speed = sp.speed;
     let to_plane = plane.rot.inverse();
+    let ahead_dir = plane.vel.normalize_or_zero();
     let n_birds = f.birds.len();
     let flap_step = TAU * sp.flap_hz * dt;
+    let murm = Murmur::at(t, f.seed);
     let mut r2 = 0.0f64;
     for i in 0..n_birds {
         // Far from the camera and the aircraft: steer every LOD-th frame
@@ -1126,8 +1173,23 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
             if !b.alive {
                 continue;
             }
-            let far = b.p.distance_squared(cam) > NEAR_CAM * NEAR_CAM && b.p.distance_squared(plane.pos) > NEAR_PLANE * NEAR_PLANE;
-            if far && (tick + i as u64) % LOD != 0 {
+            // Every frame: those close to the camera or anywhere near the
+            // aircraft's path (they may have to dive, or be struck); every
+            // other frame the rest near the camera; every LOD-th the far ones.
+            let d2 = b.p.distance_squared(cam);
+            let r = b.p - plane.pos;
+            let ahead = r.dot(ahead_dir);
+            let in_path = plane.flying && (r.length_squared() < NEAR_PATH * NEAR_PATH || ((-NEAR_PATH..NEAR_PLANE).contains(&ahead) && (r - ahead_dir * ahead).length_squared() < NEAR_PATH * NEAR_PATH));
+            let every = if in_path || d2 < NEAR_EVERY * NEAR_EVERY {
+                1
+            } else if d2 < NEAR_CAM * NEAR_CAM {
+                2
+            } else if d2 < FAR_CAM * FAR_CAM {
+                LOD
+            } else {
+                2 * LOD
+            };
+            if every > 1 && (tick + i as u64) % every != 0 {
                 b.p += b.v * dt;
                 if formation && i > 0 {
                     b.phase = (lead_phase - 0.9 * rank_of(b.slot)).rem_euclid(TAU);
@@ -1137,7 +1199,7 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
                 r2 = r2.max(b.p.distance_squared(f.c));
                 continue;
             }
-            if far { dt * LOD as f64 } else { dt }
+            dt * every as f64
         };
         // Settling into the roost: one after another, down into the reeds.
         let settling = f.settle.is_some_and(|s| s > SETTLE_SPAN * i as f64 / n_birds as f64);
@@ -1182,7 +1244,7 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
                             let sz = b.slot.z + 0.7 * (t * 0.6 - rank * 0.6).sin();
                             right_h * sx + fwd_h * b.slot.y + u * sz
                         } else if f.murmuration {
-                            murmur_slot(b.slot, t, f.seed, e, n, u)
+                            murmur_slot(b.slot, &murm, e, n, u)
                         } else {
                             // A loose flock: each keeps near its place, which wanders a little.
                             let w = (t * 0.3 + b.slot.x * 0.1).sin();
@@ -1299,19 +1361,44 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
 
 /// A starling's place in a murmuration: its spot in a loose ball, swept by
 /// slow folds and turns of the whole shape, so waves run through it.
-fn murmur_slot(s: DVec3, t: f64, seed: f64, e: DVec3, n: DVec3, u: DVec3) -> DVec3 {
-    let a = t * 0.35 + seed * 7.0;
-    // Squashed into a sheet that tilts and turns, swelling and thinning.
-    let sx = s.x * (1.0 + 0.6 * (a * 0.8).sin());
-    let sy = s.y * (0.5 + 0.4 * (a * 0.6 + 1.0).cos());
-    let sz = s.z * 1.6 + 25.0 * ((s.x * 0.03 + a).sin());
-    let yaw = a * 0.4;
-    let (cy, syw) = (yaw.cos(), yaw.sin());
-    let x = sx * cy - sy * syw;
-    let y = sx * syw + sy * cy;
+fn murmur_slot(s: DVec3, m: &Murmur, e: DVec3, n: DVec3, u: DVec3) -> DVec3 {
+    let sx = s.x * m.kx;
+    let sy = s.y * m.ky;
+    let sz = s.z * 1.6 + 25.0 * fast_sin(s.x * 0.03 + m.a);
+    let x = sx * m.cy - sy * m.sy;
+    let y = sx * m.sy + sy * m.cy;
     // A wave travelling across it.
-    let wave = 12.0 * (x * 0.04 - t * 1.6).sin();
+    let wave = 12.0 * fast_sin(x * 0.04 - m.t * 1.6);
     e * x + n * y + u * (sz + wave)
+}
+
+/// A murmuration's shape this frame (`murmur_slot`), worked out once for
+/// all its birds: squashed into a sheet that tilts and turns, swelling and
+/// thinning.
+struct Murmur {
+    a: f64,
+    t: f64,
+    kx: f64,
+    ky: f64,
+    cy: f64,
+    sy: f64,
+}
+
+impl Murmur {
+    fn at(t: f64, seed: f64) -> Self {
+        let a = t * 0.35 + seed * 7.0;
+        let yaw = a * 0.4;
+        Murmur { a, t, kx: 1.0 + 0.6 * (a * 0.8).sin(), ky: 0.5 + 0.4 * (a * 0.6 + 1.0).cos(), cy: yaw.cos(), sy: yaw.sin() }
+    }
+}
+
+/// sin(x) to within about 0.1% (a parabola and its correction), for the
+/// many birds of a murmuration.
+fn fast_sin(x: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    let x = x - TAU * (x / TAU + 0.5).floor();
+    let y = 4.0 / PI * x - 4.0 / (PI * PI) * x * x.abs();
+    0.225 * (y * y.abs() - y) + y
 }
 
 /// The wings' angles (rad, tip up): the inner segment at the shoulder, the
@@ -1338,7 +1425,7 @@ pub fn flap(phase: f64, sp: &Species) -> (f64, f64) {
 /// The body's model matrix (camera-relative) and whether it is near enough
 /// to draw with moving wings. It is drawn no smaller than about three pixels
 /// across, so flocks stay visible as specks.
-fn frame(b: &Bird, rel: DVec3, d: f64, sp: &Species, px: f64, reach: f32) -> (Mat4, bool) {
+fn frame(b: &Bird, rel: DVec3, d: f64, near_d: f64, px: f64, reach: f32) -> (Mat4, bool) {
     let up0 = up_at(b.p);
     let fwd = if b.v.length_squared() > 1e-6 { b.v.normalize() } else { up0.any_orthonormal_vector() };
     let right = fwd.cross(up0);
@@ -1346,7 +1433,7 @@ fn frame(b: &Bird, rel: DVec3, d: f64, sp: &Species, px: f64, reach: f32) -> (Ma
     let up = right.cross(fwd);
     let q = DQuat::from_axis_angle(fwd, b.bank);
     let (right, up) = (q * right, q * up);
-    let near = d < NEAR_SPANS * sp.span;
+    let near = d < near_d;
     // (The eye picks out a bird a screen cannot draw: never under about three
     // pixels across, or the anti-aliasing all but wipes it out.)
     let scale = (3.0 * px * d / (2.0 * reach.max(0.05) as f64)).clamp(1.0, 8.0);
@@ -1775,6 +1862,14 @@ mod tests {
             b.step(0.05, cam, Level::High, &plane, &env);
         }
         assert!(!b.flocks.iter().any(|f| f.murmuration));
+    }
+
+    #[test]
+    fn fast_sine() {
+        for k in -2000..2000 {
+            let x = k as f64 * 0.013;
+            assert!((fast_sin(x) - x.sin()).abs() < 0.002, "{x}");
+        }
     }
 
     #[test]
