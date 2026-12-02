@@ -334,7 +334,9 @@ impl Stadiums {
         let season_day = if lat < 0.0 { (doy + 182.5).rem_euclid(365.0) } else { doy };
         for n in self.near.iter_mut() {
             let p0 = geo::lla_to_pos(n.v.lat, n.v.lon, 0.0);
-            if look && p0.distance(cam) < reach * 1.1 {
+            let d0 = p0.distance(cam);
+            // (Again as the terrain sharpens, but only near: far off only their lamps are seen.)
+            if look && d0 < reach * 1.1 && (n.masts.is_empty() || d0 < POOL_FAR * 1.2) {
                 if let Some(h) = ground(n.v.lat, n.v.lon) {
                     n.mid = Some(geo::lla_to_pos(n.v.lat, n.v.lon, h));
                     n.masts = masts(&n.v, ground);
