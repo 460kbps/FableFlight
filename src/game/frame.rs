@@ -659,6 +659,8 @@ impl Game {
             crate::gputime::cpu("sim.destruction+birds");
             self.step_boats(dt);
             crate::gputime::cpu("boats.step");
+            self.step_trains(dt);
+            crate::gputime::cpu("trains.step");
         }
         crate::gputime::cpu("sim.destruction+birds");
         let booms: Vec<f32> = self.destr.booms.drain(..).collect();
@@ -1039,6 +1041,18 @@ impl Game {
                     let (y, pt) = (yaw.to_radians(), pitch.to_radians());
                     let at = p + u * (0.08 * len);
                     cam = at + (-f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (at - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--train-view: looking at the nearest moving train of a kind.)
+            if let Some([kind, yaw, pitch, dist]) = self.train_view {
+                if let Some((p, f, _)) = self.trains.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    let at = p + u * 2.0;
+                    cam = at + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
                     dir = (at - cam).normalize();
                     upv = u;
                 }
@@ -1627,6 +1641,8 @@ impl Game {
             crate::gputime::cpu("instances(cars,airport,birds)");
             g.wake = self.boat_instances(cam, dt, sun_up < -0.02, &mut insts, &mut air_lights);
             crate::gputime::cpu("boats.instances");
+            self.train_instances(cam, sun_up < 0.02, &mut insts, &mut air_lights);
+            crate::gputime::cpu("trains.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1729,6 +1745,9 @@ impl Game {
                 if self.power.counts().0 > 0 {
                     let (w, s, st) = self.power.counts();
                     log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
+                }
+                if self.trains.count() > 0 {
+                    log::info!("trains {} ({} drawn in {} pieces, nearest {:.0} m)", self.trains.count(), self.trains.drawn.0, self.trains.drawn.1, self.trains.nearest);
                 }
                 if self.boats.count() > 0 {
                     log::info!("boats {} ({} drawn in {} pieces, nearest {:.0} m)", self.boats.count(), self.boats.drawn.0, self.boats.drawn.1, self.boats.nearest);

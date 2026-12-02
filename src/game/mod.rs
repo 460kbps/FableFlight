@@ -13,6 +13,7 @@ mod pages;
 mod combat;
 mod obstacles;
 mod boats;
+mod trains;
 mod sound;
 mod frame;
 mod start_menu;

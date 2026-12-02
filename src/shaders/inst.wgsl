@@ -89,6 +89,11 @@ fn world(p: vec3f, w: f32, m0: vec4f, m1: vec4f, m2: vec4f) -> vec3f {
       Nout = fs.N;
       mirror = fs.mirror;
     }
+  } else if (m > 3.45) {
+    // Trains (trains/models.rs `mat`).
+    let ts = train_surface(in, N, V, m, l, sh, px);
+    c = ts.rgb;
+    mirror = ts.a;
   } else if (m > 2.45) {
     // Boats and ships (boats.rs `mat`).
     let bs = boat_surface(in, N, V, m, l, sh, px);
@@ -496,4 +501,136 @@ fn boat_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px: f3
   c += l.sun * pow(max(dot(N, Hh), 0.0), spow) * gloss * 6.0 * sh;
   c += sky_lut(normalize(reflect(V, N) + up * 0.1)) * F * gloss * 3.0;
   return vec4f(c + glow, mirror);
+}
+
+// ------------------------------------------------------------ trains
+// Materials by colour alpha (trains/models.rs `mat`): 3.50 the body's paint
+// (instance tint), 3.53 a band of windows 2.5 m apart, 3.54 a ribbon of
+// glazing, 3.55 big windows 1.8 m apart (metros, trams), 3.56 the accent
+// (instance ext.rgb), 3.60 roof, 3.63 underframe and bogies, 3.66 glass,
+// 3.70 lamps, 3.73 containers (vertex red: which box), 3.76 a wagon's
+// weathered paint, 3.80 bright metal, 3.83 a hopper's load. Instance tint.a:
+// a seed 0..0.4; ext.w: 1 + the front lamps + 3 x the rear ones (0 off, 1
+// white, 2 red) + 9 if the windows are lit. Local positions (in.L) are
+// metres in the model: x right, y up from the rails, z aft.
+
+fn train_glass(V: vec3f, N: vec3f, up: vec3f, l: Light, sh: f32) -> vec3f {
+  let ndv = max(dot(-V, N), 0.0);
+  let F = 0.05 + 0.95 * pow(1.0 - ndv, 5.0);
+  let R = reflect(V, N);
+  let Hh = normalize(G.sun_dir.xyz - V);
+  var c = vec3f(0.014, 0.017, 0.02) * (l.sun / PI + l.amb);
+  c += sky_lut(normalize(R + up * max(0.02 - dot(R, up), 0.0))) * F * 0.75;
+  c += l.sun * pow(max(dot(N, Hh), 0.0), 300.0) * 2.5 * sh;
+  return c;
+}
+
+fn train_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px: f32) -> vec4f {
+  let L = in.L;
+  let Ln = normalize(in.Ln);
+  let up = l.upn;
+  var N = N0;
+  var albedo = in.col.rgb;
+  var gloss = 0.04;
+  var spow = 50.0;
+  let seed = in.tint.a * 61.0;
+  let night = 1.0 - smoothstep(-0.06, 0.1, dot(up, G.sun_dir.xyz));
+  let k = u32(round(max(in.ext.w - 1.0, 0.0)));
+  let lit = f32(k / 9u);
+  let grime = textureSampleLevel(t_noise, s_repeat, L * vec3f(0.35, 0.6, 0.08) + seed, 0.0);
+  // (Brake dust and dirt thrown up from the track, thickest low down.)
+  let low = 1.0 - smoothstep(0.4, 1.8, L.y);
+  let side = abs(Ln.x) > 0.5;
+  if (m < 3.515) {
+    // Paint: the body panels' seams, a little dirt low down.
+    albedo = in.tint.rgb * (0.92 + 0.14 * grime.g);
+    albedo = mix(albedo, albedo * 0.55 + vec3f(0.03, 0.025, 0.02), low * 0.55);
+    albedo *= 1.0 - 0.14 * lines(L.z, 2.6, 0.012, px) * detail(px, 0.2) * f32(side);
+    gloss = 0.08;
+    spow = 70.0;
+  } else if (m < 3.555) {
+    // Windows: glazing with pillars between (a band of panes, a ribbon, big
+    // windows), dark glass by day, lit from inside at night (a few dark).
+    let pitch = select(select(1.8, 1.6, m < 3.545), 2.5, m < 3.535);
+    let w = select(select(0.8, 0.92, m < 3.545), 0.68, m < 3.535);
+    let fu = fract(L.z / pitch + 0.5);
+    let aa = min(px / pitch, 0.5);
+    let pane = smoothstep(0.5 - w * 0.5 - aa, 0.5 - w * 0.5 + aa, fu) * (1.0 - smoothstep(0.5 + w * 0.5 - aa, 0.5 + w * 0.5 + aa, fu));
+    let wf = mix(w, pane, detail(px, pitch * 0.4));
+    let cell = floor(L.z / pitch + 0.5);
+    let pillar = mix(in.tint.rgb, vec3f(0.03, 0.03, 0.035), 0.55);
+    let g = train_glass(V, N, up, l, sh);
+    let on = step(hash1(cell * 1.7 + seed * 13.0 + sign(L.x) * 5.0), 0.93) * lit;
+    let glow = vec3f(1.0, 0.92, 0.78) * on * night * 0.09 * G.sun_dir.w;
+    let c = mix(shade_lit(in.P, N, pillar, l, sh), g + glow, wf);
+    g_amb = vec3f(0.0);
+    return vec4f(c, 0.0);
+  } else if (m < 3.58) {
+    // The accent colour: doors, stripes, cab fronts.
+    albedo = in.ext.rgb * (0.92 + 0.14 * grime.g);
+    albedo = mix(albedo, albedo * 0.6 + vec3f(0.03, 0.025, 0.02), low * 0.5);
+    gloss = 0.08;
+    spow = 70.0;
+  } else if (m < 3.615) {
+    // Roof: grey, sooted and streaked from the pantographs and exhausts.
+    albedo *= 0.65 + 0.5 * grime.r;
+    albedo = mix(albedo, vec3f(0.1, 0.085, 0.07), 0.45 * grime.b);
+    gloss = 0.01;
+  } else if (m < 3.645) {
+    // Underframe, bogies: dark, brown with brake dust.
+    albedo = vec3f(0.045, 0.04, 0.035) * (0.7 + 0.6 * grime.r);
+    albedo = mix(albedo, vec3f(0.09, 0.045, 0.02), 0.35 * grime.g);
+    gloss = 0.01;
+  } else if (m < 3.68) {
+    let c = train_glass(V, N, up, l, sh);
+    g_amb = vec3f(0.0);
+    return vec4f(c, 0.1);
+  } else if (m < 3.72) {
+    // Lamps: lit white at the head, red at the tail, dark otherwise.
+    let mode = select((k / 3u) % 3u, k % 3u, L.z < 0.0);
+    var lamp = vec3f(0.0);
+    if (mode == 1u) { lamp = vec3f(1.0, 0.95, 0.85) * 4.0; }
+    if (mode == 2u) { lamp = vec3f(1.0, 0.05, 0.02) * 2.0; }
+    let base = shade_lit(in.P, N, vec3f(0.05), l, sh);
+    g_amb = vec3f(0.0);
+    return vec4f(base + lamp * G.sun_dir.w * 0.06 * (0.25 + night), 0.0);
+  } else if (m < 3.745) {
+    // Containers: each box its own colour, corrugated sides.
+    let idx = floor(in.col.r * 10.0 + 0.5);
+    let h = hash1(idx * 7.3 + seed * 31.0);
+    var pal = array<vec3f, 9>(vec3f(0.30, 0.05, 0.03), vec3f(0.03, 0.07, 0.20), vec3f(0.05, 0.16, 0.07), vec3f(0.30, 0.30, 0.28), vec3f(0.60, 0.60, 0.57), vec3f(0.50, 0.16, 0.02), vec3f(0.55, 0.40, 0.04), vec3f(0.03, 0.18, 0.20), vec3f(0.18, 0.09, 0.04));
+    albedo = pal[u32(h * 8.999)] * (0.8 + 0.35 * hash1(h * 91.0)) * (0.85 + 0.3 * grime.r);
+    if (side) {
+      let rib = sin(L.z * 6.2831853 / 0.28);
+      N = normalize(N0 + cross(up, N0) * rib * 0.18 * detail(px, 0.3));
+    }
+    gloss = 0.02;
+  } else if (m < 3.78) {
+    // A wagon's paint: faded, streaked with rust and grime.
+    let streak = textureSampleLevel(t_noise, s_repeat, vec3f(L.z * 0.6 + L.x * 0.6, L.y * 0.05, seed + 0.3), 0.0).r;
+    albedo = in.tint.rgb * (0.8 + 0.3 * grime.g);
+    albedo = mix(albedo, vec3f(0.14, 0.06, 0.025), smoothstep(0.55, 0.85, streak) * 0.5 * detail(px, 0.4));
+    albedo = mix(albedo, albedo * 0.5 + vec3f(0.03, 0.02, 0.015), low * 0.6);
+    gloss = 0.015;
+  } else if (m < 3.815) {
+    let R = reflect(V, N);
+    let Hh = normalize(G.sun_dir.xyz - V);
+    var c = shade_lit(in.P, N, albedo * 0.5, l, sh);
+    c += sky_lut(normalize(R + up * 0.1)) * albedo * 0.4;
+    c += l.sun * pow(max(dot(N, Hh), 0.0), 80.0) * sh;
+    return vec4f(c, 0.2);
+  } else {
+    // A hopper's load: coal or ballast, heaped.
+    let n = textureSampleLevel(t_noise, s_repeat, L * 1.3 + seed, 0.0);
+    albedo = mix(vec3f(0.025, 0.024, 0.022), vec3f(0.2, 0.18, 0.15), step(0.5, fract(seed * 3.7))) * (0.6 + 0.8 * n.r);
+    N = normalize(N0 + (n.rgb - 0.5) * 0.6);
+    gloss = 0.0;
+  }
+  let Hh = normalize(G.sun_dir.xyz - V);
+  let ndv = max(dot(-V, N), 0.0);
+  let F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+  var c = shade_lit(in.P, N, albedo, l, sh);
+  c += l.sun * pow(max(dot(N, Hh), 0.0), spow) * gloss * 6.0 * sh;
+  c += sky_lut(normalize(reflect(V, N) + up * 0.1)) * F * gloss * 3.0;
+  return vec4f(c, 0.0);
 }

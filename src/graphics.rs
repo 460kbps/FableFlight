@@ -303,6 +303,15 @@ impl Graphics {
                 }
             });
         });
+        let tc = crate::trains::caps(self.trains);
+        let trains = if tc.max > 0 { t!("graphics.trains_caps", tc.max, tc.far / 1000.0) } else { t!("graphics.no_trains").to_string() };
+        row(ui, t!("graphics.trains"), &help(t!("graphics.trains_hint"), trains), |ui| {
+            menu::segments(ui, |ui| {
+                for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
+                    menu::seg(ui, &mut self.trains, l, l.label());
+                }
+            });
+        });
         let km = crate::power::reach(self.power) / 1000.0;
         let power = if km > 0.0 { t!("graphics.power_lines_caps", km) } else { t!("graphics.no_power_lines").to_string() };
         row(ui, t!("graphics.power_lines"), &help(t!("graphics.power_lines_hint"), power), |ui| {

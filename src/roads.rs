@@ -107,7 +107,7 @@ pub fn carriageway(l: &RoadLine, urban: bool) -> f32 {
 }
 
 /// Countries that drive on the left, as rough boxes.
-fn drives_left(lat: f64, lon: f64) -> bool {
+pub fn drives_left(lat: f64, lon: f64) -> bool {
     let b = |la0: f64, la1: f64, lo0: f64, lo1: f64| lat >= la0 && lat <= la1 && lon >= lo0 && lon <= lo1;
     b(49.8, 61.0, -11.0, 2.0) || b(30.0, 46.0, 129.0, 146.0) || b(-48.0, -9.0, 110.0, 180.0) || b(6.0, 36.0, 68.0, 92.0) && lat < 30.0 || b(-35.0, -8.0, 11.0, 41.0) || b(-11.0, 20.0, 95.0, 120.0) && !(lat > 8.0 && lon > 102.0 && lon < 110.0) || b(-5.0, 5.0, 33.0, 42.0)
 }
@@ -186,8 +186,105 @@ pub fn near_keys(k: u64) -> [u64; 9] {
     out
 }
 
-fn bridge_pieces(vt: &VecTile) -> Vec<Vec<[f32; 2]>> {
-    vt.roads.iter().filter(|r| r.brunnel == 1 && r.class <= RC_RAIL && r.class != RC_PATH).flat_map(|r| clip(&r.pts, vt.extent)).collect()
+/// The bridge pieces a bridge is followed along to its landings: those of
+/// the roads and the railway, or (`transit`) of the light rail, metro and
+/// tram lines, which keep to their own (so their viaducts, read later than
+/// the roads, change nothing of the road bridges').
+pub fn bridge_pieces(vt: &VecTile, transit: bool) -> Vec<Vec<[f32; 2]>> {
+    vt.roads.iter().filter(|r| r.brunnel == 1 && r.class <= RC_RAIL && r.class != RC_PATH && (r.class == RC_RAIL && rail_transit(r.sub)) == transit).flat_map(|r| clip(&r.pts, vt.extent)).collect()
+}
+
+/// Is a rail line drawn (a ribbon with its rails, a deck on a bridge)? The
+/// railway's are; of the transit lines, the metro (tunnels aside, as all
+/// tunnels) and the light rail's viaducts. Trams and light rail on the
+/// ground mostly run in the streets, already drawn.
+pub fn rail_drawn(l: &RoadLine) -> bool {
+    l.class != RC_RAIL || !rail_transit(l.sub) || l.sub & 7 == RS_SUBWAY || (l.sub & 7 == RS_LIGHT && l.brunnel == 1)
+}
+
+/// A clipped line cut where it crosses water (on a bridge there, if it is
+/// on the ground and drawn).
+pub fn spans(line: &RoadLine, piece: Vec<[f32; 2]>, vt: &VecTile, um: f32) -> Vec<(Vec<[f32; 2]>, bool)> {
+    if line.brunnel == 0 && rail_drawn(line) { water_spans(piece, vt, um) } else { vec![(piece, false)] }
+}
+
+/// A piece of a line laid on the ground: resampled to at most ~9 m between
+/// points, with the height of its surface at each (a bridge's deck at its
+/// real height, the ground graded otherwise).
+pub struct Laid {
+    /// tile units
+    pub pts: Vec<[f32; 2]>,
+    /// where each of the piece's own points went in `pts`
+    pub orig: Vec<usize>,
+    pub cum: Vec<f32>,
+    pub len: f32,
+    /// the surface under the ribbon (a bridge's deck, the graded ground)
+    pub zs: Vec<f32>,
+    pub bridge: bool,
+    /// a bridge's length before this piece (from its landing)
+    pub pre: f32,
+}
+impl Laid {
+    /// Height of the drawn ribbon above `zs`: what wheels run on.
+    pub fn ribbon(&self) -> f32 {
+        if self.bridge { 0.08 } else { 0.12 }
+    }
+}
+
+/// Lays one clipped piece of a line (see `Laid`). `own_bridges`: the tile's
+/// `bridge_pieces` of the line's kind.
+pub fn lay(cx: &Ctx, src: &crate::sources::Sources, own_bridges: &[Vec<[f32; 2]>], line: &RoadLine, piece: &[[f32; 2]], auto_bridge: bool) -> Option<Laid> {
+    let um = cx.unit_m;
+    // Resample to at most ~9 m between points so the ribbon follows the ground.
+    let mut pts: Vec<[f32; 2]> = Vec::new();
+    let mut orig: Vec<usize> = Vec::new();
+    for (k, w) in piece.windows(2).enumerate() {
+        let l = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) * um;
+        if l < 0.05 && k + 2 < piece.len() {
+            continue;
+        }
+        let n = (l / 9.0).ceil().max(1.0) as usize;
+        orig.push(pts.len());
+        for j in 0..n {
+            let t = j as f32 / n as f32;
+            pts.push([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]);
+        }
+    }
+    pts.push(piece[piece.len() - 1]);
+    if pts.len() < 2 {
+        return None;
+    }
+    let n = pts.len();
+    let mut cum = vec![0f32; n];
+    for i in 1..n {
+        cum[i] = cum[i - 1] + (pts[i][0] - pts[i - 1][0]).hypot(pts[i][1] - pts[i - 1][1]) * um;
+    }
+    let len = cum[n - 1];
+    if len < 0.5 {
+        return None;
+    }
+    // Surface height along the centreline.
+    let bridge = (line.brunnel == 1 || auto_bridge) && line.class != RC_PATH && line.class != RC_TRACK;
+    let mut zs: Vec<f32> = pts.iter().map(|p| cx.ground(*p)).collect();
+    let mut pre = 0.0;
+    if bridge {
+        let transit = line.class == RC_RAIL && rail_transit(line.sub);
+        let me = own_bridges.iter().position(|b| b[0] == piece[0] && b.len() == piece.len()).unwrap_or(usize::MAX);
+        let (ea, za) = bridge_end(src, cx, own_bridges, pts[0], me, transit);
+        let (eb, zb) = bridge_end(src, cx, own_bridges, pts[n - 1], me, transit);
+        let total = ea + len + eb;
+        let camber = (total * 0.012).min(5.0);
+        pre = ea;
+        for i in 0..n {
+            let t = (ea + cum[i]) / total;
+            let clear = (std::f32::consts::PI * t).sin().max(0.0) * 6.0;
+            zs[i] = (za + (zb - za) * t + camber * 4.0 * t * (1.0 - t)).max(zs[i] + clear);
+        }
+    } else {
+        let grade = match line.class { RC_MOTORWAY => 0.06, RC_TRUNK => 0.08, RC_PRIMARY | RC_SECONDARY => 0.09, _ => 0.12 };
+        zs = grade_profile(&zs, &cum, grade);
+    }
+    Some(Laid { pts, orig, cum, len, zs, bridge, pre })
 }
 
 fn point_in_ring(p: Vec2, ring: &[[f32; 2]]) -> bool {
@@ -281,7 +378,7 @@ fn grade_profile(ground: &[f32], cum: &[f32], max_grade: f32) -> Vec<f32> {
 /// Follow a bridge onward from one of its ends - through other bridge pieces
 /// and across tile borders - to where it lands. Returns the extra length
 /// walked and the ground height at the landing.
-fn bridge_end(src: &crate::sources::Sources, cx: &Ctx, own: &[Vec<[f32; 2]>], start: [f32; 2], skip: usize) -> (f32, f32) {
+fn bridge_end(src: &crate::sources::Sources, cx: &Ctx, own: &[Vec<[f32; 2]>], start: [f32; 2], skip: usize, transit: bool) -> (f32, f32) {
     let ext = cx.ext;
     let mut tile = cx.id;
     let mut vt: Option<std::sync::Arc<VecTile>> = None;
@@ -303,7 +400,7 @@ fn bridge_end(src: &crate::sources::Sources, cx: &Ctx, own: &[Vec<[f32; 2]>], st
             }
             tile = TileId::new(tile.z, x as u32, y as u32);
             let Ok(t) = src.vector(tile) else { break };
-            pieces = bridge_pieces(&t);
+            pieces = bridge_pieces(&t, transit);
             vt = Some(t);
             p = q;
             skip = None;
@@ -579,7 +676,7 @@ pub fn build(cx: &Ctx, vt: &VecTile, src: &crate::sources::Sources, mesh: &mut M
     let urban = vt.buildings.len() > 150;
     let yellow = cx.lon < -30.0;
     let mut out = Roads { verts: Vec::new(), idx: Vec::new(), net: RoadNet { left: drives_left(cx.lat, cx.lon), ..Default::default() }, mask: vec![0u8; RASTER * RASTER], radius: 0.0 };
-    let own_bridges = bridge_pieces(vt);
+    let own_bridges = [bridge_pieces(vt, false), bridge_pieces(vt, true)];
     // Roads that only repeat another one are not laid a second time.
     let dup = redundant(vt, urban, um);
     let mut mids: Vec<(u64, u32, f32)> = Vec::new();
@@ -640,40 +737,17 @@ pub fn build(cx: &Ctx, vt: &VecTile, src: &crate::sources::Sources, mesh: &mut M
         let line = &vt.roads[li];
         let cf = cfg(line, urban);
         let half = cf.drive * 0.5 + if cf.walk { 1.9 } else { 0.0 };
+        if !rail_drawn(line) {
+            continue;
+        }
+        let bridges = &own_bridges[(line.class == RC_RAIL && rail_transit(line.sub)) as usize];
         for piece in clip(&line.pts, ext) {
-          let spans = if line.brunnel == 0 { water_spans(piece, vt, um) } else { vec![(piece, false)] };
-          for (piece, auto_bridge) in spans {
+          for (piece, auto_bridge) in spans(line, piece, vt, um) {
         let is_bridge = (line.brunnel == 1 || auto_bridge) && line.class != RC_PATH && line.class != RC_TRACK;
         let lit = urban && line.brunnel != 2 && line.class <= RC_MINOR && (cf.walk || (line.class <= RC_TRUNK && !line.ramp) || is_bridge);
         let kind = line.class as u32 | (line.oneway as u32) << 4 | (yellow as u32) << 5 | (cf.walk as u32) << 6 | (cf.lanes as u32) << 8 | (cf.parking as u32) << 12 | (left as u32) << 13 | (lit as u32) << 14;
-            // Resample to at most ~9 m between points so the ribbon follows the ground.
-            let mut pts: Vec<[f32; 2]> = Vec::new();
-            let mut orig: Vec<usize> = Vec::new();
-            for (k, w) in piece.windows(2).enumerate() {
-                let l = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) * um;
-                if l < 0.05 && k + 2 < piece.len() {
-                    continue;
-                }
-                let n = (l / 9.0).ceil().max(1.0) as usize;
-                orig.push(pts.len());
-                for j in 0..n {
-                    let t = j as f32 / n as f32;
-                    pts.push([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]);
-                }
-            }
-            pts.push(piece[piece.len() - 1]);
-            if pts.len() < 2 {
-                continue;
-            }
+            let Some(Laid { pts, orig, cum, len, zs, bridge, pre }) = lay(cx, src, bridges, line, &piece, auto_bridge) else { continue };
             let n = pts.len();
-            let mut cum = vec![0f32; n];
-            for i in 1..n {
-                cum[i] = cum[i - 1] + (pts[i][0] - pts[i - 1][0]).hypot(pts[i][1] - pts[i - 1][1]) * um;
-            }
-            let len = cum[n - 1];
-            if len < 0.5 {
-                continue;
-            }
             let edges = [edge_of(pts[0], ext), edge_of(pts[n - 1], ext)];
             // Junctions along the way where this road gives way: (distance along, node).
             let mut stops: Vec<(f32, NodeInfo)> = Vec::new();
@@ -704,27 +778,6 @@ pub fn build(cx: &Ctx, vt: &VecTile, src: &crate::sources::Sources, mesh: &mut M
                 })
                 .collect();
             let side = |i: usize, s: f32, w: f32| [pts[i][0] + nrm[i].x * s * w / um, pts[i][1] + nrm[i].y * s * w / um];
-
-            // Surface height along the centreline.
-            let bridge = (line.brunnel == 1 || auto_bridge) && line.class != RC_PATH && line.class != RC_TRACK;
-            let mut zs: Vec<f32> = pts.iter().map(|p| cx.ground(*p)).collect();
-            let mut pre = 0.0;
-            if bridge {
-                let me = own_bridges.iter().position(|b| b[0] == piece[0] && b.len() == piece.len()).unwrap_or(usize::MAX);
-                let (ea, za) = bridge_end(src, cx, &own_bridges, pts[0], me);
-                let (eb, zb) = bridge_end(src, cx, &own_bridges, pts[n - 1], me);
-                let total = ea + len + eb;
-                let camber = (total * 0.012).min(5.0);
-                pre = ea;
-                for i in 0..n {
-                    let t = (ea + cum[i]) / total;
-                    let clear = (std::f32::consts::PI * t).sin().max(0.0) * 6.0;
-                    zs[i] = (za + (zb - za) * t + camber * 4.0 * t * (1.0 - t)).max(zs[i] + clear);
-                }
-            } else {
-                let grade = match line.class { RC_MOTORWAY => 0.06, RC_TRUNK => 0.08, RC_PRIMARY | RC_SECONDARY => 0.09, _ => 0.12 };
-                zs = grade_profile(&zs, &cum, grade);
-            }
 
             if line.brunnel != 2 {
                 if bridge {

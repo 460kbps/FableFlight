@@ -15,6 +15,7 @@ mod autopilot;
 mod balloons;
 mod boats;
 mod boatwake;
+mod trains;
 mod turbines;
 mod power;
 mod birds;
@@ -857,6 +858,10 @@ struct Game {
     boats: boats::Boats,
     boats_level: Option<graphics::Level>,
     boat_view: Option<[f64; 4]>,
+    /// trains on the railways near the camera (trains.rs), and the setting for this run if given
+    trains: trains::Trains,
+    trains_level: Option<graphics::Level>,
+    train_view: Option<[f64; 4]>,
     /// the flown aircraft's shape for bird strikes, and which type it is of
     bird_shape: (&'static str, birds::Shape),
     /// an airport start being prepared: (airport, the airfield if it could be put together, runway, on approach, keep the local time)

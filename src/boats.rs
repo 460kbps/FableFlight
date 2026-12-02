@@ -34,7 +34,7 @@
 //! few times a second only. Hull colours and funnel colours are generic
 //! (fictional companies); no names are drawn.
 
-mod models;
+pub(crate) mod models;
 pub mod region;
 
 use crate::boatwake::WakeField;
@@ -51,7 +51,6 @@ use std::sync::Arc;
 /// The first mesh id of the boats among the instanced solids (game/setup.rs `solids`).
 pub const BASE: u32 = crate::power::BASE + crate::power::PIECES.len() as u32;
 /// Meshes: eleven near (models.rs `build`), then their far versions.
-#[cfg(test)]
 pub const N_MESHES: u32 = 22;
 const FAR: u32 = 11;
 const M_PONTOON: u32 = 10;
