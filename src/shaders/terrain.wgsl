@@ -366,8 +366,9 @@ fn ground(uv: vec2f, wc: vec2f, img: vec3f, slope: f32, dx: vec2f, dy: vec2f, V:
 // pressed over they show their pale sides and heads seen downwind, their
 // shaded faces seen into the wind. Inside the gusts the canopy also ripples in
 // short waves across the wind (honami), carried along by the air just above
-// it. Returns what the ground's colour is multiplied by.
-fn gust_ground(P: vec3f, uv: vec2f, img: vec3f, dist: f32, fw: f32) -> f32 {
+// it (`near`: only fs_inner's tiles, those within DET_FAR, can be near enough
+// for them). Returns what the ground's colour is multiplied by.
+fn gust_ground(P: vec3f, uv: vec2f, img: vec3f, dist: f32, fw: f32, near: bool) -> f32 {
   if (!gust_on() || dist > GUST_FAR) { return 1.0; }
   // Nothing standing to wave in the dormant season (season.rs).
   let live = 1.0 - smoothstep(0.3, 0.9, G.alto.w);
@@ -405,7 +406,7 @@ fn gust_ground(P: vec3f, uv: vec2f, img: vec3f, dist: f32, fw: f32) -> f32 {
   var f = (0.045 + 0.065 * graze) * u * face;
   // The honami near by, only where the pixels are small enough to show them.
   let hk = 1.0 - smoothstep(0.12, 0.5, fw);
-  if (hk > 0.0) {
+  if (near && hk > 0.0) {
     let ww = vec2f(dot(ph, wd), dot(ph, vec2f(-wd.y, wd.x))) + G.gust[2].xy;
     let hn = textureSampleLevel(t_wave, s_repeat, ww / vec2f(16.0, 64.0), max(log2(fw * 256.0 / 16.0), 0.0)).a;
     f += 0.07 * (hn - 0.5) * 2.0 * hk * face * (0.3 + 0.7 * smoothstep(-1.0, 1.5, u));
@@ -1092,7 +1093,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
     albedo = mix(img, c, fade);
     N = normalize(N + nd * fade);
   }
-  albedo = season_ground(albedo) * gust_ground(in.P, in.uv, img, dist, fw);
+  albedo = season_ground(albedo) * gust_ground(in.P, in.uv, img, dist, fw, true);
   // Snow lying on the ground (snow.rs): from the height above the snow line,
   // the slope and the way the ground faces, broken by noise into tongues and
   // bare patches near the line. Water returned above; roads and runways are
@@ -1226,7 +1227,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
       return GOut(vec4f(img, 1.0), vec4f(max(depth, 0.15), wclass, shore, 1.0), 0.0);
     }
   }
-  var albedo = season_ground(img) * gust_ground(in.P, in.uv, img, length(in.P), fwp);
+  var albedo = season_ground(img) * gust_ground(in.P, in.uv, img, length(in.P), fwp, false);
   let pp = in.P - G.planet.xyz;
   let pr = length(pp);
   let upn = pp / pr;

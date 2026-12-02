@@ -165,8 +165,8 @@ struct Globals {
   // waves has got to (along, across the wind, m, wrapped at GUST_WRAP); then
   // GUST_WAVES waves of the gust field the aircraft flies through (gust.rs
   // `visible`): wavevector (rad/m) + phase at the camera, shell by shell from
-  // the longest, GUST_PER to a shell; then their weights, four to a row.
-  gust: array<vec4f, 116>,
+  // the longest, GUST_PER to a shell; then their weights, two rows a shell.
+  gust: array<vec4f, 123>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;
@@ -1964,10 +1964,17 @@ const GUST_WAVES = 90;
 const GUST_PER = 6;
 // Where the crops' small waves wrap (m, game/scene.rs GUST_WRAP).
 const GUST_WRAP = 6144.0;
+// A cosine good to a couple of per cent, on the arithmetic units: a triangle
+// wave rounded off. (Per pixel the hardware cosine, a quarter or less of the
+// rate, would be most of the cost.)
+fn gust_cos(x: f32) -> f32 {
+  let y = abs(fract(x * 0.15915494) - 0.5) * 4.0 - 1.0;
+  return y * (1.5 - 0.5 * y * y);
+}
 // Nothing is drawn beyond this (m): what is left of the bands there is a few
 // pixels across, deep in the haze. They fade out from GUST_FADE.
-const GUST_FAR = 9000.0;
-const GUST_FADE = 5000.0;
+const GUST_FAR = 6000.0;
+const GUST_FADE = 3500.0;
 fn gust_on() -> bool { return G.gust[0].w > 0.0; }
 // The surface wind's direction (east, north on the camera's tangent plane).
 fn gust_dir() -> vec2f {
@@ -1984,12 +1991,15 @@ fn gust_band(P: vec3f, minw: f32) -> f32 {
     let i0 = s * GUST_PER;
     let fade = 1.0 - smoothstep(0.5 * kmax, kmax, length(G.gust[3 + i0].xyz));
     if (fade <= 0.0) { break; }
-    var su = 0.0;
-    for (var j = 0; j < GUST_PER; j++) {
-      let i = i0 + j;
-      let w = G.gust[3 + i];
-      su += G.gust[3 + GUST_WAVES + i / 4][i % 4] * cos(dot(w.xyz, P) + w.w);
-    }
+    let ca = G.gust[3 + GUST_WAVES + 2 * s];
+    let cb = G.gust[4 + GUST_WAVES + 2 * s];
+    var w = G.gust[3 + i0];
+    var su = ca.x * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[4 + i0]; su += ca.y * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[5 + i0]; su += ca.z * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[6 + i0]; su += ca.w * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[7 + i0]; su += cb.x * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[8 + i0]; su += cb.y * gust_cos(dot(w.xyz, P) + w.w);
     u += su * fade;
   }
   return u;

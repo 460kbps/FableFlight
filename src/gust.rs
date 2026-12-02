@@ -39,8 +39,8 @@ const WAVES: usize = SHELLS * PER;
 pub const VIS_FIRST: usize = 5;
 pub const VIS_SHELLS: usize = 15;
 pub const VIS_WAVES: usize = VIS_SHELLS * PER;
-/// rows of four `visible` writes: the waves, then their weights
-pub const VIS_ROWS: usize = VIS_WAVES + VIS_WAVES.div_ceil(4);
+/// rows of four `visible` writes: the waves, then their weights, two rows a shell
+pub const VIS_ROWS: usize = VIS_WAVES + 2 * VIS_SHELLS;
 
 /// The waves, one array per quantity (so the sampling loop vectorises),
 /// shell by shell: wave `n` is in shell `n / PER`.
@@ -241,7 +241,7 @@ impl GustField {
     /// component of the gust along `along` (unit), shared out over the shells
     /// as a von Kármán spectrum of length scale `len` (m) asks and scaled so
     /// the sum has unit RMS. Written to `out` from index 0: the waves, then
-    /// their weights four to a row (`VIS_ROWS` rows in all). The waves are the
+    /// their weights, a shell's six in two rows (`VIS_ROWS` rows in all). The waves are the
     /// ones `at` sums, where they are, so what is drawn is the gust the
     /// aircraft flies into (in that band of sizes; its strength is left to
     /// the shader).
@@ -260,7 +260,7 @@ impl GustField {
         }
         let s = 1.0 / var.max(1e-12).sqrt();
         for j in 0..VIS_WAVES {
-            out[VIS_WAVES + j / 4][j % 4] = (c[j] * s) as f32;
+            out[VIS_WAVES + 2 * (j / PER) + (j % PER) / 4][(j % PER) % 4] = (c[j] * s) as f32;
         }
     }
 
@@ -447,7 +447,7 @@ mod tests {
         let mut u = 0.0f32;
         for j in 0..VIS_WAVES {
             let w = rows[j];
-            u += rows[VIS_WAVES + j / 4][j % 4] * (w[0] * p.x + w[1] * p.y + w[2] * p.z + w[3]).cos();
+            u += rows[VIS_WAVES + 2 * (j / PER) + (j % PER) / 4][(j % PER) % 4] * (w[0] * p.x + w[1] * p.y + w[2] * p.z + w[3]).cos();
         }
         u as f64
     }
@@ -484,10 +484,10 @@ mod tests {
 
     #[test]
     fn the_shader_has_room_for_the_drawn_waves() {
-        // common.wgsl: Globals.gust is array<vec4f, 116>, GUST_WAVES = 90, GUST_PER = 6.
-        assert_eq!((crate::render::GUST_G, VIS_WAVES, PER), (116, 90, 6));
+        // common.wgsl: Globals.gust is array<vec4f, 123>, GUST_WAVES = 90, GUST_PER = 6.
+        assert_eq!((crate::render::GUST_G, VIS_WAVES, PER), (123, 90, 6));
         let wgsl = include_str!("shaders/common.wgsl");
-        assert!(wgsl.contains("gust: array<vec4f, 116>") && wgsl.contains("const GUST_WAVES = 90;") && wgsl.contains("const GUST_PER = 6;"));
+        assert!(wgsl.contains("gust: array<vec4f, 123>") && wgsl.contains("const GUST_WAVES = 90;") && wgsl.contains("const GUST_PER = 6;"));
     }
 
     #[test]
