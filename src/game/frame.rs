@@ -1681,8 +1681,8 @@ impl Game {
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
-            if on > 0.0 {
-                self.world.flood_globals(cam, on, &mut g.flood);
+            if on > 0.0 || !self.stadium_floods.is_empty() {
+                self.world.flood_globals(cam, on, &self.stadium_floods, &mut g.flood);
             }
             self.world.photo_beacons(cam, &mut air_lights);
         }

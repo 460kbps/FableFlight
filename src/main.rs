@@ -21,6 +21,7 @@ mod turbines;
 mod lighthouses;
 mod calendar;
 mod carlights;
+mod stadiums;
 mod power;
 mod birds;
 mod buildings;
@@ -884,6 +885,10 @@ struct Game {
     /// the world's smaller touches (game/details.rs): the lighthouses round
     /// the camera (lighthouses.rs), the setting for this run if given, --detail-view
     lighthouses: lighthouses::Lighthouses,
+    /// floodlit stadiums and pitches round the camera (stadiums.rs), and
+    /// their floodlights that light the ground this frame (world.rs `flood_globals`)
+    stadiums: stadiums::Stadiums,
+    stadium_floods: Vec<(f64, DVec3, Vec3, f32, f32)>,
     /// the cars' light sprites drawn last frame (carlights.rs)
     night_cars: usize,
     details_level: Option<graphics::Level>,

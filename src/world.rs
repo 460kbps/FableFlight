@@ -1604,25 +1604,29 @@ impl World {
     /// `scenery` takes the hand-made scenery packs' objects (scenery.rs).
     /// `wind`: where it blows from (degrees) and how hard (knots).
     /// The eight floodlights nearest the camera within 3 km, for Globals
-    /// `flood` (common.wgsl `flood_light`), `on` 0..1 as they come on at dusk.
-    pub fn flood_globals(&self, cam: DVec3, on: f32, out: &mut [[f32; 4]; 16]) {
-        let mut near: Vec<(f64, DVec3, Vec3)> = Vec::new();
-        for s in self.fields.values() {
-            let FSlot::Ready(f) = s else { continue };
-            for (p, d) in &f.floods {
-                let o = f.geo.center - cam + p.as_dvec3();
-                let r = o.length();
-                if r < FLOOD_REACH {
-                    near.push((r, o, *d));
+    /// `flood` (common.wgsl `flood_light`), `on` 0..1 as they come on at
+    /// dusk; with `extra` ones (stadiums.rs: distance, lamp relative to the
+    /// camera, beam, intensity, cosine of the beam's half-angle) among them.
+    pub fn flood_globals(&self, cam: DVec3, on: f32, extra: &[(f64, DVec3, Vec3, f32, f32)], out: &mut [[f32; 4]; 16]) {
+        let mut near: Vec<(f64, DVec3, Vec3, f32, f32)> = extra.to_vec();
+        if on > 0.0 {
+            for s in self.fields.values() {
+                let FSlot::Ready(f) = s else { continue };
+                for (p, d) in &f.floods {
+                    let o = f.geo.center - cam + p.as_dvec3();
+                    let r = o.length();
+                    if r < FLOOD_REACH {
+                        // fading out toward the edge of the reach, so none pops in or out
+                        let fade = (((FLOOD_REACH - r) / 500.0) as f32).clamp(0.0, 1.0);
+                        near.push((r, o, *d, FLOOD_I * on * fade, FLOOD_COS));
+                    }
                 }
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (k, (r, o, d)) in near.iter().take(out.len() / 2).enumerate() {
-            // fading out toward the edge of the reach, so none pops in or out
-            let fade = (((FLOOD_REACH - r) / 500.0) as f32).clamp(0.0, 1.0);
-            out[2 * k] = [o.x as f32, o.y as f32, o.z as f32, FLOOD_I * on * fade];
-            out[2 * k + 1] = [d.x, d.y, d.z, FLOOD_COS];
+        for (k, (_, o, d, i, c)) in near.iter().filter(|x| x.3 > 0.0).take(out.len() / 2).enumerate() {
+            out[2 * k] = [o.x as f32, o.y as f32, o.z as f32, *i];
+            out[2 * k + 1] = [d.x, d.y, d.z, *c];
         }
     }
 

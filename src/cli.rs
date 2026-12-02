@@ -70,7 +70,7 @@ pub(crate) struct Args {
     /// --detail-view KIND,YAW,PITCH,DIST: the outside camera on the nearest
     /// of a kind (game/details.rs: 0 a lighthouse's lamp, 1 a stadium's
     /// pitch, 2 a junction with traffic signals), from YAW degrees off north,
-    /// PITCH up, DIST m
+    /// PITCH up, DIST m; with kind 1 every venue is lit after dark
     pub(crate) detail_view: Option<[f64; 4]>,
     /// --power-lines off|low|medium|high: power lines for this run (power.rs)
     pub(crate) power_lines: Option<graphics::Level>,
