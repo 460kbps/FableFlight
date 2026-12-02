@@ -1045,6 +1045,10 @@ fn city_glow(gq: vec2f, dens: f32, dcx: vec2f, dcy: vec2f, upn: vec3f) -> vec3f 
   if (t > 0.0) { col += glow_dots(gq, dens, J, u32(l0) + 1u) * t; }
   // A quarter of it as the warm light spilt on streets and walls between the points.
   col = col * 0.75 + vec3f(1.0, 0.62, 0.34) * dens * 0.25;
+  // The windows' share of it follows people's day (common.wgsl `life_home`),
+  // the street lamps' does not.
+  let home = life_home(0.0);
+  col *= 0.55 + 0.45 * min(home.x + 0.5 * home.y, 1.4);
   // From orbit (the start screen's globe) a pixel spans whole towns: their
   // average, as smooth as the Black Marble itself.
   let gk = globe_k();

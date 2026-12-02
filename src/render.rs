@@ -267,6 +267,10 @@ pub struct Globals {
     /// `farm_year`): the day of the farming year, how much the seasons
     /// show, the days the spring is late here, 1 when on
     pub fields: [f32; 4],
+    /// people's day, for the lit windows (common.wgsl `life_home` and the
+    /// others): the local hour at the camera, the day of the week (0 Monday),
+    /// 1 when on
+    pub life: [f32; 4],
 }
 
 /// vec4s of Globals.gust (common.wgsl GUST_*)

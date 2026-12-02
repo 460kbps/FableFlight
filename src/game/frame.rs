@@ -1392,6 +1392,12 @@ impl Game {
             wake: [[0.0; 4]; 4],
             gust: self.gust_globals(in_menu, cam, delta, dt),
             fields: if in_menu { [0.0; 4] } else { season::fields(geo::pos_to_lla(self.cam_pos).0.to_degrees(), self.doy, self.details_level() != graphics::Level::Off) },
+            life: if in_menu {
+                [0.0; 4]
+            } else {
+                let (wd, local) = calendar::weekday(self.doy, self.utc, clon.to_degrees());
+                [local as f32, wd as f32, 1.0, 0.0]
+            },
             pit_adapt: [dir.x as f32, dir.y as f32, dir.z as f32, if self.cam_mode == 1 && !self.crashed && !in_menu { self.head.adapt } else { 0.0 }],
         };
         if !in_menu {

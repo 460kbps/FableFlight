@@ -173,6 +173,11 @@ struct Globals {
   // tropics), the days the spring comes late here (and the autumn early),
   // 1 when on.
   fields: vec4f,
+  // People's day, for the lights in the windows (game/frame.rs, calendar.rs;
+  // `life_home` and the others below): the local hour at the camera (0..24),
+  // the day of the week (0 Monday .. 6 Sunday), 1 when on (0: every window
+  // as on an ordinary evening, as on the start screen).
+  life: vec4f,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;
@@ -262,6 +267,77 @@ fn ign(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.0671105
 fn hash1(p: f32) -> f32 { return fract(sin(p * 127.1) * 43758.5453); }
 fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
 fn hash3(p: vec3f) -> f32 { return fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453); }
+// ------------------------------------------------------------ people's day
+// The lit windows follow the day of the people behind them (Globals `life`):
+// homes through the evening, a few after midnight (more on Friday and
+// Saturday nights), the early risers' kitchens before work; shops while open
+// and their window displays into the evening, shut on Sundays; offices
+// through the working day, going dark a floor at a time after it, a few late
+// workers' and the cleaners' floors on into the evening, empty at weekends.
+// Shares are relative to an ordinary evening's (1 = what the facades drew
+// before the hour mattered), except where said. Each window has its own
+// threshold (a stable hash) that the share passes as the clock turns, so
+// windows switch on and off one by one and never flicker. The hours are made
+// up from everyday life, not from survey data; `dh` moves a building's clock
+// so that not every household keeps the same hours.
+fn bump(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return smoothstep(a, b, x) * (1.0 - smoothstep(c, d, x)); }
+// The local hour moved on by dh (0..24) and the day of the week then.
+fn life_clock(dh: f32) -> vec2f {
+  let t = G.life.x + dh;
+  let d = floor(t / 24.0);
+  return vec2f(t - d * 24.0, (G.life.y + d + 14.0) % 7.0);
+}
+// Homes: the evening's lights (x) and the early risers' (y).
+fn life_home(dh: f32) -> vec2f {
+  if (G.life.z < 0.5) { return vec2f(1.0, 0.0); }
+  let c = life_clock(dh);
+  let h = c.x;
+  // The evening runs past midnight: hours from the noon of the day it began.
+  let pm = h >= 12.0;
+  let t = select(h + 24.0, h, pm);
+  let ewd = select((c.y + 6.0) % 7.0, c.y, pm);
+  let late = ewd > 3.5 && ewd < 5.5;  // Friday and Saturday nights
+  let bed = select(22.0, 23.3, late);
+  var e = mix(0.22, 1.25, smoothstep(15.5, 19.5, t));
+  e = mix(e, select(0.14, 0.34, late), smoothstep(bed, bed + 3.0, t));
+  e = mix(e, 0.05, smoothstep(bed + 3.0, 29.5, t));
+  // Day again: a few lamps on in the dark of a winter's morning or afternoon.
+  e = mix(e, 0.22, smoothstep(31.5, 35.0, t));
+  let wkend = c.y > 4.5;
+  let m = select(0.6 * bump(h, 5.3, 6.6, 7.4, 8.7), 0.42 * bump(h, 6.8, 8.6, 9.6, 11.2), wkend);
+  return vec2f(e, m);
+}
+// Offices (and works): the share after hours (x, relative), and the share of
+// floors at work in the working day (y, absolute).
+fn life_office(dh: f32) -> vec2f {
+  if (G.life.z < 0.5) { return vec2f(1.0, 0.0); }
+  let c = life_clock(dh);
+  let h = c.x;
+  if (c.y > 4.5) {
+    // A few on a Saturday, the security lights.
+    return vec2f(0.22 + select(0.0, 0.5 * bump(h, 8.5, 10.0, 15.0, 17.5), c.y < 5.5), 0.0);
+  }
+  let fri = select(0.0, 0.8, c.y > 3.5);
+  let day = smoothstep(6.3, 8.7, h) * (1.0 - smoothstep(16.4 - fri, 19.6 - fri, h));
+  let late = bump(h, 16.0, 18.5, 20.3 - fri, 23.0 - fri);
+  return vec2f(0.22 + 1.3 * late, 0.92 * day);
+}
+// Shop fronts: the share lit (absolute; open, or their windows dressed). On
+// Sundays only some bakeries in the morning and the restaurants at night. (In
+// France shop window lights must be out from 1 to 7 am; elsewhere many stay
+// on, so a few here.)
+fn life_shop(dh: f32) -> f32 {
+  if (G.life.z < 0.5) { return 0.8; }
+  let c = life_clock(dh);
+  let h = c.x;
+  let sun = c.y > 5.5;
+  let open = select(bump(h, 7.3, 9.0, 19.0, 20.6), 0.3 * bump(h, 7.0, 8.0, 12.5, 13.5), sun);
+  let evening = select(0.45, 0.2, sun) * bump(h, 15.0, 17.0, 21.5, 23.8);
+  return max(0.92 * open, 0.1 + evening);
+}
+// A window whose own threshold is u (0..1) with a share p of windows lit: on
+// or off, easing over the couple of minutes the share takes to pass it.
+fn life_switch(p: f32, u: f32) -> f32 { return clamp((u - 1.0 + p) * 300.0 + 0.5, 0.0, 1.0); }
 fn remap(v: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return c + (v - a) / (b - a) * (d - c); }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 // The sky and bounce light in the colour being shaded, set by the lighting
