@@ -15,8 +15,11 @@
 //! tanker (about 183 x 32 m, the "MR" size), a Supramax bulk carrier (about
 //! 190 x 32 m, four deck cranes), a ro-pax ferry (about 175 x 28 m), a
 //! double-ended car ferry (about 60 x 15 m, scaled per route), an 11 m
-//! cruising sloop (mast some 15 m above the water), a 10 m motor cruiser and
-//! a 6 m open runabout. They are generic, after no particular ship.
+//! cruising sloop (mast some 15 m above the water, a fin keel drawing about
+//! 1.9 m), a 10 m flybridge motor cruiser and a 6 m centre-console runabout
+//! with an outboard. The small craft have open cockpits sunk into their
+//! decks, raked stems and glossy gelcoat hulls. They are generic, after no
+//! particular boat or ship.
 
 use crate::render::MeshVertex;
 use glam::Vec3;
@@ -24,6 +27,8 @@ use glam::Vec3;
 /// inst.wgsl `boat_surface` materials (vertex colour alpha).
 pub mod mat {
     pub const HULL: f32 = 2.50;
+    /// a small craft's glossy gelcoat (the hull's colour per instance)
+    pub const GRP: f32 = 2.52;
     pub const BOTTOM: f32 = 2.55;
     pub const PAINT: f32 = 2.60;
     pub const WINDOWS: f32 = 2.62;
@@ -50,6 +55,10 @@ const GREY_DECK: [f32; 3] = [0.12, 0.12, 0.11];
 const ORANGE: [f32; 3] = [0.75, 0.2, 0.02];
 const YELLOW: [f32; 3] = [0.6, 0.42, 0.03];
 const TEAK: [f32; 3] = [0.32, 0.17, 0.07];
+/// A cockpit's insides: off-white gelcoat whatever the hull's colour.
+const GELCOAT: [f32; 3] = [0.58, 0.58, 0.55];
+/// A yacht's moulded non-skid deck.
+const NONSKID: [f32; 3] = [0.5, 0.5, 0.47];
 const METAL: [f32; 3] = [0.6, 0.6, 0.62];
 
 fn c(rgb: [f32; 3], m: f32) -> [f32; 4] {
@@ -201,6 +210,45 @@ impl Mb {
         self.grid(&rows, &[(0, 4, col)], false);
     }
 
+    /// A thin fin (a keel, a rudder) on the centreline: its root chord
+    /// `root` long from `a` aft, its tip chord `tip` from `b`, `t` thick.
+    pub fn fin(&mut self, a: Vec3, root: f32, b: Vec3, tip: f32, t: f32, col: [f32; 4]) {
+        let h = 0.5 * t;
+        let (r0, r1, t0, t1) = (a, a + Vec3::Z * root, b, b + Vec3::Z * tip);
+        // (Sides tapered to a blade at the leading and trailing edges.)
+        for s in [-1.0f32, 1.0] {
+            let o = Vec3::X * s * h;
+            let (rm, tm) = ((r0 + r1) * 0.5 + o, (t0 + t1) * 0.5 + o * 0.6);
+            let q = [[r0, rm, tm, t0], [rm, r1, t1, tm]];
+            for f in q {
+                if s > 0.0 { self.poly(&f, col) } else { self.poly(&[f[0], f[3], f[2], f[1]], col) }
+            }
+        }
+    }
+
+    /// A ring (a wheel) upright across the boat, round `ctr`.
+    pub fn ring(&mut self, ctr: Vec3, r: f32, n: usize, t: f32, col: [f32; 4]) {
+        let p = |k: usize| {
+            let a = k as f32 / n as f32 * std::f32::consts::TAU;
+            ctr + Vec3::new(a.cos() * r, a.sin() * r, 0.0)
+        };
+        for k in 0..n {
+            self.beam(p(k), p(k + 1), t, t, col);
+        }
+        self.beam(p(0), p(n / 2), t * 0.7, t * 0.7, col);
+    }
+
+    /// Stanchions at the points and a rail along their tops, `h` high.
+    pub fn rail(&mut self, pts: &[Vec3], h: f32, t: f32, col: [f32; 4]) {
+        for (k, p) in pts.iter().enumerate() {
+            self.beam(*p, *p + Vec3::Y * h, t, t, col);
+            if k > 0 {
+                self.beam(pts[k - 1] + Vec3::Y * h, *p + Vec3::Y * h, t, t, col);
+                self.beam(pts[k - 1] + Vec3::Y * 0.5 * h, *p + Vec3::Y * 0.5 * h, t * 0.6, t * 0.6, col);
+            }
+        }
+    }
+
     pub fn finish(self) -> MeshData {
         (self.v, self.i)
     }
@@ -227,18 +275,79 @@ pub struct Hull {
     pub double: bool,
     pub deck: [f32; 4],
     pub bottom: [f32; 3],
+    /// the deck's plan at the bow: the taper's exponent (2.2 a full ship's
+    /// bow, 1.4 a yacht's fine one)
+    pub entry: f32,
+    /// the stem's overhang, a share of the length: the waterline starts
+    /// this far aft of the stem head (0 a plumb stem)
+    pub rake: f32,
+    /// an open cockpit sunk into the deck (small craft)
+    pub well: Option<Well>,
 }
+
+#[derive(Clone, Copy)]
+/// A cockpit well from `u0` to `u1` (shares of the length from the bow), its
+/// coamings `rim` wide inside the deck edge, its sole `depth` under the
+/// deck's lowest point over it.
+pub struct Well {
+    pub u0: f32,
+    pub u1: f32,
+    pub rim: f32,
+    pub depth: f32,
+    pub sole: [f32; 4],
+}
+
+/// A small craft's deckhouse (a coachroof, a saloon, a console): its side
+/// profile a trapezoid (the front raked from `zf0` at the foot to `zf1` at
+/// the top, the back from `za0` to `za1`), its sides falling in from `hw0`
+/// to `hw1`.
+pub struct Cabin {
+    pub hw0: f32,
+    pub hw1: f32,
+    pub y0: f32,
+    pub y1: f32,
+    pub zf0: f32,
+    pub zf1: f32,
+    pub za0: f32,
+    pub za1: f32,
+}
+
+impl Cabin {
+    pub fn build(&self, m: &mut Mb, sides: [f32; 4], front: [f32; 4], top: [f32; 4]) {
+        let (fl, fr) = (Vec3::new(-self.hw0, self.y0, self.zf0), Vec3::new(self.hw0, self.y0, self.zf0));
+        let (al, ar) = (Vec3::new(-self.hw0, self.y0, self.za0), Vec3::new(self.hw0, self.y0, self.za0));
+        let (tfl, tfr) = (Vec3::new(-self.hw1, self.y1, self.zf1), Vec3::new(self.hw1, self.y1, self.zf1));
+        let (tal, tar) = (Vec3::new(-self.hw1, self.y1, self.za1), Vec3::new(self.hw1, self.y1, self.za1));
+        m.poly(&[fr, fl, tfl, tfr], front);
+        m.poly(&[al, ar, tar, tal], sides);
+        m.poly(&[tfl, tal, tar, tfr], top);
+        m.poly(&[fr, tfr, tar, ar], sides);
+        m.poly(&[fl, al, tal, tfl], sides);
+    }
+
+    /// A window on the side `s` (+1 starboard), between two heights and
+    /// two stations, just proud of the wall.
+    #[allow(clippy::too_many_arguments)]
+    pub fn window(&self, m: &mut Mb, s: f32, y0: f32, y1: f32, z0: f32, z1: f32, col: [f32; 4]) {
+        let x = |y: f32| s * (self.hw0 + (self.hw1 - self.hw0) * (y - self.y0) / (self.y1 - self.y0) + 0.012);
+        let p = [Vec3::new(x(y0), y0, z0), Vec3::new(x(y1), y1, z0), Vec3::new(x(y1), y1, z1), Vec3::new(x(y0), y0, z1)];
+        if s > 0.0 { m.poly(&p, col) } else { m.poly(&[p[3], p[2], p[1], p[0]], col) }
+    }
+}
+
+/// A ship's hull, its defaults.
+const SHIP: Hull = Hull { len: 0.0, beam: 0.0, draft: 0.0, free: 0.0, sheer: (0.0, 0.0), bow: 0.2, stern: 0.88, transom: 0.85, vee: 0.0, flare: 0.2, double: false, deck: [0.0; 4], bottom: ANTIFOUL, entry: 2.2, rake: 0.0, well: None };
 
 impl Hull {
     fn half(&self, u: f32) -> f32 {
         let hb = 0.5 * self.beam;
         if u < self.bow {
             let t = u / self.bow;
-            hb * (1.0 - (1.0 - t).powf(2.2)).max(0.015)
+            hb * (1.0 - (1.0 - t).powf(self.entry)).max(if self.double { 0.45 } else { 0.015 })
         } else if u > self.stern {
             let t = (u - self.stern) / (1.0 - self.stern);
             if self.double {
-                hb * (1.0 - t.powf(2.2)).max(0.015)
+                hb * (1.0 - t.powf(2.2)).max(0.45)
             } else {
                 hb * (1.0 - (1.0 - self.transom) * t * t)
             }
@@ -271,59 +380,155 @@ impl Hull {
         // The waterline is finer than the deck at the ends (flare).
         let fl = self.flare * (1.0 - (end / self.bow.max(0.01)).min(1.0));
         let hw = hb * (1.0 - fl);
-        // The stem and the stern rise from the keel.
-        let t = self.draft * (end / 0.06).min(1.0).powf(0.5) * if !self.double && u > 0.92 { 1.0 - (u - 0.92) / 0.08 * 0.75 } else { 1.0 };
+        // The stem and the stern rise from the keel (the forefoot rounded
+        // up to where the stem's overhang meets the water).
+        let fore = ((end - self.rake) / 0.06).max(0.0).min(1.0).powf(0.5);
+        let t = self.draft * fore * if !self.double && u > 0.92 { 1.0 - (u - 0.92) / 0.08 * 0.75 } else { 1.0 };
         let t = t.max(0.05);
         let z = self.z(u);
         let top = self.height(u);
-        vec![
+        let boot = (0.06 * self.free).clamp(0.12, 0.6);
+        let mut pts = vec![
             Vec3::new(0.0, -t, z),
             Vec3::new(hw * 0.55, -t + t * self.vee * 0.55, z),
             Vec3::new(hw * 0.97, -t * (0.42 - 0.25 * self.vee).max(0.12), z),
             Vec3::new(hw, -0.02, z),
-            Vec3::new(hw + (hb - hw) * 0.12, (0.06 * self.free).clamp(0.12, 0.6), z),
-            Vec3::new(hw + (hb - hw) * 0.12, (0.06 * self.free).clamp(0.12, 0.6), z),
+            Vec3::new(hw + (hb - hw) * 0.12, boot, z),
+            Vec3::new(hw + (hb - hw) * 0.12, boot, z),
             Vec3::new(hb, top, z),
-        ]
+        ];
+        if !self.double && self.rake > 0.0 && end < self.rake {
+            // The raked stem: under its line from the stem head down to the
+            // waterline, the section closes onto the centreline (the bow
+            // flares out from the stem above it).
+            let k = end / self.rake;
+            let ys = top * (1.0 - k).powf(1.3) + (-0.05) * k;
+            for p in pts.iter_mut().take(6) {
+                if p.y < ys {
+                    *p = Vec3::new(0.0, ys, z);
+                }
+            }
+        }
+        pts
     }
 
-    /// Lofts the hull: both sides, the transom, the deck.
+    /// A band along both sides, `d0` to `d1` under the deck edge from `u0`
+    /// to `u1` (a boot stripe, a row of hull windows), just proud of the hull.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stripe(&self, m: &mut Mb, u0: f32, u1: f32, d0: f32, d1: f32, col: [f32; 4]) {
+        let n = 24;
+        let mut rows = Vec::new();
+        for k in 0..=n {
+            let u = u0 + (u1 - u0) * k as f32 / n as f32;
+            let sec = self.section(u);
+            let (lo, hi) = (sec[5], sec[6]);
+            let at = |d: f32| {
+                let t = ((hi.y - d - lo.y) / (hi.y - lo.y).max(1e-3)).clamp(0.0, 1.0);
+                let p = lo.lerp(hi, t);
+                Vec3::new(p.x + 0.012, p.y, p.z)
+            };
+            rows.push(vec![at(d0), at(d1)]);
+        }
+        m.grid(&rows, &[(0, 1, col)], false);
+        let port: Vec<Vec<Vec3>> = rows.iter().map(|r| r.iter().rev().map(|p| Vec3::new(-p.x, p.y, p.z)).collect()).collect();
+        m.grid(&port, &[(0, 1, col)], false);
+    }
+
+    /// Lofts the hull: both sides, the transom, the deck (and the cockpit
+    /// well sunk into it).
     pub fn build(&self, m: &mut Mb, stations: usize, hull_col: [f32; 4]) {
-        let us: Vec<f32> = (0..=stations)
+        let mut us: Vec<f32> = (0..=stations)
             .map(|i| {
                 let t = i as f32 / stations as f32;
                 // (More stations at the ends, where the shape changes.)
                 0.5 - 0.5 * (std::f32::consts::PI * t).cos()
             })
             .collect();
+        if let Some(w) = &self.well {
+            // (Stations at the well's ends, so its walls fall on them.)
+            for e in [w.u0, w.u1] {
+                if !us.iter().any(|&u| (u - e).abs() < 1e-4) {
+                    us.push(e);
+                }
+            }
+            us.sort_by(f32::total_cmp);
+        }
         let rows: Vec<Vec<Vec3>> = us.iter().map(|&u| self.section(u)).collect();
         let bands = [(0usize, 3usize, c(self.bottom, mat::BOTTOM)), (3, 4, c(BOOT, mat::BOTTOM)), (5, 6, hull_col)];
         // (Rows run aft, points up the section: flipped, the normals face out.)
         m.grid(&rows, &bands, true);
         let mirror: Vec<Vec<Vec3>> = rows.iter().map(|r| r.iter().map(|p| Vec3::new(-p.x, p.y, p.z)).collect()).collect();
         m.grid(&mirror, &bands, false);
-        // Deck: between the two deck edges.
-        let deck: Vec<Vec<Vec3>> = us.iter().map(|&u| {
-            let e = self.edge(u);
-            vec![Vec3::new(-e.x, e.y, e.z), Vec3::new(0.0, e.y + 0.004 * self.beam, e.z), e]
-        }).collect();
-        m.grid(&deck, &[(0, 2, self.deck)], false);
-        if !self.double {
-            // The transom.
-            let s = rows.last().unwrap();
+        // Deck: between the two deck edges (ahead of and abaft the well).
+        let camber = 0.004 * self.beam;
+        let deck_rows = |sel: &dyn Fn(f32) -> bool| -> Vec<Vec<Vec3>> {
+            us.iter().filter(|&&u| sel(u)).map(|&u| {
+                let e = self.edge(u);
+                vec![Vec3::new(-e.x, e.y, e.z), Vec3::new(0.0, e.y + camber, e.z), e]
+            }).collect()
+        };
+        match &self.well {
+            None => m.grid(&deck_rows(&|_| true), &[(0, 2, self.deck)], false),
+            Some(w) => {
+                let fore = deck_rows(&|u| u <= w.u0 + 1e-4);
+                let aft = deck_rows(&|u| u >= w.u1 - 1e-4);
+                for part in [fore, aft] {
+                    if part.len() > 1 {
+                        m.grid(&part, &[(0, 2, self.deck)], false);
+                    }
+                }
+                let inside: Vec<f32> = us.iter().copied().filter(|&u| u >= w.u0 - 1e-4 && u <= w.u1 + 1e-4).collect();
+                let low = inside.iter().map(|&u| self.height(u)).fold(f32::MAX, f32::min);
+                let ys = low - w.depth;
+                let inner = |u: f32| (self.half(u) - w.rim).max(0.05);
+                // Side decks and coamings, each side; the well's sides; its sole.
+                let mut side_deck = Vec::new();
+                let mut wall = Vec::new();
+                let mut sole = Vec::new();
+                for &u in &inside {
+                    let e = self.edge(u);
+                    let xi = inner(u);
+                    side_deck.push(vec![Vec3::new(xi, e.y, e.z), e]);
+                    wall.push(vec![Vec3::new(xi, ys, e.z), Vec3::new(xi, e.y, e.z)]);
+                    sole.push(vec![Vec3::new(-xi, ys, e.z), Vec3::new(xi, ys, e.z)]);
+                }
+                let flip = |rows: &[Vec<Vec3>]| -> Vec<Vec<Vec3>> { rows.iter().map(|r| r.iter().rev().map(|p| Vec3::new(-p.x, p.y, p.z)).collect()).collect() };
+                m.grid(&side_deck, &[(0, 1, self.deck)], false);
+                m.grid(&flip(&side_deck), &[(0, 1, self.deck)], false);
+                m.grid(&wall, &[(0, 1, c(GELCOAT, mat::PAINT))], false);
+                m.grid(&flip(&wall), &[(0, 1, c(GELCOAT, mat::PAINT))], false);
+                m.grid(&sole, &[(0, 1, w.sole)], false);
+                // The well's fore and aft ends.
+                let (a, b) = (w.u0, w.u1);
+                let (xa, xb) = (inner(a), inner(b));
+                let (za, zb) = (self.z(a), self.z(b));
+                let (ha, hb) = (self.height(a), self.height(b));
+                let col = c(GELCOAT, mat::PAINT);
+                m.poly(&[Vec3::new(-xa, ys, za), Vec3::new(xa, ys, za), Vec3::new(xa, ha, za), Vec3::new(-xa, ha, za)], col);
+                m.poly(&[Vec3::new(xb, ys, zb), Vec3::new(-xb, ys, zb), Vec3::new(-xb, hb, zb), Vec3::new(xb, hb, zb)], col);
+            }
+        }
+        // The transom (the blunt ends of a double-ender).
+        let ends: &[(usize, f32)] = if self.double { &[(0, -1.0), (rows.len() - 1, 1.0)] } else { &[(rows.len() - 1, 1.0)] };
+        for &(r, dir) in ends {
+            let s = &rows[r];
             let mut ring: Vec<Vec3> = s.iter().rev().copied().collect();
             ring.extend(s.iter().skip(1).map(|p| Vec3::new(-p.x, p.y, p.z)));
             let z = s[0].z;
             // (Fanned from the middle at the boot-top: the outline is not convex.)
             let ctr = Vec3::new(0.0, 0.3 * self.free, z);
             let b = m.v.len() as u32;
-            m.vert(ctr, Vec3::Z, hull_col);
+            m.vert(ctr, Vec3::Z * dir, hull_col);
             for p in &ring {
-                m.vert(*p, Vec3::Z, hull_col);
+                m.vert(*p, Vec3::Z * dir, hull_col);
             }
             let n = ring.len() as u32;
             for k in 0..n {
-                m.i.extend([b, b + 1 + (k + 1) % n, b + 1 + k]);
+                if dir > 0.0 {
+                    m.i.extend([b, b + 1 + (k + 1) % n, b + 1 + k]);
+                } else {
+                    m.i.extend([b, b + 1 + k, b + 1 + (k + 1) % n]);
+                }
             }
         }
     }
@@ -371,7 +576,7 @@ fn bridge_top(m: &mut Mb, house: f32, half: f32, z0: f32, z1: f32, y: f32, mast:
 // -------------------------------------------------------------- the types
 
 fn container_ship(far: bool) -> MeshData {
-    let h = Hull { len: 200.0, beam: 32.2, draft: 11.0, free: 8.0, sheer: (3.5, 1.0), bow: 0.22, stern: 0.86, transom: 0.85, vee: 0.0, flare: 0.25, double: false, deck: c(GREY_DECK, mat::DECK), bottom: ANTIFOUL };
+    let h = Hull { len: 200.0, beam: 32.2, draft: 11.0, free: 8.0, sheer: (3.5, 1.0), bow: 0.22, stern: 0.86, transom: 0.85, vee: 0.0, flare: 0.25, double: false, deck: c(GREY_DECK, mat::DECK), bottom: ANTIFOUL, rake: 0.03, ..SHIP };
     let mut m = Mb::default();
     h.build(&mut m, if far { 12 } else { 40 }, c([1.0; 3], mat::HULL));
     // Accommodation aft (a fifth of the way from the stern), bridge on top.
@@ -388,7 +593,9 @@ fn container_ship(far: bool) -> MeshData {
         let z0 = k as f32 * 12.5;
         // (Four to six tiers, fewer up the bow where the deck is narrower.)
         let tiers = if k < -5 { 3 } else { 4 + ((k * 7 + 3).rem_euclid(3)) as i32 };
-        let rows = if k < -5 { 8 } else { 12 };
+        // (As many rows across as the deck takes at the bay's forward end.)
+        let room = h.half((z0 / h.len + 0.5).max(0.0)) - 0.8;
+        let rows = ((room / 2.44) as i32 * 2).clamp(2, 12);
         let w = rows as f32 * 2.44 * 0.5;
         let y = 4.0 * 2.59;
         m.cuboid(Vec3::new(-w - 0.3, y - 1.8, z0 - 0.2), Vec3::new(w + 0.3, y, z0 + 12.4), c(GREY_DECK, mat::PAINT));
@@ -402,7 +609,10 @@ fn container_ship(far: bool) -> MeshData {
     for k in 6..8 {
         let z0 = k as f32 * 12.5;
         let y = 4.0 * 2.59;
-        m.cuboid(Vec3::new(-14.6, y, z0), Vec3::new(14.6, y + 3.0 * 2.59, z0 + 12.19), c([1.0; 3], mat::BOXES));
+        // (Narrower over the stern's run aft.)
+        let room = h.half(((z0 + 12.19) / h.len + 0.5).min(1.0)) - 0.3;
+        let w = ((room / 2.44) as i32 * 2).clamp(2, 12) as f32 * 1.22;
+        m.cuboid(Vec3::new(-w, y, z0), Vec3::new(w, y + 3.0 * 2.59, z0 + 12.19), c([1.0; 3], mat::BOXES));
     }
     if !far {
         // Forecastle breakwater and the anchors' hawse pipes.
@@ -416,7 +626,7 @@ fn container_ship(far: bool) -> MeshData {
 }
 
 fn tanker(far: bool) -> MeshData {
-    let h = Hull { len: 183.0, beam: 32.2, draft: 11.5, free: 6.5, sheer: (3.0, 0.8), bow: 0.18, stern: 0.88, transom: 0.85, vee: 0.0, flare: 0.2, double: false, deck: c(GREEN_DECK, mat::DECK), bottom: ANTIFOUL };
+    let h = Hull { len: 183.0, beam: 32.2, draft: 11.5, free: 6.5, sheer: (3.0, 0.8), bow: 0.18, stern: 0.88, transom: 0.85, vee: 0.0, flare: 0.2, double: false, deck: c(GREEN_DECK, mat::DECK), bottom: ANTIFOUL, rake: 0.02, ..SHIP };
     let mut m = Mb::default();
     h.build(&mut m, if far { 12 } else { 40 }, c([1.0; 3], mat::HULL));
     let (za, zb) = (64.0, 78.0);
@@ -450,7 +660,7 @@ fn tanker(far: bool) -> MeshData {
 }
 
 fn bulker(far: bool) -> MeshData {
-    let h = Hull { len: 190.0, beam: 32.2, draft: 12.0, free: 6.5, sheer: (3.5, 0.8), bow: 0.18, stern: 0.88, transom: 0.85, vee: 0.0, flare: 0.2, double: false, deck: c(RED_DECK, mat::DECK), bottom: ANTIFOUL };
+    let h = Hull { len: 190.0, beam: 32.2, draft: 12.0, free: 6.5, sheer: (3.5, 0.8), bow: 0.18, stern: 0.88, transom: 0.85, vee: 0.0, flare: 0.2, double: false, deck: c(RED_DECK, mat::DECK), bottom: ANTIFOUL, rake: 0.02, ..SHIP };
     let mut m = Mb::default();
     h.build(&mut m, if far { 12 } else { 40 }, c([1.0; 3], mat::HULL));
     let (za, zb) = (66.0, 80.0);
@@ -480,7 +690,7 @@ fn bulker(far: bool) -> MeshData {
 }
 
 fn ropax(far: bool) -> MeshData {
-    let h = Hull { len: 175.0, beam: 28.0, draft: 6.5, free: 9.5, sheer: (2.5, 0.0), bow: 0.22, stern: 0.9, transom: 0.95, vee: 0.1, flare: 0.25, double: false, deck: c(GREY_DECK, mat::DECK), bottom: ANTIFOUL };
+    let h = Hull { len: 175.0, beam: 28.0, draft: 6.5, free: 9.5, sheer: (2.5, 0.0), bow: 0.22, stern: 0.9, transom: 0.95, vee: 0.1, flare: 0.25, double: false, deck: c(GREY_DECK, mat::DECK), bottom: ANTIFOUL, rake: 0.035, ..SHIP };
     let mut m = Mb::default();
     h.build(&mut m, if far { 12 } else { 40 }, c([1.0; 3], mat::HULL));
     // Superstructure: the vehicle decks closed in (painted like the hull
@@ -514,61 +724,119 @@ fn ropax(far: bool) -> MeshData {
 }
 
 fn small_ferry(far: bool) -> MeshData {
-    // Double-ended: the same at both ends, a wheelhouse amidships on a
-    // bridge over the car deck, passenger cabins along both sides.
-    let h = Hull { len: 60.0, beam: 15.0, draft: 2.8, free: 2.4, sheer: (0.6, 0.6), bow: 0.2, stern: 0.8, transom: 1.0, vee: 0.1, flare: 0.2, double: true, deck: c(GREY_DECK, mat::DECK), bottom: ANTIFOUL };
+    // Double-ended, the same at both ends: blunt ends where the ramps come
+    // down, the car deck open fore and aft, passenger rooms along both
+    // sides under the upper deck, a lounge on it and the wheelhouse on top.
+    let h = Hull { len: 60.0, beam: 15.0, draft: 2.8, free: 2.4, sheer: (0.6, 0.6), bow: 0.2, stern: 0.8, transom: 1.0, vee: 0.1, flare: 0.2, double: true, deck: c(GREY_DECK, mat::DECK), bottom: ANTIFOUL, ..SHIP };
     let mut m = Mb::default();
     h.build(&mut m, if far { 10 } else { 30 }, c([1.0; 3], mat::HULL));
     let y0 = h.free;
     for s in [-1.0f32, 1.0] {
         m.cuboid(Vec3::new(s * 7.4 - if s > 0.0 { 2.6 } else { 0.0 }, y0, -18.0), Vec3::new(s * 7.4 + if s < 0.0 { 2.6 } else { 0.0 }, y0 + 5.2, 18.0), c(WHITE, mat::GLAZING));
-        // Bulwarks along the car deck ends.
-        m.cuboid(Vec3::new(s * 7.0 - 0.15, y0, -27.0), Vec3::new(s * 7.0 + 0.15, y0 + 1.1, -18.0), c(WHITE, mat::PAINT));
-        m.cuboid(Vec3::new(s * 7.0 - 0.15, y0, 18.0), Vec3::new(s * 7.0 + 0.15, y0 + 1.1, 27.0), c(WHITE, mat::PAINT));
     }
-    // The upper deck across, the wheelhouse on it.
+    // The upper deck across, the lounge on it, the wheelhouse on top.
     m.cuboid(Vec3::new(-7.6, y0 + 5.2, -16.0), Vec3::new(7.6, y0 + 5.6, 16.0), c(WHITE, mat::PAINT));
-    m.cuboid(Vec3::new(-3.0, y0 + 5.6, -3.5), Vec3::new(3.0, y0 + 8.4, 3.5), c(WHITE, mat::GLAZING));
-    m.cuboid(Vec3::new(-3.2, y0 + 8.4, -3.7), Vec3::new(3.2, y0 + 8.7, 3.7), c(WHITE, mat::PAINT));
-    m.block(Vec3::new(-0.9, y0 + 8.7, -1.2), Vec3::new(0.9, y0 + 11.5, 1.2), 0.1, 0.2, c([1.0; 3], mat::FUNNEL));
+    m.block(Vec3::new(-6.2, y0 + 5.6, -11.0), Vec3::new(6.2, y0 + 8.4, 11.0), 0.0, 0.8, c(WHITE, mat::GLAZING));
+    m.cuboid(Vec3::new(-6.4, y0 + 8.4, -10.4), Vec3::new(6.4, y0 + 8.7, 10.4), c(WHITE, mat::PAINT));
+    m.cuboid(Vec3::new(-4.5, y0 + 8.7, -2.4), Vec3::new(4.5, y0 + 11.1, 2.4), c(WHITE, mat::GLAZING));
+    m.cuboid(Vec3::new(-4.7, y0 + 11.1, -2.6), Vec3::new(4.7, y0 + 11.4, 2.6), c(WHITE, mat::PAINT));
+    for s in [-1.0f32, 1.0] {
+        m.block(Vec3::new(s * 5.0 - 0.7, y0 + 8.7, 3.2), Vec3::new(s * 5.0 + 0.7, y0 + 12.0, 5.2), 0.08, 0.15, c([1.0; 3], mat::FUNNEL));
+        m.cuboid(Vec3::new(s * 5.0 - 0.55, y0 + 12.0, 3.4), Vec3::new(s * 5.0 + 0.55, y0 + 12.3, 5.0), c([0.02; 3], mat::BLACK));
+    }
+    m.beam(Vec3::new(0.0, y0 + 11.4, 0.0), Vec3::new(0.0, y0 + 14.0, 0.0), 0.25, 0.25, c(WHITE, mat::PAINT));
+    // The ramps raised at both ends.
+    for s in [-1.0f32, 1.0] {
+        let z = s * 0.5 * h.len;
+        let e = h.edge(0.0);
+        m.block(Vec3::new(-e.x + 0.2, e.y, z - 0.3), Vec3::new(e.x - 0.2, e.y + 2.6, z + 0.3), 0.0, 0.0, c(YELLOW, mat::PAINT));
+    }
     if !far {
-        // Lane markings on the car deck: a few cars and a lorry parked.
+        // Bulwarks along the open car deck, fore and aft.
+        for (u0, u1) in [(0.0f32, 0.2f32), (0.8, 1.0)] {
+            let pts: Vec<Vec3> = (0..=6).map(|k| h.edge(u0 + (u1 - u0) * k as f32 / 6.0)).collect();
+            for s in [-1.0f32, 1.0] {
+                for w in pts.windows(2) {
+                    let (a, b) = (Vec3::new(s * (w[0].x - 0.15), w[0].y + 0.55, w[0].z), Vec3::new(s * (w[1].x - 0.15), w[1].y + 0.55, w[1].z));
+                    m.beam(a, b, 0.25, 1.1, c(WHITE, mat::PAINT));
+                }
+            }
+        }
+        // Liferaft canisters along the upper deck, a few cars and a lorry parked.
+        for s in [-1.0f32, 1.0] {
+            for z in [-14.0f32, -12.6, 12.6, 14.0] {
+                m.cylinder(Vec3::new(s * 6.9, y0 + 5.6, z), 0.35, 0.35, 1.2, 8, c(WHITE, mat::PAINT));
+            }
+        }
         for (x, z, l, w, hh, col) in [(-3.4f32, -14.0f32, 4.6f32, 1.8f32, 1.45f32, [0.3, 0.02, 0.02]), (-3.4, -8.5, 4.4, 1.8, 1.45, [0.5, 0.5, 0.5]), (0.0, -12.0, 10.0, 2.5, 3.4, [0.55, 0.55, 0.52]), (3.4, -14.5, 4.2, 1.8, 1.5, [0.02, 0.05, 0.15]), (3.4, 10.5, 4.6, 1.8, 1.45, [0.04, 0.04, 0.04]), (-3.4, 12.0, 4.4, 1.8, 1.5, [0.6, 0.6, 0.58])] {
             m.block(Vec3::new(x - 0.5 * w, y0, z - 0.5 * l), Vec3::new(x + 0.5 * w, y0 + hh, z + 0.5 * l), 0.1, 0.4, c(col, mat::PAINT));
-        }
-        // Ramps up at both ends.
-        for s in [-1.0f32, 1.0] {
-            m.cuboid(Vec3::new(-4.5, y0 + 0.2, s * 29.5 - 0.6), Vec3::new(4.5, y0 + 1.4, s * 29.5 + 0.6), c(YELLOW, mat::PAINT));
         }
     }
     m.finish()
 }
 
-/// The sloop's hull, deck, coachroof, mast and boom; the sails apart.
-pub const SLOOP_MAST: [f32; 2] = [1.55, -1.3]; // deck height, z of the mast
-pub const SLOOP_TACK: [f32; 3] = [0.0, 1.1, -5.2]; // the jib's tack (forestay at the stem head)
+/// The sloop's hull, deck, coachroof, cockpit, keel, mast and rigging; the
+/// sails (and the boom) apart.
+pub const SLOOP_MAST: [f32; 2] = [1.55, -1.3]; // the mast's foot (on the coachroof), its z
+pub const SLOOP_TACK: [f32; 3] = [0.0, 1.42, -5.2]; // the jib's tack (forestay at the stem head)
 fn sloop(far: bool) -> MeshData {
-    let h = Hull { len: 11.0, beam: 3.7, draft: 0.55, free: 1.15, sheer: (0.3, 0.1), bow: 0.45, stern: 0.75, transom: 0.8, vee: 0.35, flare: 0.1, double: false, deck: c([0.55, 0.55, 0.52], mat::DECK), bottom: [0.03, 0.04, 0.12] };
+    let navy = [0.03, 0.04, 0.12];
+    let well = Well { u0: 0.67, u1: 0.94, rim: 0.42, depth: 0.42, sole: c(TEAK, mat::TEAK) };
+    let h = Hull { len: 11.0, beam: 3.7, draft: 0.55, free: 1.15, sheer: (0.3, 0.1), bow: 0.5, stern: 0.72, transom: 0.78, vee: 0.35, flare: 0.12, deck: c(NONSKID, mat::DECK), bottom: navy, entry: 1.45, rake: 0.08, well: Some(well), ..SHIP };
     let mut m = Mb::default();
-    h.build(&mut m, if far { 8 } else { 24 }, c([1.0; 3], mat::HULL));
+    h.build(&mut m, if far { 10 } else { 28 }, c([1.0; 3], mat::GRP));
     let [yd, zm] = SLOOP_MAST;
-    // Coachroof with its windows, the cockpit aft of it.
-    m.block(Vec3::new(-1.2, yd - 0.2, -2.4), Vec3::new(1.2, yd + 0.42, 1.2), 0.15, 0.3, c(WHITE, mat::PAINT));
+    let zc = h.z(0.67);
+    // The coachroof: a raked front, tumbled-in sides, the companionway aft
+    // onto the cockpit.
+    let y0 = h.free - 0.05;
+    let roof = Cabin { hw0: 1.12, hw1: 0.96, y0, y1: yd + 0.02, zf0: -2.9, zf1: -2.35, za0: zc, za1: zc };
+    roof.build(&mut m, c(WHITE, mat::PAINT), c(WHITE, mat::PAINT), c(NONSKID, mat::DECK));
+    // The keel (a fin and its bulb) and the spade rudder, seen when she heels.
+    m.fin(Vec3::new(0.0, -0.35, -0.95), 1.6, Vec3::new(0.0, -1.65, -0.45), 1.0, 0.24, c(navy, mat::BOTTOM));
+    m.fin(Vec3::new(0.0, -0.1, 4.05), 0.55, Vec3::new(0.0, -1.35, 4.2), 0.35, 0.08, c(navy, mat::BOTTOM));
     if !far {
+        m.beam(Vec3::new(0.0, -1.75, -0.95), Vec3::new(0.0, -1.75, 0.75), 0.36, 0.3, c(navy, mat::BOTTOM));
+        // Long ports along the coachroof, the hull's portlights, the
+        // companionway's hatch.
         for s in [-1.0f32, 1.0] {
-            m.poly(&[Vec3::new(s * 1.06, yd + 0.12, -1.6), Vec3::new(s * 1.06, yd + 0.12, 0.5), Vec3::new(s * 1.06, yd + 0.3, 0.3), Vec3::new(s * 1.06, yd + 0.3, -1.4)], c([0.02; 3], mat::GLASS));
+            roof.window(&mut m, s, y0 + 0.2, y0 + 0.36, -1.9, 0.9, c([0.02; 3], mat::GLASS));
         }
-        m.cuboid(Vec3::new(-1.0, yd - 0.45, 1.2), Vec3::new(1.0, yd - 0.1, 4.6), c(TEAK, mat::TEAK));
-        // The keel and the rudder (seen when she heels).
-        m.block(Vec3::new(-0.12, -1.9, -0.9), Vec3::new(0.12, -0.3, 0.6), 0.0, 0.0, c([0.03, 0.04, 0.12], mat::BOTTOM));
-        m.block(Vec3::new(-0.06, -1.3, 4.2), Vec3::new(0.06, -0.1, 4.8), 0.0, 0.0, c([0.03, 0.04, 0.12], mat::BOTTOM));
-        // Pulpit and lifelines.
+        h.stripe(&mut m, 0.36, 0.56, 0.5, 0.62, c([0.02; 3], mat::GLASS));
+        h.stripe(&mut m, 0.02, 0.98, 0.1, 0.16, c([1.0; 3], mat::FUNNEL));
+        m.poly(&[Vec3::new(-0.35, y0 - 0.3, zc + 0.01), Vec3::new(0.35, y0 - 0.3, zc + 0.01), Vec3::new(0.33, yd, zc + 0.01), Vec3::new(-0.33, yd, zc + 0.01)], c(TEAK, mat::TEAK));
+        // The sprayhood over the companionway, in the boat's canvas colour.
+        m.block(Vec3::new(-0.85, yd, zc - 1.1), Vec3::new(0.85, yd + 0.55, zc + 0.15), 0.12, 0.45, c([1.0; 3], mat::FUNNEL));
+        // Cockpit: the benches either side, the wheel on its pedestal.
+        let ys = h.free - well.depth;
         for s in [-1.0f32, 1.0] {
-            m.beam(Vec3::new(s * 1.55, yd + 0.55, -3.0), Vec3::new(s * 1.6, yd + 0.55, 4.8), 0.025, 0.025, c(METAL, mat::METAL));
+            m.cuboid(Vec3::new(s * 1.15 - 0.25, ys, zc + 0.1), Vec3::new(s * 1.15 + 0.25, ys + 0.42, zc + 2.0), c(TEAK, mat::TEAK));
         }
-        // Stays: forestay and backstay.
-        m.beam(Vec3::new(0.0, SLOOP_TACK[1], SLOOP_TACK[2]), Vec3::new(0.0, yd + 13.0, zm), 0.02, 0.02, c(METAL, mat::METAL));
-        m.beam(Vec3::new(0.0, yd + 14.0, zm), Vec3::new(0.0, 1.3, 5.4), 0.02, 0.02, c(METAL, mat::METAL));
+        m.beam(Vec3::new(0.0, ys, zc + 2.3), Vec3::new(0.0, ys + 0.85, zc + 2.35), 0.14, 0.14, c(WHITE, mat::PAINT));
+        m.ring(Vec3::new(0.0, ys + 0.9, zc + 2.45), 0.42, 10, 0.035, c(METAL, mat::METAL));
+        // Pulpit, stanchions and lifelines, pushpit.
+        let at = |z: f32, inset: f32| {
+            let e = h.edge((z / h.len + 0.5).clamp(0.0, 1.0));
+            Vec3::new(e.x - inset, e.y, z)
+        };
+        for s in [-1.0f32, 1.0] {
+            let pts: Vec<Vec3> = [-5.2f32, -4.4, -2.6, -0.8, 1.0, 2.8, 4.6].iter().map(|&z| at(z, if z < -5.0 { 0.0 } else { 0.08 })).map(|p| Vec3::new(s * p.x, p.y, p.z)).collect();
+            m.rail(&pts, 0.62, 0.025, c(METAL, mat::METAL));
+            let p = at(4.6, 0.08);
+            m.beam(Vec3::new(s * p.x, p.y + 0.62, p.z), Vec3::new(0.0, p.y + 0.62, p.z + 0.2), 0.025, 0.025, c(METAL, mat::METAL));
+        }
+        // Rigging: forestay, backstay, shrouds over the spreaders.
+        let top = yd + 13.0;
+        m.beam(Vec3::from(SLOOP_TACK), Vec3::new(0.0, top, zm), 0.02, 0.02, c(METAL, mat::METAL));
+        m.beam(Vec3::new(0.0, yd + 14.0, zm), Vec3::new(0.0, h.free + 0.15, 5.4), 0.02, 0.02, c(METAL, mat::METAL));
+        m.beam(Vec3::new(-0.95, yd + 7.0, zm), Vec3::new(0.95, yd + 7.0, zm), 0.05, 0.03, c(METAL, mat::METAL));
+        for s in [-1.0f32, 1.0] {
+            let foot = Vec3::new(s * 1.72, h.free + 0.05, zm + 0.2);
+            let spreader = Vec3::new(s * 0.95, yd + 7.0, zm);
+            m.beam(foot, spreader, 0.018, 0.018, c(METAL, mat::METAL));
+            m.beam(spreader, Vec3::new(0.0, top, zm), 0.018, 0.018, c(METAL, mat::METAL));
+            m.beam(foot, Vec3::new(s * 0.1, yd + 6.9, zm), 0.018, 0.018, c(METAL, mat::METAL));
+        }
     }
     m.beam(Vec3::new(0.0, yd, zm), Vec3::new(0.0, yd + 14.0, zm), 0.2, 0.12, c(METAL, mat::METAL));
     m.finish()
@@ -590,38 +858,96 @@ fn jib(far: bool) -> MeshData {
     m.finish()
 }
 
+/// A flybridge motor cruiser: the saloon with its raked windscreen, the
+/// flybridge on its roof under a bimini, the cockpit aft, a bathing platform.
 fn cruiser(far: bool) -> MeshData {
-    let h = Hull { len: 10.0, beam: 3.4, draft: 0.75, free: 1.3, sheer: (0.35, 0.0), bow: 0.4, stern: 0.85, transom: 0.92, vee: 0.6, flare: 0.15, double: false, deck: c(WHITE, mat::DECK), bottom: [0.03, 0.04, 0.12] };
+    let navy = [0.03, 0.04, 0.12];
+    let well = Well { u0: 0.72, u1: 0.965, rim: 0.12, depth: 0.55, sole: c(TEAK, mat::TEAK) };
+    let h = Hull { len: 10.0, beam: 3.4, draft: 0.75, free: 1.35, sheer: (0.45, 0.0), bow: 0.5, stern: 0.85, transom: 0.92, vee: 0.6, flare: 0.18, deck: c(NONSKID, mat::DECK), bottom: navy, entry: 1.5, rake: 0.1, well: Some(well), ..SHIP };
     let mut m = Mb::default();
-    h.build(&mut m, if far { 8 } else { 24 }, c([1.0; 3], mat::HULL));
+    h.build(&mut m, if far { 10 } else { 26 }, c([1.0; 3], mat::GRP));
     let yd = h.free;
-    // Cabin with a raked windscreen, a flybridge's rail and the cockpit.
-    m.block(Vec3::new(-1.4, yd - 0.1, -2.6), Vec3::new(1.4, yd + 0.9, 1.6), 0.1, 0.0, c(WHITE, mat::PAINT));
+    let zc = h.z(0.72);
+    // The saloon, glazed across the front.
+    let sal = Cabin { hw0: 1.3, hw1: 1.14, y0: yd - 0.05, y1: yd + 1.15, zf0: -1.7, zf1: -0.6, za0: zc, za1: zc };
+    sal.build(&mut m, c(WHITE, mat::PAINT), c(WHITE, mat::PAINT), c(WHITE, mat::PAINT));
+    // (The windscreen: the front's upper part, framed.)
+    let front = |t: f32, x: f32| Vec3::new(x * (sal.hw0 + (sal.hw1 - sal.hw0) * t), sal.y0 + (sal.y1 - sal.y0) * t, sal.zf0 + (sal.zf1 - sal.zf0) * t - 0.012);
+    m.poly(&[front(0.4, 0.92), front(0.4, -0.92), front(0.92, -0.92), front(0.92, 0.92)], c([0.02; 3], mat::GLASS));
+    // The flybridge on the saloon's roof: its coaming, the bimini over it.
+    let yf = yd + 1.15;
+    let fly = Cabin { hw0: 1.12, hw1: 1.06, y0: yf, y1: yf + 0.45, zf0: -0.5, zf1: -0.25, za0: zc + 0.4, za1: zc + 0.4 };
+    fly.build(&mut m, c(WHITE, mat::PAINT), c(WHITE, mat::PAINT), c(NONSKID, mat::DECK));
+    let yb = yf + 1.35;
+    m.block(Vec3::new(-1.05, yb - 0.08, -0.1), Vec3::new(1.05, yb, zc + 0.2), 0.02, 0.1, c([1.0; 3], mat::FUNNEL));
     if !far {
-        m.poly(&[Vec3::new(-1.35, yd + 0.9, -1.0), Vec3::new(1.35, yd + 0.9, -1.0), Vec3::new(1.3, yd + 1.6, 0.2), Vec3::new(-1.3, yd + 1.6, 0.2)], c([0.02; 3], mat::GLASS));
         for s in [-1.0f32, 1.0] {
-            m.poly(&[Vec3::new(s * 1.33, yd + 0.4, -2.3), Vec3::new(s * 1.33, yd + 0.4, 1.2), Vec3::new(s * 1.33, yd + 0.8, 1.2), Vec3::new(s * 1.33, yd + 0.8, -2.0)], c([0.02; 3], mat::GLASS));
+            sal.window(&mut m, s, yd + 0.45, yd + 0.95, -1.15, zc - 0.35, c([0.02; 3], mat::GLASS));
+            m.beam(Vec3::new(s * 1.0, yf + 0.45, 0.0), Vec3::new(s * 1.0, yb - 0.08, -0.05), 0.04, 0.04, c(METAL, mat::METAL));
+            m.beam(Vec3::new(s * 1.0, yf + 0.45, zc + 0.35), Vec3::new(s * 1.0, yb - 0.08, zc + 0.15), 0.04, 0.04, c(METAL, mat::METAL));
         }
-        m.cuboid(Vec3::new(-1.3, yd + 0.9, 0.2), Vec3::new(1.3, yd + 1.0, 2.4), c(WHITE, mat::PAINT));
-        m.cuboid(Vec3::new(-1.2, yd - 0.35, 1.6), Vec3::new(1.2, yd - 0.1, 4.7), c(TEAK, mat::TEAK));
-        m.beam(Vec3::new(0.0, yd + 1.0, 1.0), Vec3::new(0.0, yd + 2.2, 1.3), 0.08, 0.08, c(METAL, mat::METAL));
-    } else {
-        m.cuboid(Vec3::new(-1.3, yd + 0.9, -1.0), Vec3::new(1.3, yd + 1.5, 0.3), c([0.02; 3], mat::GLASS));
+        // Glass doors from the cockpit into the saloon.
+        m.poly(&[Vec3::new(-0.9, yd - 0.05 - well.depth + 0.1, zc + 0.01), Vec3::new(0.9, yd - 0.05 - well.depth + 0.1, zc + 0.01), Vec3::new(0.9, yd + 1.0, zc + 0.01), Vec3::new(-0.9, yd + 1.0, zc + 0.01)], c([0.02; 3], mat::GLASS));
+        // The helm on the flybridge, its windscreen and seats.
+        m.block(Vec3::new(-0.75, yf + 0.45, -0.2), Vec3::new(0.15, yf + 0.95, 0.35), 0.0, 0.18, c(WHITE, mat::PAINT));
+        m.poly(&[Vec3::new(-0.78, yf + 0.95, -0.05), Vec3::new(0.18, yf + 0.95, -0.05), Vec3::new(0.18, yf + 1.2, 0.08), Vec3::new(-0.78, yf + 1.2, 0.08)], c([0.02; 3], mat::GLASS));
+        m.block(Vec3::new(-0.95, yf + 0.45, 0.75), Vec3::new(0.95, yf + 0.85, 1.25), 0.0, 0.1, c(GELCOAT, mat::PAINT));
+        // Hull windows, a cove stripe, the bathing platform, the bow rail.
+        h.stripe(&mut m, 0.3, 0.62, 0.52, 0.68, c([0.02; 3], mat::GLASS));
+        h.stripe(&mut m, 0.02, 0.98, 0.14, 0.22, c([1.0; 3], mat::FUNNEL));
+        m.cuboid(Vec3::new(-1.45, 0.28, 4.95), Vec3::new(1.45, 0.4, 5.65), c(TEAK, mat::TEAK));
+        let at = |z: f32| {
+            let e = h.edge((z / h.len + 0.5).clamp(0.0, 1.0));
+            Vec3::new(e.x - 0.08, e.y, z)
+        };
+        for s in [-1.0f32, 1.0] {
+            let pts: Vec<Vec3> = [-4.85f32, -4.2, -3.2, -2.2, -1.2, 0.0, 1.2].iter().map(|&z| at(z)).map(|p| Vec3::new(s * p.x.max(0.05), p.y, p.z)).collect();
+            m.rail(&pts, 0.6, 0.03, c(METAL, mat::METAL));
+        }
+        // The anchor on its bow roller, the radar on the bimini's frame.
+        m.cuboid(Vec3::new(-0.1, yd + 0.4, -5.15), Vec3::new(0.1, yd + 0.55, -4.6), c(METAL, mat::METAL));
+        m.cylinder(Vec3::new(0.0, yb, 0.6), 0.28, 0.28, 0.2, 10, c(WHITE, mat::PAINT));
     }
     m.finish()
 }
 
+/// A centre-console runabout: an open cockpit, the console amidships with
+/// its windscreen, a leaning post and a bench aft, an outboard on the transom.
 fn runabout(far: bool) -> MeshData {
-    let h = Hull { len: 6.0, beam: 2.3, draft: 0.4, free: 0.85, sheer: (0.2, 0.0), bow: 0.45, stern: 0.88, transom: 0.92, vee: 0.6, flare: 0.1, double: false, deck: c([0.55, 0.55, 0.53], mat::DECK), bottom: [0.6, 0.6, 0.6] };
+    let well = Well { u0: 0.2, u1: 0.93, rim: 0.13, depth: 0.48, sole: c(NONSKID, mat::DECK) };
+    let h = Hull { len: 6.0, beam: 2.3, draft: 0.4, free: 0.8, sheer: (0.3, 0.0), bow: 0.5, stern: 0.88, transom: 0.92, vee: 0.6, flare: 0.15, deck: c(NONSKID, mat::DECK), bottom: [0.6, 0.6, 0.6], entry: 1.5, rake: 0.1, well: Some(well), ..SHIP };
     let mut m = Mb::default();
-    h.build(&mut m, if far { 6 } else { 18 }, c([1.0; 3], mat::HULL));
-    let yd = h.free;
-    // Console and windscreen amidships, an outboard on the transom.
-    m.cuboid(Vec3::new(-0.45, yd - 0.4, -0.3), Vec3::new(0.45, yd + 0.45, 0.4), c(WHITE, mat::PAINT));
-    m.cuboid(Vec3::new(-0.5, yd + 0.45, -0.35), Vec3::new(0.5, yd + 0.8, -0.25), c([0.02; 3], mat::GLASS));
-    m.block(Vec3::new(-0.3, -0.5, 2.95), Vec3::new(0.3, yd + 0.55, 3.5), 0.05, 0.08, c([0.03; 3], mat::BLACK));
+    h.build(&mut m, if far { 8 } else { 20 }, c([1.0; 3], mat::GRP));
+    let ys = h.deck_at(2.6).min(h.deck_at(-1.8)) - well.depth;
+    // The console, its windscreen.
+    let con = Cabin { hw0: 0.42, hw1: 0.38, y0: ys, y1: ys + 0.95, zf0: -0.45, zf1: -0.2, za0: 0.35, za1: 0.35 };
+    con.build(&mut m, c(WHITE, mat::PAINT), c(WHITE, mat::PAINT), c(GELCOAT, mat::PAINT));
+    m.poly(&[Vec3::new(-0.44, ys + 0.95, -0.2), Vec3::new(0.44, ys + 0.95, -0.2), Vec3::new(0.4, ys + 1.22, 0.02), Vec3::new(-0.4, ys + 1.22, 0.02)], c([0.02; 3], mat::GLASS));
+    // The outboard: cowling, midsection, the leg down into the water.
+    let zt = 0.5 * h.len;
+    m.block(Vec3::new(-0.27, h.free - 0.05, zt + 0.08), Vec3::new(0.27, h.free + 0.6, zt + 0.78), 0.05, 0.12, c([0.03; 3], mat::BLACK));
+    m.cuboid(Vec3::new(-0.13, -0.15, zt + 0.15), Vec3::new(0.13, h.free - 0.05, zt + 0.5), c([0.03; 3], mat::BLACK));
     if !far {
-        m.cuboid(Vec3::new(-0.5, yd - 0.45, 1.6), Vec3::new(0.5, yd - 0.05, 2.4), c([0.5, 0.48, 0.45], mat::PAINT));
+        m.cuboid(Vec3::new(-0.08, -0.55, zt + 0.18), Vec3::new(0.08, -0.15, zt + 0.55), c([0.03; 3], mat::BLACK));
+        m.cuboid(Vec3::new(-0.22, -0.17, zt + 0.12), Vec3::new(0.22, -0.13, zt + 0.62), c([0.03; 3], mat::BLACK));
+        // Leaning post with its cushion, the bench aft, a cooler forward of the console.
+        m.cuboid(Vec3::new(-0.38, ys, 0.75), Vec3::new(0.38, ys + 0.62, 1.15), c(WHITE, mat::PAINT));
+        m.cuboid(Vec3::new(-0.4, ys + 0.62, 0.72), Vec3::new(0.4, ys + 0.75, 1.18), c([1.0; 3], mat::FUNNEL));
+        m.cuboid(Vec3::new(-0.4, ys + 0.75, 1.08), Vec3::new(0.4, ys + 1.1, 1.18), c([1.0; 3], mat::FUNNEL));
+        let za = h.z(0.93);
+        m.cuboid(Vec3::new(-0.85, ys, za - 0.45), Vec3::new(0.85, ys + 0.42, za), c(WHITE, mat::PAINT));
+        m.cuboid(Vec3::new(-0.85, ys + 0.42, za - 0.45), Vec3::new(0.85, ys + 0.52, za), c([1.0; 3], mat::FUNNEL));
+        m.cuboid(Vec3::new(-0.35, ys, -1.0), Vec3::new(0.35, ys + 0.45, -0.6), c(WHITE, mat::PAINT));
+        h.stripe(&mut m, 0.02, 0.98, 0.1, 0.18, c([1.0; 3], mat::FUNNEL));
+        // The bow rail.
+        let at = |z: f32| {
+            let e = h.edge((z / h.len + 0.5).clamp(0.0, 1.0));
+            Vec3::new(e.x - 0.06, e.y, z)
+        };
+        for s in [-1.0f32, 1.0] {
+            let pts: Vec<Vec3> = [-2.9f32, -2.5, -2.0, -1.4].iter().map(|&z| at(z)).map(|p| Vec3::new(s * p.x.max(0.04), p.y, p.z)).collect();
+            m.rail(&pts, 0.45, 0.025, c(METAL, mat::METAL));
+        }
     }
     m.finish()
 }

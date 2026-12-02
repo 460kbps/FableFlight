@@ -346,8 +346,8 @@ fn balloon_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px_
 }
 
 // ------------------------------------------------------------ boats and ships
-// Materials by colour alpha (boats.rs `mat`): 2.50 hull paint (the
-// instance's tint), 2.55 antifouling and boot-top (vertex colour), 2.60
+// Materials by colour alpha (boats.rs `mat`): 2.50 hull paint (2.52 a small
+// craft's gelcoat; the instance's tint), 2.55 antifouling and boot-top (vertex colour), 2.60
 // plain paint, 2.62 a deckhouse with rows of windows, 2.63 one with bands of
 // glazing, 2.65 steel deck, 2.67 teak deck, 2.70 glass, 2.75 containers,
 // 2.80 sailcloth, 2.85 bright metal, 2.90 black (rubber, soot), 2.95 the
@@ -388,7 +388,13 @@ fn boat_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px: f3
     // 10 m along), rust weeping from the scuppers and anchors, a dirty band
     // at the waterline.
     albedo = in.tint.rgb;
-    if (vert) {
+    if (m > 2.51) {
+      // A small craft's gelcoat (2.52): smooth and glossy, a little dirt at
+      // the waterline only.
+      albedo *= mix(0.85, 1.0, smoothstep(0.05, 0.4, L.y)) * (0.95 + 0.1 * grime_n.b);
+      gloss = 0.12;
+      spow = 120.0;
+    } else if (vert) {
       let streak = textureSampleLevel(t_noise, s_repeat, vec3f(along * 0.45, L.y * 0.02, seed + 0.3), 0.0).r;
       let rust = smoothstep(0.62, 0.85, streak) * (0.4 + 0.6 * grime_n.g) * detail(px, 0.5);
       albedo = mix(albedo, vec3f(0.16, 0.06, 0.025), rust * 0.45);
@@ -396,9 +402,11 @@ fn boat_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px: f3
       albedo *= 1.0 - 0.12 * seam;
       albedo *= mix(0.78, 1.0, smoothstep(0.3, 1.6, L.y));
     }
-    albedo *= 0.85 + 0.3 * grime_n.b;
-    gloss = 0.05;
-    spow = 60.0;
+    if (m < 2.51) {
+      albedo *= 0.85 + 0.3 * grime_n.b;
+      gloss = 0.05;
+      spow = 60.0;
+    }
   } else if (m < 2.575) {
     // Antifouling and boot-top: matte, wet.
     albedo *= 0.8 + 0.3 * grime_n.r;
