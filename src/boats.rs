@@ -260,9 +260,10 @@ pub struct Boats {
     moored_near: Vec<(f64, usize)>,
     moored_t: f64,
     moored_r: f64,
-    /// the harbours' pontoons, and the water's height at each (NaN: not yet)
+    /// the harbours' pontoons, those near placed (refreshed every second)
     pontoons: Vec<(DVec2, DVec2, f64)>,
-    pontoon_h: Vec<f64>,
+    pontoon_near: Vec<(DVec3, DVec3, DVec3, f64, f64)>,
+    pontoon_t: f64,
 }
 
 /// Seconds since the start of the year (UTC), for the timetables.
@@ -353,7 +354,7 @@ impl Boats {
                 region::Got::Marinas(m) => {
                     self.moored.clear();
                     self.pontoons = m.iter().flat_map(|x| x.pontoons.iter().copied()).collect();
-                    self.pontoon_h = vec![f64::NAN; self.pontoons.len()];
+                    self.pontoon_t = 0.0;
                     self.moored_near.clear();
                     self.moored_t = 0.0;
                     for mar in &m {
@@ -549,7 +550,7 @@ impl Boats {
     /// Water height under a boat (looked up again less often far away).
     fn height(&mut self, b: &Boat, d: f64, env_ground: &dyn Fn(f64, f64) -> Option<(f64, bool)>) -> Option<(f64, bool)> {
         let key = b.seed;
-        let every = if b.moored { 1.0 } else if d < 600.0 { 0.0 } else if d < 2500.0 { 0.1 } else if d < 8000.0 { 0.5 } else { 2.0 };
+        let every = if b.moored { 1.0 } else if d < 600.0 { 0.0 } else if d < 2500.0 { 0.25 } else if d < 8000.0 { 1.0 } else { 2.0 };
         if let Some(c) = self.hcache.get(&key) {
             if self.time - c.at < every {
                 return Some((c.h, c.water));
@@ -672,37 +673,43 @@ impl Boats {
                 }
             }
         }
-        // The pontoons the moored boats lie against.
-        let n = self.pontoons.len();
-        for k in 0..n.min(16) {
-            let i = (self.frame as usize * 16 + k) % n;
-            let (a, b, _) = self.pontoons[i];
-            let mid = (a + b) * 0.5;
-            if let Some((h, _)) = (env.ground)(mid.y.to_radians(), mid.x.to_radians()) {
-                self.pontoon_h[i] = h;
+        // The pontoons the moored boats lie against: those near placed now
+        // and then (planet frame: where, along, across, length, width).
+        self.pontoon_t -= dt.max(0.02);
+        if self.pontoon_t <= 0.0 {
+            self.pontoon_t = 1.0;
+            let (cla, clo, _) = geo::pos_to_lla(cam);
+            let cll = DVec2::new(clo.to_degrees(), cla.to_degrees());
+            let mut near = std::mem::take(&mut self.pontoon_near);
+            near.clear();
+            for &(a, b, w) in &self.pontoons {
+                let mid = (a + b) * 0.5;
+                if to_m(mid, cll).length() > self.moored_r {
+                    continue;
+                }
+                let Some((h, _)) = (env.ground)(mid.y.to_radians(), mid.x.to_radians()) else { continue };
+                let d = to_m(b, a);
+                let len = d.length();
+                if len < 1.0 {
+                    continue;
+                }
+                let p = geo::lla_to_pos(mid.y.to_radians(), mid.x.to_radians(), h);
+                let up = p.normalize();
+                let (e, nn, _) = geo::enu(p);
+                let along = (e * d.x + nn * d.y) / len;
+                let across = along.cross(up).normalize();
+                near.push((p, along, across, len + if w < 3.0 { 2.0 } else { 0.0 }, w));
             }
+            self.pontoon_near = near;
         }
-        let (cla, clo, _) = geo::pos_to_lla(cam);
-        let cll = DVec2::new(clo.to_degrees(), cla.to_degrees());
-        for (i, &(a, b, w)) in self.pontoons.iter().enumerate() {
-            let h = self.pontoon_h[i];
-            let mid = (a + b) * 0.5;
-            if h.is_nan() || to_m(mid, cll).length() > self.moored_r {
-                continue;
-            }
-            let d = to_m(b, a);
-            let len = d.length();
-            let p = geo::lla_to_pos(mid.y.to_radians(), mid.x.to_radians(), h);
+        for &(p, along, across, len, w) in &self.pontoon_near {
             let rel = p - cam;
-            if len < 1.0 || !visible(rel, 0.5 * len + 2.0) {
+            if !visible(rel, 0.5 * len + 2.0) {
                 continue;
             }
-            let up = p.normalize();
-            let (e, nn, _) = geo::enu(p);
-            let along = (e * d.x + nn * d.y) / len;
-            let across = along.cross(up).normalize();
             let far = rel.length() > 600.0;
-            let m = Mat4::from_cols((across * w).as_vec3().extend(0.0), up.as_vec3().extend(0.0), (along * (len + if w < 3.0 { 2.0 } else { 0.0 })).as_vec3().extend(0.0), rel.as_vec3().extend(1.0));
+            let up = p.normalize();
+            let m = Mat4::from_cols((across * w).as_vec3().extend(0.0), up.as_vec3().extend(0.0), (along * len).as_vec3().extend(0.0), rel.as_vec3().extend(1.0));
             out.push((BASE + if far { M_PONTOON + FAR } else { M_PONTOON }, inst(m, [1.0, 1.0, 1.0, 0.0], [0.0; 4])));
         }
         self.drawn.1 = out.len() - before;
