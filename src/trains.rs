@@ -34,6 +34,18 @@
 //! passenger cars' windows are lit (sprites a car where the windows are too
 //! small to see), the leading cab shows its headlights and the last car
 //! its red tail lights. The liveries are generic and made up.
+//!
+//! What is simplified or made up: the tiles carry no timetables, speed
+//! limits, electrification or track usage, so the services, their speeds
+//! (the curves aside) and which lines are electric are invented from the
+//! line's kind and region; the platforms are where the station points
+//! project onto the tracks; the catenary is not drawn (the pantographs are
+//! raised to nothing); road traffic does not stop at level crossings and
+//! trains do not wait for each other at flat crossings of two lines; trams
+//! and street-running light rail run over the road traffic's lanes; new
+//! trains appear out of sight (or beyond the far models' reach) and leave
+//! at the edge of what was read, or, when held up out of sight for long,
+//! are taken away.
 
 pub mod models;
 pub mod net;

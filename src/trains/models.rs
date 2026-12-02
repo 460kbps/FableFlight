@@ -221,6 +221,9 @@ struct Nose {
     screen: (f32, f32),
     /// a flat front: windscreen and lamps on the end face
     flat: bool,
+    /// a streamlined nose: the whole front comes down to a low tip (not just
+    /// the windscreen above the windows' bottom)
+    low: bool,
 }
 
 /// The cross-section ring, anticlockwise (x right, y up), each point with
@@ -241,10 +244,14 @@ fn ring(p: &Prof, nose: Option<&Nose>, t: f32) -> Vec<(Vec2, f32)> {
         let k = 1.0 - n.narrow * t * t;
         let dy = 1.0 - n.drop * t.powf(n.pow);
         let glass = t > n.screen.0 && t <= n.screen.1 + 1e-4;
+        let base = if n.low { p.floor + 0.3 } else { p.win0 };
         for (i, (q, m)) in side.iter_mut().enumerate() {
             q.x *= k;
-            if q.y > p.win0 {
-                q.y = p.win0 + (q.y - p.win0) * dy;
+            if q.y > base {
+                q.y = base + (q.y - base) * dy;
+            } else if n.low {
+                // (The chin curves up under the nose.)
+                q.y += 0.25 * t * t;
             }
             if glass && (2..=4).contains(&i) {
                 *m = mat::GLASS;
@@ -375,7 +382,7 @@ fn emu(cab: bool, far: bool) -> MeshData {
     let mut m = Mb::default();
     let d = dims(EMU_CAB);
     let p = Prof { w: d.w, floor: 1.15, win0: 1.95, win1: 2.95, eave: 3.45, top: d.h, band: mat::BAND };
-    let nose = Nose { len: 2.6, narrow: 0.12, drop: 0.3, pow: 1.4, screen: (0.2, 1.0), flat: false };
+    let nose = Nose { len: 2.6, narrow: 0.12, drop: 0.3, pow: 1.4, screen: (0.2, 1.0), flat: false, low: false };
     body(&mut m, d.len, p, cab.then_some(nose), None, &[-d.len * 0.25, d.len * 0.25], far, ONE);
     if !far {
         roof_units(&mut m, &p, if cab { &[3.0] } else { &[-4.0, 4.0] });
@@ -398,7 +405,7 @@ fn loco_e(far: bool) -> MeshData {
     let mut m = Mb::default();
     let d = dims(LOCO_E);
     let p = Prof { w: d.w, floor: 1.3, win0: 2.95, win1: 3.6, eave: 3.75, top: d.h - 0.1, band: mat::PAINT };
-    let nose = Nose { len: 0.9, narrow: 0.1, drop: 0.08, pow: 1.0, screen: (0.0, 0.0), flat: true };
+    let nose = Nose { len: 0.9, narrow: 0.1, drop: 0.08, pow: 1.0, screen: (0.0, 0.0), flat: true, low: false };
     body(&mut m, d.len, p, Some(nose), Some(nose), &[], far, ONE);
     let hw = p.w * 0.5;
     // Accent stripe, side grilles, cab side windows.
@@ -482,7 +489,7 @@ fn hs_end(far: bool) -> MeshData {
     let mut m = Mb::default();
     let d = dims(HS_END);
     let p = Prof { w: d.w, floor: 1.05, win0: 2.0, win1: 2.95, eave: 3.35, top: d.h, band: mat::ACCENT };
-    let nose = Nose { len: 7.5, narrow: 0.42, drop: 0.78, pow: 1.1, screen: (0.18, 0.5), flat: false };
+    let nose = Nose { len: 8.0, narrow: 0.45, drop: 0.7, pow: 0.9, screen: (0.15, 0.45), flat: false, low: true };
     body(&mut m, d.len, p, Some(nose), None, &[], far, ONE);
     if !far {
         roof_units(&mut m, &p, &[4.5]);
@@ -502,7 +509,7 @@ fn metro(far: bool) -> MeshData {
     let mut m = Mb::default();
     let d = dims(METRO);
     let p = Prof { w: d.w, floor: 1.05, win0: 1.9, win1: 2.85, eave: 3.25, top: d.h, band: mat::BIG };
-    let nose = Nose { len: 0.5, narrow: 0.06, drop: 0.05, pow: 1.0, screen: (0.0, 0.0), flat: true };
+    let nose = Nose { len: 0.5, narrow: 0.06, drop: 0.05, pow: 1.0, screen: (0.0, 0.0), flat: true, low: false };
     body(&mut m, d.len, p, Some(nose), Some(nose), &[-5.4, 0.0, 5.4], far, ONE);
     (m.v, m.i)
 }
@@ -511,7 +518,7 @@ fn tram(end: bool, far: bool) -> MeshData {
     let mut m = Mb::default();
     let d = dims(if end { TRAM_END } else { TRAM_MID });
     let p = Prof { w: d.w, floor: 0.32, win0: 1.05, win1: 2.45, eave: 2.9, top: 3.25, band: mat::BIG };
-    let nose = Nose { len: 1.7, narrow: 0.2, drop: 0.16, pow: 1.5, screen: (0.0, 1.0), flat: false };
+    let nose = Nose { len: 1.7, narrow: 0.2, drop: 0.16, pow: 1.5, screen: (0.0, 1.0), flat: false, low: false };
     body(&mut m, d.len - 0.2, p, end.then_some(nose), None, if end { &[-1.0] } else { &[0.0] }, far, ONE);
     if !far {
         m.block(Vec3::new(-0.85, p.top - 0.05, -d.len * 0.5 + 2.6), Vec3::new(0.85, d.h, d.len * 0.5 - 1.0), 0.08, 0.15, c([0.5, 0.5, 0.5], mat::ROOF));
