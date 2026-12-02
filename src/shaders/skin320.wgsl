@@ -20,8 +20,8 @@ fn part320(L: vec3f, Nl: vec3f) -> u32 {
   let h = L.y + H320;
   if (abs(ax - 5.75) < 1.45 && d > 10.9 && d < 16.2 && h < 3.12) { return 2u; }
   if (d > 29.0 && ax < 0.7 && h > 5.95 - 0.02 * (d - 29.0)) { return 4u; }
-  if (d > 31.5 && ax > 1.0 && h > 4.3 && abs(Nl.y) > 0.6) { return 3u; }
-  if (d > 11.5 && d < 24.0 && ax > 2.05) { return 1u; }
+  if (d > 31.4 + 0.652 * ax && (ax > 1.42 || (ax > 0.95 && abs(h - 4.70 - 0.104 * ax) < 0.28 && abs(Nl.y) > 0.6))) { return 3u; }
+  if (d > 11.5 && d < 24.0 && ax > 2.05 && (ax > 3.2 || h > 2.5)) { return 1u; }
   return 0u;
 }
 fn wing_le320(ax: f32) -> f32 { return 11.885 + 0.5155 * ax; }
@@ -150,8 +150,8 @@ fn skin_relief320(L: vec3f, Nl: vec3f, px: f32) -> vec3f {
       // the tail surfaces: spars along, ribs across
       let fin = part320(L, Nl) == 4u;
       let t = select(ax, L.y + H320, fin);
-      let le = select(32.47 + 0.646 * ax, 31.26 + 0.697 * (L.y + H320 - 5.80), fin);
-      let te = select(36.28 + 0.112 * ax, 36.75 + 0.065 * (L.y + H320 - 5.80), fin);
+      let le = select(31.52 + 0.652 * ax, 29.89 + 0.8545 * (L.y + H320 - 5.80), fin);
+      let te = select(35.33 + 0.220 * ax, 35.38 + 0.2224 * (L.y + H320 - 5.80), fin);
       let e = d - le - 0.13 * (te - le);
       h -= ga * line(e, gw);
       dirt += line(e, gw * 2.0);
@@ -214,7 +214,101 @@ fn relief320(id: u32, pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f
   return vec3f(-1.0, 0.0, 0.0);   // (the shared patterns)
 }
 
-fn mat320(f0: Finish320, id: u32, pt: u32, L: vec3f, Nl: vec3f, rel: vec3f, px: f32) -> Finish320 {
+// ---------------------------------------------------------------- the paint schemes
+// a320::LIVERIES (all fictional; what each is: there). Only what the model
+// paints white (the body, its doors) or navy (the fin, nacelles and
+// sharklets) changes; the greys and the dark lines keep their colour.
+// `base` is the model's own colour; style 0, the house scheme, leaves it.
+fn livery320(L: vec3f, Nl: vec3f, base: vec3f, aa: f32) -> vec3f {
+  let style = livery_style();
+  let lum = luma(base);
+  let white = lum > 0.7;
+  if (style == 0u || !(white || lum < 0.06)) { return base; }
+  let d = L.z + D320;
+  let h = L.y + H320;
+  let ax = abs(L.x);
+  let pa = PT.a.rgb;
+  let pb = PT.b.rgb;
+  let pc = PT.c.rgb;
+  let part = part320(L, Nl);
+  let fin = !white && ax < 0.9;
+  if (!white && ax > 12.0) { return pb; }   // the sharklets
+  if (!white && !fin) {                     // the nacelles, their front ring in pc
+    return mix(pc, select(pa, pb, style == 3u), smoothstep(-aa, aa, d - 11.95));
+  }
+  if (white && (part == 1u || part == 2u || part == 3u)) { return base; }
+  // Along the side (reading nose-first on the left), and up the skin from the widest point.
+  let sgn = sign(L.x);
+  let v = (1.5708 - atan2(ax, h - 3.85)) * 2.02;
+  var c = base;
+  if (style == 1u) {
+    // Orivante: the tail in pa, arcs of pb across it.
+    let rr = length(vec2f(d - 17.0, h - 6.5));
+    let arc = sat(smoothstep(aa, -aa, abs(rr - 16.6) - 0.32) + smoothstep(aa, -aa, abs(rr - 17.45) - 0.11));
+    let wrap = select(smoothstep(-aa, aa, rr - 14.6) * step(24.0, d), 1.0, fin);
+    c = mix(c, pa, wrap);
+    c = mix(c, pb, arc * wrap);
+    c = mix(c, pa, title_ink(vec2f((10.0 - d) * sgn, v), vec2f(0.0, 1.24), 0.72, 0.3, aa) * step(0.6, ax));
+  } else if (style == 2u) {
+    // Kestralis: a pa belly rising to fill the tail, a pb line along its edge; a chevron on the fin.
+    if (fin) {
+      let p = vec2f(d, h) - vec2f(32.95, 8.7);
+      let s1 = min(seg_d(p, vec2f(0.0), vec2f(2.3, 1.25)), seg_d(p, vec2f(0.0), vec2f(2.3, -1.25)));
+      let s2 = min(seg_d(p, vec2f(0.85, 0.0), vec2f(2.45, 0.85)), seg_d(p, vec2f(0.85, 0.0), vec2f(2.45, -0.85)));
+      c = mix(mix(pa, pb, smoothstep(aa, -aa, s1 - 0.21)), WHITE_PAINT, smoothstep(aa, -aa, s2 - 0.085));
+    } else {
+      let f = max(4.5 - d, 0.0);
+      let t = max(d - 23.5, 0.0);
+      let ye = 3.50 - f * f * 0.03 + t * t * 0.030;
+      let under = smoothstep(aa, -aa, h - ye);
+      c = mix(c, pa, under);
+      c = mix(c, pb, smoothstep(aa, -aa, abs(h - ye - 0.12) - 0.045) * (1.0 - under));
+      c = mix(c, pa, title_ink(vec2f((10.0 - d) * sgn, v), vec2f(0.0, 1.24), 0.66, 0.3, aa) * step(0.6, ax));
+    }
+  } else if (style == 3u) {
+    // Pikolo: the back half in pa, cut off aslant behind two pb stripes; a huge name; a crescent on the fin.
+    let e = d + 0.9 * (h - 4.0);
+    let back = select(smoothstep(-aa, aa, e - 22.3), 1.0, fin);
+    c = mix(c, pa, back);
+    if (!fin) {
+      c = mix(c, pb, smoothstep(aa, -aa, abs(e - 21.75) - 0.30));
+      c = mix(c, pb, smoothstep(aa, -aa, abs(e - 20.95) - 0.14));
+      c = mix(c, pa, title_ink(vec2f((11.9 - d) * sgn, v), vec2f(0.0, 0.42), 1.75, 0.34, aa) * step(0.6, ax));
+    } else {
+      let q = vec2f(d, h) - vec2f(34.25, 8.9);
+      c = mix(c, pb, smoothstep(aa, -aa, length(q) - 1.05) * smoothstep(-aa, aa, length(q - vec2f(0.30, 0.42)) - 0.90));
+    }
+  } else if (style == 4u) {
+    // Tamarisso: a sun's rays from low behind the wing, up over the tail, in pa, pb and pc.
+    let q = vec2f(d - 24.0, h - 0.6);
+    let an = atan2(q.y, q.x);
+    let w = 0.20;
+    let k = an / w + 0.35;
+    let cell = i32(min(floor(k), 5.0) + 3.0) % 3;
+    let ray = select(select(pc, pb, cell == 1), pa, cell == 0);
+    let nxt = select(select(pa, pc, cell == 1), pb, cell == 0);
+    let edge = (1.0 - fract(k)) * w * length(q);
+    let on = select(step(24.0, d) * smoothstep(-aa, aa, length(q) - 4.6) * smoothstep(aa, -aa, (an - 1.13) * length(q)), 1.0, fin);
+    c = mix(c, mix(ray, nxt, smoothstep(aa, -aa, edge)), on);
+    c = mix(c, pa, title_ink(vec2f((10.2 - d) * sgn, v), vec2f(0.0, 1.24), 0.70, 0.3, aa) * step(0.6, ax));
+  } else {
+    // Nerevia: pa all over, a pb line under the windows; a pb fin with three pa waves.
+    if (fin) {
+      c = pb;
+      let y = h - 8.5 - 0.16 * sin(d * 2.6) + 0.18 * (d - 34.0);
+      for (var i = 0; i < 3; i++) {
+        c = mix(c, pa, smoothstep(aa, -aa, abs(y - (f32(i) - 1.0) * 0.72) - 0.17));
+      }
+    } else {
+      c = pa;
+      c = mix(c, pb, smoothstep(aa, -aa, abs(h - 3.78 - 0.02 * max(d - 24.0, 0.0) * max(d - 24.0, 0.0)) - 0.05) * step(3.0, d));
+      c = mix(c, pb, title_ink(vec2f((10.0 - d) * sgn, v), vec2f(0.0, 1.24), 0.72, 0.3, aa) * step(0.6, ax));
+    }
+  }
+  return c;
+}
+
+fn mat320(f0: Finish320, col: vec3f, id: u32, pt: u32, L: vec3f, Nl: vec3f, rel: vec3f, px: f32) -> Finish320 {
   var f = f0;
   let q = flat320(L, Nl);
   let d = L.z + D320;
@@ -222,6 +316,8 @@ fn mat320(f0: Finish320, id: u32, pt: u32, L: vec3f, Nl: vec3f, rel: vec3f, px: 
   let big = nz(L * 0.7);
   if (pt == P_HORNET) {
     let part = part320(L, Nl);
+    // (the scheme in place of the model's colour, shaded as that was)
+    f.c = livery320(L, Nl, col, max(px, 0.002)) * (luma(f.c) / max(luma(col), 1e-4));
     let down = sat(-Nl.y * 1.4 - 0.1);
     let streak = nz(vec3f(L.x * 2.6, L.y * 2.6, L.z * 0.13));
     // Each panel's paint aged a little differently.
