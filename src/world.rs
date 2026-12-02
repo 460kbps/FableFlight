@@ -78,6 +78,8 @@ pub struct Field {
     /// floodlights that light the ground: lamp (relative to `geo.center`), beam direction
     floods: Vec<(Vec3, Vec3)>,
     pub traffic: crate::traffic::Traffic,
+    /// the ramp's vehicles, out while the camera is near (ramp.rs)
+    pub ramp: Option<Box<crate::ramp::Ramp>>,
     last_used: u64,
 }
 enum FSlot {
@@ -1116,7 +1118,7 @@ impl World {
                             };
                             let traffic = crate::traffic::Traffic::new(&geo, i.wrapping_mul(2654435761) ^ 0x5bd1e995);
                             log::info!("airfield {} ready: {} runways, {} stands, {} lights", geo.apt().ident, geo.runways.len(), geo.stands.len(), mesh.lights.len());
-                            self.fields.insert(i, FSlot::Ready(Box::new(Field { geo, gpu, props: mesh.props, socks: mesh.socks, scenery: mesh.scenery, floods: mesh.floods, traffic, last_used: self.frame })));
+                            self.fields.insert(i, FSlot::Ready(Box::new(Field { geo, gpu, props: mesh.props, socks: mesh.socks, scenery: mesh.scenery, floods: mesh.floods, traffic, ramp: None, last_used: self.frame })));
                         }
                         Err(e) => {
                             log::debug!("airfield {i} failed: {e}");
@@ -1562,6 +1564,85 @@ impl World {
             });
             f.traffic.step(&f.geo, dt, wind_from, wind_kt, activity, pl);
         }
+    }
+
+    /// Bring the ramp's vehicles out at the big airports nearest `focus`
+    /// (`cap.fields` of them, within a few km), put them away at the others,
+    /// and move them on. `player`: the player's aircraft and how far round it
+    /// to keep clear (m).
+    pub fn update_ramps(&mut self, dt: f32, cap: &crate::ramp::Caps, player: Option<(DVec3, f32)>, focus: DVec3) {
+        // The nearest airports with a ramp network (a couple at most).
+        let mut near: [(f64, u32); 4] = [(f64::MAX, u32::MAX); 4];
+        for (idx, s) in &self.fields {
+            let FSlot::Ready(f) = s else { continue };
+            if f.geo.ramp.is_empty() {
+                continue;
+            }
+            let d = (f.geo.center - focus).length() - f.geo.radius as f64;
+            let reach = if f.ramp.is_some() { 4000.0 } else { 2500.0 };
+            if d < reach {
+                if let Some(k) = (0..near.len()).find(|k| d < near[*k].0) {
+                    near[k..].rotate_right(1);
+                    near[k] = (d, *idx);
+                }
+            }
+        }
+        let keep = &near[..cap.fields.min(near.len())];
+        for (idx, s) in self.fields.iter_mut() {
+            let FSlot::Ready(f) = s else { continue };
+            if !keep.iter().any(|k| k.1 == *idx) {
+                if f.ramp.take().is_some() {
+                    f.traffic.ramp_off();
+                    log::info!("ramp at {}: vehicles put away", f.geo.apt().ident);
+                }
+                continue;
+            }
+            let g = &f.geo;
+            let pl = player.map(|(p, r)| {
+                let lp = g.local(p);
+                crate::ramp::Player { pos: lp, radius: r, h: geo::pos_to_lla(p).2 as f32 - g.h(lp) }
+            });
+            if f.ramp.is_none() {
+                // (Tried again only when it changes: a field without room for them stays without.)
+                f.ramp = crate::ramp::Ramp::new(g, &mut f.traffic, cap, pl, g.local(focus)).map(Box::new);
+                if f.ramp.is_none() {
+                    continue;
+                }
+            }
+            if let Some(r) = f.ramp.as_mut() {
+                r.step(g, &mut f.traffic, dt, pl, g.local(focus));
+            }
+        }
+    }
+
+    /// The ramp's vehicles in view and their lights.
+    pub fn ramp_instances(&self, cam: DVec3, t: f64, night: bool, cap: &crate::ramp::Caps, out: &mut Vec<(u32, Inst)>, lights: &mut Vec<crate::airfield::Light>) {
+        for s in self.fields.values() {
+            let FSlot::Ready(f) = s else { continue };
+            if let Some(r) = &f.ramp {
+                r.draw(&f.geo, cam, t, night, cap, &|rel, rad| self.in_view(rel, rad), out, lights);
+            }
+        }
+    }
+
+    /// The nearest ramp vehicle of a kind (ramp.rs `view_target`).
+    pub fn ramp_view_target(&self, kind: i32, p: DVec3) -> Option<(DVec3, DVec3, f64)> {
+        self.fields
+            .values()
+            .filter_map(|s| if let FSlot::Ready(f) = s { f.ramp.as_ref().and_then(|r| r.view_target(&f.geo, kind, p)) } else { None })
+            .min_by(|a, b| (a.0 - p).length().total_cmp(&(b.0 - p).length()))
+    }
+
+    /// What the ramps are doing, for the log.
+    pub fn ramp_summary(&self) -> String {
+        let mut s = String::new();
+        for f in self.fields.values() {
+            let FSlot::Ready(f) = f else { continue };
+            if let Some(r) = &f.ramp {
+                s += &format!("{}: {} vehicles, {}; ", f.geo.apt().ident, r.count(), r.summary());
+            }
+        }
+        s
     }
 
     /// The airborne aircraft at nearby airports, as missile targets.

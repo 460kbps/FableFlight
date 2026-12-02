@@ -1078,6 +1078,10 @@ impl Game {
             if let Some((c, d, u)) = self.detail_view_target() {
                 (cam, dir, upv) = (c, d, u);
             }
+            // (--ramp-view: looking at the nearest ramp vehicle of a kind.)
+            if let Some((c, d, u)) = self.ramp_view_target() {
+                (cam, dir, upv) = (c, d, u);
+            }
             self.cam_pos = cam;
             self.cam_look = self.plane.pos;
         }
@@ -1190,6 +1194,9 @@ impl Game {
             let (weekday, local) = calendar::weekday(self.doy, self.utc, geo::pos_to_lla(focus_abs).1.to_degrees());
             let player = (!self.crashed && !in_menu).then_some(self.plane.pos);
             self.world.update_airports(dt as f32, self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32, (cars::activity(local as f32, weekday) * 1.2).clamp(0.25, 1.0), player, focus_abs);
+            crate::gputime::cpu("world.traffic+airports_sim");
+            self.step_ramps(dt as f32, focus_abs, in_menu);
+            crate::gputime::cpu("ramp.step");
         }
 
         crate::gputime::cpu("world.traffic+airports_sim");
@@ -1678,6 +1685,8 @@ impl Game {
             crate::gputime::cpu("airlife.instances");
             self.detail_instances(cam, sun_up, &mut insts, &mut air_lights);
             crate::gputime::cpu("details.instances");
+            self.ramp_instances(cam, sun_up < 0.08, &mut insts, &mut air_lights);
+            crate::gputime::cpu("ramp.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1794,6 +1803,10 @@ impl Game {
                     log::info!("boats {} ({} drawn in {} pieces, nearest {:.0} m)", self.boats.count(), self.boats.drawn.0, self.boats.drawn.1, self.boats.nearest);
                 }
                 self.log_details();
+                let rs = self.world.ramp_summary();
+                if !rs.is_empty() {
+                    log::info!("ramp: {rs}");
+                }
                 if self.turbines.count() > 0 {
                     let (d, h) = self.turbines.nearest(self.prev_cam);
                     log::info!("wind turbines {} near ({} standing, {} pieces drawn, nearest {:.0} m, its foot at {:.0} m)", self.turbines.count(), self.turbines.standing(), self.turbine_insts, d, h);
