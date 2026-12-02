@@ -664,7 +664,6 @@ impl Game {
             self.step_airlife(dt, in_menu);
             crate::gputime::cpu("airlife.step");
             self.step_details(dt_real);
-            crate::gputime::cpu("details.step");
         }
         crate::gputime::cpu("sim.destruction+birds");
         let booms: Vec<f32> = self.destr.booms.drain(..).collect();
@@ -1676,8 +1675,7 @@ impl Game {
             crate::gputime::cpu("trains.instances");
             self.airlife_instances(cam, dt, sun_up < 0.08, &mut insts, &mut air_lights, &mut people, &mut objs);
             crate::gputime::cpu("airlife.instances");
-            self.detail_instances(cam, sun_up, &mut insts, &mut air_lights);
-            crate::gputime::cpu("details.instances");
+            self.detail_instances(cam, sun_up, dt, 2.0 * (fov as f64 * 0.5).tan() / h as f64, &mut insts, &mut air_lights);
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1869,7 +1867,7 @@ impl Game {
         };
         let rain_drops = if in_menu || (self.cam_rain < 0.002 && self.cam_blow < 0.01) { 0 } else { render::RAIN_DROPS };
         crate::gputime::cpu("shore+fields+misc");
-        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), wake: if in_menu { None } else { self.boats.wake.frame() }, egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads, xr_base, vr_orbs, vr_overlay, vr_globe });
+        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, smoke: &self.smoke_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), wake: if in_menu { None } else { self.boats.wake.frame() }, egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads, xr_base, vr_orbs, vr_overlay, vr_globe });
         self.finish_mcp_shots();
         if (had_shots && std::env::args().any(|a| a == "--shot") && self.record.is_none()) || rec_done {
             self.quit_why = "shots or recording done";

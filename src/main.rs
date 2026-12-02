@@ -19,6 +19,7 @@ mod trains;
 mod airlife;
 mod turbines;
 mod lighthouses;
+mod smoke;
 mod calendar;
 mod carlights;
 mod stadiums;
@@ -889,6 +890,11 @@ struct Game {
     /// their floodlights that light the ground this frame (world.rs `flood_globals`)
     stadiums: stadiums::Stadiums,
     stadium_floods: Vec<(f64, DVec3, Vec3, f32, f32)>,
+    /// smoke and steam round the camera (smoke.rs): the sources, this frame's
+    /// plumes for the renderer, and the weather they were made for
+    smoke: smoke::Smoke,
+    smoke_draw: smoke::DrawData,
+    smoke_env: Option<smoke::Env>,
     /// the cars' light sprites drawn last frame (carlights.rs)
     night_cars: usize,
     details_level: Option<graphics::Level>,

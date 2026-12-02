@@ -444,6 +444,12 @@ impl Sources {
                 let unit_m = (id.width_m() / vt.extent as f64) as f32;
                 vt.buildings.retain(|b| !towers.iter().any(|p| mvt::signed_area(&b.rings[0]).abs() * unit_m * unit_m < 600.0 && crate::buildings::point_in_ring(*p, &b.rings[0])));
             }
+            // So is a chimney stack's or a natural-draught cooling tower's (smoke.rs).
+            let stacks = crate::smoke::in_tile(id, vt.extent);
+            if !stacks.is_empty() {
+                let unit_m = (id.width_m() / vt.extent as f64) as f32;
+                vt.buildings.retain(|b| !stacks.iter().any(|(p, most)| mvt::signed_area(&b.rings[0]).abs() * unit_m * unit_m < *most && crate::buildings::point_in_ring(*p, &b.rings[0])));
+            }
         }
         if let Some(l) = layers.remove("transportation") {
             transportation(l, vt.extent, &mut vt.roads);
