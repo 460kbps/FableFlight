@@ -155,6 +155,10 @@ struct Globals {
   // Cockpit gaze-adaptive luminance (main.rs, cockpit.rs, plane.wgsl):
   // xyz = pilot gaze forward (world space, unit), w = eye dark-adaptation 0..1 (0 outside cockpit).
   pit_adapt: vec4f,
+  // Boat wakes (boatwake.rs, t_wake): the field's east axis + 1 when on; its
+  // north axis + which trail layer to read (0, 1); the camera from the near
+  // and the far square's centres (m, on those axes); their half sides (m).
+  wake: array<vec4f, 4>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;
@@ -198,6 +202,10 @@ struct Globals {
 // Dynamic snow tracks and crash trails around the aircraft (snowtrack.rs):
 // R cleared/compressed snow trough, G displaced snow berm along the rims.
 @group(0) @binding(22) var t_snowtrack: texture_2d<f32>;
+// Boat wakes (boatwake.rs): per square (near, far) two trail layers (foam,
+// aerated water, bow-wave foam), read the one G.wake[1].w names, then the
+// Kelvin waves' slope (east, north of the field's axes).
+@group(0) @binding(23) var t_wake: texture_2d_array<f32>;
 
 // GPU particles (explosions, smoke, dust, spray) and their simulation constants.
 struct Particle {

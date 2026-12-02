@@ -223,6 +223,48 @@ fn shore_at(P: vec3f) -> ShoreAt {
   return o;
 }
 
+// ------------------------------------------------------------ boat wakes
+// The boats' trails and Kelvin waves (boatwake.rs): the near square where it
+// reaches, the far one beyond, crossfaded near the near one's edge.
+struct WakeAt { foam: f32, aer: f32, bow: f32, slope: vec2f };
+fn wake_layers(uv: vec2f, base: i32) -> array<vec4f, 2> {
+  let tr = textureSampleLevel(t_wake, s_clamp, uv, base + i32(G.wake[1].w), 0.0);
+  let kv = textureSampleLevel(t_wake, s_clamp, uv, base + 2, 0.0);
+  return array<vec4f, 2>(tr, kv);
+}
+fn wake_at(P: vec3f, e: vec3f, n: vec3f) -> WakeAt {
+  var o = WakeAt(0.0, 0.0, 0.0, vec2f(0.0));
+  if (G.wake[0].w < 0.5) { return o; }
+  let ax = G.wake[0].xyz;
+  let ay = G.wake[1].xyz;
+  let q = vec2f(dot(P, ax), dot(P, ay));
+  let r0 = (q + G.wake[2].xy) / (2.0 * G.wake[3].x);
+  let r1 = (q + G.wake[2].zw) / (2.0 * G.wake[3].y);
+  let m0 = max(abs(r0.x), abs(r0.y));
+  let m1 = max(abs(r1.x), abs(r1.y));
+  if (m1 >= 0.495) { return o; }
+  let w0 = 1.0 - smoothstep(0.38, 0.47, m0);
+  var tr = vec4f(0.0);
+  var kv = vec4f(0.0);
+  if (w0 < 1.0) {
+    let f = wake_layers(vec2f(0.5 + r1.x, 0.5 - r1.y), 3);
+    let edge = 1.0 - smoothstep(0.42, 0.495, m1);
+    tr = f[0] * edge;
+    kv = f[1] * edge;
+  }
+  if (w0 > 0.0) {
+    let f = wake_layers(vec2f(0.5 + r0.x, 0.5 - r0.y), 0);
+    tr = mix(tr, f[0], w0);
+    kv = mix(kv, f[1], w0);
+  }
+  let s = ax * kv.x + ay * kv.y;
+  o.slope = vec2f(dot(s, e), dot(s, n));
+  o.foam = tr.x;
+  o.aer = tr.y;
+  o.bow = tr.z;
+  return o;
+}
+
 fn surf_hash(i: i32) -> f32 {
   var h = bitcast<u32>(i) * 747796405u + 2891336453u;
   h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
@@ -356,6 +398,8 @@ struct WaterPre {
   wclass: f32,
   wdir: vec2f,
   wn: vec2f,
+  // boat wakes: foam, aerated water, bow-wave foam
+  wake: vec3f,
 };
 
 fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
@@ -393,6 +437,9 @@ fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
   st.z *= mix(0.3, 1.2, ruffle);
   st.y *= mix(0.8, 1.1, ruffle);
   let surf = breakers(wc, shore_at(P), wclass, fp, t);
+  // A boat's track smooths the ripples for minutes (the slick behind a hull).
+  let wk = wake_at(P, e, n);
+  st.z *= 1.0 - 0.6 * clamp(wk.aer, 0.0, 1.0);
 
   let xo = ocean_coord(P);
   var lod = vec3f(0.0);
@@ -430,7 +477,7 @@ fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
   let jxx = 1.0 + jd.x;
   let jyy = 1.0 + jd.y;
   let J = jxx * jyy - jd.z * jd.z;
-  var slope = vec2f(sl.x * jyy - sl.y * jd.z, sl.y * jxx - sl.x * jd.z) / max(J, 0.25) + surf.slope;
+  var slope = vec2f(sl.x * jyy - sl.y * jd.z, sl.y * jxx - sl.x * jd.z) / max(J, 0.25) + surf.slope + wk.slope;
   let smag = length(slope);
   if (smag > 1.5) { slope *= 1.5 / smag; }
   let J01 = (1.0 + jd01.x) * (1.0 + jd01.y) - jd01.z * jd01.z;
@@ -491,7 +538,7 @@ fn water_pre(P: vec3f, V: vec3f, dist: f32, aux: vec4f) -> WaterPre {
   let ks = mix(0.5, 0.12, smoothstep(250.0, 2500.0, dist));
   var Rs = reflect(V, normalize(upn + (Nw - upn) * ks));
   Rs = normalize(Rs + upn * max(0.03 - dot(Rs, upn), 0.0));
-  return WaterPre(l, e, n, N, Tx, Ty, cv, refl, Rs, F, ndv, wc, xo, x0, fp, hgt, surf.h, surf.foam, st, lod[0], J01, wd, wclass, wdir, wn);
+  return WaterPre(l, e, n, N, Tx, Ty, cv, refl, Rs, F, ndv, wc, xo, x0, fp, hgt, surf.h, surf.foam, st, lod[0], J01, wd, wclass, wdir, wn, vec3f(wk.foam, wk.aer, wk.bow));
 }
 
 fn water_post(P: vec3f, V: vec3f, dist: f32, tint: vec3f, wp: WaterPre, ssr_hit: vec4f) -> vec3f {
@@ -622,6 +669,21 @@ fn water_post(P: vec3f, V: vec3f, dist: f32, tint: vec3f, wp: WaterPre, ssr_hit:
       let k = body * fg.x * (0.42 + 0.58 * fresh);
       aer = max(aer, body * fg.x);
       foam = max(foam, clamp(k * (1.0 + 0.9 * fresh) - (1.0 - lc) * (1.0 - k) * 1.8, 0.0, 1.0) * fnear);
+    }
+    // Boats' trails: churned white water down the middle, ragged and
+    // streaked along the track, in pale aerated water a little wider; the
+    // bow waves' broken crests.
+    let wf = max(wp.wake.x, wp.wake.z * 1.2);
+    if (wf > 0.01 || wp.wake.y > 0.01) {
+      var lc = 0.5;
+      if (!plain && wp.fp < 3.0) {
+        let wA = textureSampleLevel(t_noise, s_repeat, vec3f(wp.wc / 7.0 + vec2f(0.011, 0.007) * t, 0.31), 0.0);
+        let wB = textureSampleLevel(t_noise, s_repeat, vec3f(wp.wc / 1.9 - vec2f(0.02, 0.013) * t, 0.77), 0.0);
+        lc = mix(wA.g * 0.6 + wB.b * 0.5, 0.5, smoothstep(0.4, 3.0, wp.fp));
+      }
+      let k = clamp(wf, 0.0, 1.0);
+      foam = max(foam, clamp(k * 1.35 - (1.0 - lc) * (1.0 - k) * 1.6 - (0.5 - lc) * 0.4, 0.0, 1.0) * fnear);
+      aer = max(aer, clamp(wp.wake.y, 0.0, 1.0) * 0.75);
     }
     var bub2_b = 0.5;
     if (!plain && foam > 0.0) {

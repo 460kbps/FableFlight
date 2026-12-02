@@ -253,6 +253,10 @@ pub struct Globals {
     /// xyz = pilot gaze forward direction (world space, unit), w = cockpit eye
     /// dark-adaptation 0..1 (0 outside cockpit)
     pub pit_adapt: [f32; 4],
+    /// boat wakes (boatwake.rs): the field's east axis + 1 when on; its
+    /// north axis + the trail layer to read; the camera from the near and the
+    /// far square's centres (m); their half sides (m)
+    pub wake: [[f32; 4]; 4],
 }
 
 /// Raindrops drawn around the camera in rain (as many as the rain is heavy show).
@@ -1134,6 +1138,8 @@ pub struct Frame<'a> {
     pub fluid: Option<crate::fluid::FluidFrame>,
     /// this frame's ocean spectrum (ocean.rs)
     pub ocean: Option<crate::ocean::OceanU>,
+    /// the boats' wakes to carry on and put down this frame (boatwake.rs)
+    pub wake: Option<&'a crate::boatwake::WakeFrame>,
     pub egui: Option<(Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32)>,
     pub shot: Option<std::path::PathBuf>,
     /// the start screen's title, drawn at this UI scale (None: not shown)
@@ -1493,6 +1499,8 @@ pub struct Renderer {
     vol_acc: wgpu::Buffer,
     pub fluid: crate::fluid::FluidGpu,
     ocean: crate::ocean::OceanGpu,
+    /// the boats' wakes on the water (boatwake.rs)
+    wake: crate::boatwake::WakeGpu,
     shore: crate::shore::ShoreGpu,
     fluid_t: crate::fluid::FluidTargets,
     /// game time (s) until which some smoke may still be alive, and the time now
@@ -1653,6 +1661,7 @@ struct Bg0Src {
     gclouds: wgpu::TextureView,
     snow: wgpu::TextureView,
     snow_track: wgpu::TextureView,
+    wake: wgpu::TextureView,
     /// stand-ins for the shadow passes' variant (`make_shadow_pass`)
     black: wgpu::TextureView,
     dummy_depth: wgpu::TextureView,
@@ -1702,6 +1711,7 @@ impl Bg0Src {
                 tex_res(20, &self.gclouds),
                 tex_res(21, &self.snow),
                 tex_res(22, &self.snow_track),
+                tex_res(23, &self.wake),
             ],
         })
     }
@@ -2225,12 +2235,12 @@ impl Renderer {
         log::info!("MSAA {}x", msaa());
         let al = adapter.limits();
         if al.max_texture_dimension_2d < 8192
-            || al.max_sampled_textures_per_shader_stage < 26
+            || al.max_sampled_textures_per_shader_stage < 27
             || al.max_storage_buffers_per_shader_stage < 8
             || al.max_storage_textures_per_shader_stage < 4
         {
             anyhow::bail!(
-                "GPU {} does not meet required limits (need max_texture_dimension_2d >= 8192 [{}], sampled_textures >= 26 [{}], storage_buffers >= 8 [{}], storage_textures >= 4 [{}])",
+                "GPU {} does not meet required limits (need max_texture_dimension_2d >= 8192 [{}], sampled_textures >= 27 [{}], storage_buffers >= 8 [{}], storage_textures >= 4 [{}])",
                 info.name,
                 al.max_texture_dimension_2d,
                 al.max_sampled_textures_per_shader_stage,
@@ -2241,7 +2251,7 @@ impl Renderer {
         let defaults = wgpu::Limits::default();
         let required_limits = wgpu::Limits {
             max_texture_dimension_2d: al.max_texture_dimension_2d.min(16384).max(8192),
-            max_sampled_textures_per_shader_stage: al.max_sampled_textures_per_shader_stage.clamp(26, 64),
+            max_sampled_textures_per_shader_stage: al.max_sampled_textures_per_shader_stage.clamp(27, 64),
             max_storage_buffers_per_shader_stage: al.max_storage_buffers_per_shader_stage.max(defaults.max_storage_buffers_per_shader_stage).min(16),
             max_storage_textures_per_shader_stage: al.max_storage_textures_per_shader_stage.max(defaults.max_storage_textures_per_shader_stage).min(8),
             max_samplers_per_shader_stage: al.max_samplers_per_shader_stage.max(defaults.max_samplers_per_shader_stage).min(32),
@@ -2525,6 +2535,7 @@ impl Renderer {
             queue.submit([enc.finish()]);
         }
         let ocean = crate::ocean::OceanGpu::new(d, &queue);
+        let wake = crate::boatwake::WakeGpu::new(d);
         let shore = crate::shore::ShoreGpu::new(d, &queue, PHOTO_MASK_FMT);
         let wave = upload_mips(d, &queue, "wave", 256, wgpu::TextureFormat::Rgba8Unorm, 4, &crate::sources::mip_chain(wave_texture(), 256, 4));
         let ground_mats = GroundMats::new(d, &queue);
@@ -2559,6 +2570,7 @@ impl Renderer {
                 tex_entry(20, d2, false),
                 tex_entry(21, d2, false),
                 tex_entry(22, d2, false),
+                tex_entry(23, wgpu::TextureViewDimension::D2Array, false),
             ],
         });
         // Coverage of the photorealistic 3D tiles, seen from above (tiles3d.rs).
@@ -2604,6 +2616,7 @@ impl Renderer {
                     tex_res(20, &gclouds_view),
                     tex_res(21, &snow_view),
                     tex_res(22, &snow_track_view),
+                    tex_res(23, &wake.view),
                 ],
             })
         };
@@ -2612,7 +2625,7 @@ impl Renderer {
         let bg0_src = Bg0Src {
             layout: l0.clone(), ub: globals_ub.clone(), trans: lut_trans.clone(), ms: lut_ms.clone(), sky: lut_sky.clone(), noise: noise.clone(), wave: wave.clone(),
             s_clamp: s_clamp.clone(), s_repeat: s_repeat.clone(), s_shadow: s_shadow.clone(), s_aniso: s_aniso.clone(), vol: vol_light.clone(), det_alb: det_alb.clone(), det_nrm: det_nrm.clone(),
-            s_detail: s_detail.clone(), mask: photo_mask.clone(), cs: cs_mix.clone(), ocean: ocean.view.clone(), shore: shore.view.clone(), glow: glow_view.clone(), gclouds: gclouds_view.clone(), snow: snow_view.clone(), snow_track: snow_track_view.clone(),
+            s_detail: s_detail.clone(), mask: photo_mask.clone(), cs: cs_mix.clone(), ocean: ocean.view.clone(), shore: shore.view.clone(), glow: glow_view.clone(), gclouds: gclouds_view.clone(), snow: snow_view.clone(), snow_track: snow_track_view.clone(), wake: wake.view.clone(),
             black: black.clone(), dummy_depth: dummy_depth.clone(), dummy_vol: dummy_vol.clone(), no_cs: no_cs.clone(),
         };
         // Variant for passes that render into the LUTs / shadow map / smoke volume / photo mask / cloud shadow themselves.
@@ -3556,7 +3569,7 @@ impl Renderer {
             globals_ub, bg0, bg0_pre, bg0_shadow, lut_sky, shadow, shadow_res: SHADOW_RES, bg0_src, scale: 1.0, ao: true, cloud_step: 1.0, l_tile, l_build, l_comp_cls, l_comp_main, l_comp_edge, l_comp_globe, l_hiz, ap_l, ap_t, cloud_refl, bg_atmlut, bg_comp_sky, p_hiz_build, p_ap_build, p_sky_build, p_cloud_refl, p_cloud_refl_plain, l_cloud, l_cloud_storm, l_cloud_rain, l_cloud_apply, l_cloud_temporal, l_post, l_pdraw, l_glass,
             tile_ub, l_photo, photo_ub, p_photo, p_photo_mask, p_photo_shadow, p_photo_shadow_fast, l_skin, p_skin, skin_slots, p_water_top, p_lamp_top, photo_mask, photo_mask_dirty: true, photo_mask_big: false, shadow_all: shadow_all.clone(), light_cover, light_cover_view, glow_tex, gclouds_tex, snow_tex, snow_track_tex, build_ub, obj_ub, bg_obj, l_obj, paint_ub, font_ub, tile_ibuf, tile_nidx: ix.len() as u32,
             p_sky, p_terrain, p_terrain_far, p_terrain_water, p_terrain_tess, p_terrain_cells, p_terrain_photo, p_terrain_tess_photo, p_terrain_cells_photo, tess_ibuf, tess_idx, tess_buf, tess_cap, cell_ibuf, p_build, p_build_whole, p_build_shadow, obj_gen: None, obj_gen_rx: Some(obj_gen_rx), wait_objs: false, obj_wait: None, obj_src, pl_obj, obj_fast: None, obj_fast_rx: None, p_comp_cls, p_comp_sky, p_comp_opaque, p_comp_glass, p_comp_water, p_comp_edge, p_composite, p_composite_edge, p_cloud, p_cloud_plain, p_cloud_classify, p_cloud_plain_cls, p_cloud_storm_cls, p_cloud_rain, p_cloud_apply, p_cloud_temporal, p_particles, p_taa, p_psim, p_down, p_up, p_final, p_final_taa, p_blit,
-            psim_ub, pbuf, bg_psim, phead: 0, p_vol, bg_vol_a, bg_vol_b, vol_acc, fluid, fluid_t, ocean, shore, p_shore_cover, smoke_until: 0.0, parts_until: 0.0, now: 0.0, black, targets, cloud_flip: 0, cloud_hist_ok: false, clouds: true, cloud_shadows: true, vendor: info.vendor, cshadow, lut_bake, lut_haze: 1.0, taa_flip: 0, taa_hist_ok: false, up, gpu: info.clone(), meshes: Vec::new(), egui, instance, window, gpu_error, device_lost, surface, config,
+            psim_ub, pbuf, bg_psim, phead: 0, p_vol, bg_vol_a, bg_vol_b, vol_acc, fluid, fluid_t, ocean, wake, shore, p_shore_cover, smoke_until: 0.0, parts_until: 0.0, now: 0.0, black, targets, cloud_flip: 0, cloud_hist_ok: false, clouds: true, cloud_shadows: true, vendor: info.vendor, cshadow, lut_bake, lut_haze: 1.0, taa_flip: 0, taa_hist_ok: false, up, gpu: info.clone(), meshes: Vec::new(), egui, instance, window, gpu_error, device_lost, surface, config,
             #[cfg(any(windows, target_os = "linux"))] xr,
             #[cfg(any(windows, target_os = "linux"))] xr_error,
             #[cfg(any(windows, target_os = "linux"))] xr_eye: None,
@@ -5055,6 +5068,10 @@ impl Renderer {
                 self.ocean.compute(q, &mut enc, o);
             }
             mark(&mut enc, "ocean.fft");
+            if let Some(w) = f.wake {
+                self.wake.draw(q, &mut enc, w);
+            }
+            mark(&mut enc, "boat.wakes");
             if f.g.weather[3] != self.lut_haze {
                 self.lut_haze = f.g.weather[3];
                 self.lut_bake.draw(&mut enc);

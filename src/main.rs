@@ -13,6 +13,8 @@ mod approach;
 mod audio;
 mod autopilot;
 mod balloons;
+mod boats;
+mod boatwake;
 mod turbines;
 mod power;
 mod birds;
@@ -851,6 +853,10 @@ struct Game {
     turbine_insts: usize,
     balloons_level: Option<graphics::Level>,
     balloon_view: Option<[f64; 4]>,
+    /// boats and ships on the water near the camera (boats.rs), and the setting for this run if given
+    boats: boats::Boats,
+    boats_level: Option<graphics::Level>,
+    boat_view: Option<[f64; 4]>,
     /// the flown aircraft's shape for bird strikes, and which type it is of
     bird_shape: (&'static str, birds::Shape),
     /// an airport start being prepared: (airport, the airfield if it could be put together, runway, on approach, keep the local time)

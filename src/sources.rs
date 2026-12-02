@@ -257,6 +257,11 @@ impl Sources {
         Ok(mvt::decode(&self.vector_bytes(id)?, &["water", "landcover", "landuse", "transportation", "place"]))
     }
 
+    /// Any layers of a vector tile (boats.rs: water, ferries, harbours).
+    pub fn vector_layers(&self, id: TileId, want: &[&str]) -> Result<HashMap<String, mvt::Layer>> {
+        Ok(mvt::decode(&self.vector_bytes(id)?, want))
+    }
+
     fn vector_bytes(&self, id: TileId) -> Result<Vec<u8>> {
         let key = format!("vec/{}/{}/{}.pbf", id.z, id.x, id.y);
         let data = match std::fs::read(self.fetch.root.join(&key)) {

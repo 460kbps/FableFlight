@@ -294,6 +294,15 @@ impl Graphics {
                 }
             });
         });
+        let (n, _, ships, _) = crate::boats::caps(self.boats);
+        let boats = if n > 0 { t!("graphics.boats_caps", n, ships / 1000.0) } else { t!("graphics.no_boats").to_string() };
+        row(ui, t!("graphics.boats"), &help(t!("graphics.boats_hint"), boats), |ui| {
+            menu::segments(ui, |ui| {
+                for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
+                    menu::seg(ui, &mut self.boats, l, l.label());
+                }
+            });
+        });
         let km = crate::power::reach(self.power) / 1000.0;
         let power = if km > 0.0 { t!("graphics.power_lines_caps", km) } else { t!("graphics.no_power_lines").to_string() };
         row(ui, t!("graphics.power_lines"), &help(t!("graphics.power_lines_hint"), power), |ui| {

@@ -12,6 +12,7 @@ mod ap;
 mod pages;
 mod combat;
 mod obstacles;
+mod boats;
 mod sound;
 mod frame;
 mod start_menu;

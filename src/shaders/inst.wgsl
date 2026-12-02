@@ -89,6 +89,11 @@ fn world(p: vec3f, w: f32, m0: vec4f, m1: vec4f, m2: vec4f) -> vec3f {
       Nout = fs.N;
       mirror = fs.mirror;
     }
+  } else if (m > 2.45) {
+    // Boats and ships (boats.rs `mat`).
+    let bs = boat_surface(in, N, V, m, l, sh, px);
+    c = bs.rgb;
+    mirror = bs.a;
   } else if (m > 1.15) {
     // Hot-air balloons (balloons.rs, balloons.py's MAT_CODE).
     let bs = balloon_surface(in, N, V, m, l, sh, px);
@@ -333,4 +338,162 @@ fn balloon_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px_
   // Rounded strands: the normal tips up on their top half, down below.
   N = normalize(N + up * cos(3.14159 * fv) * 0.55 * dt * (1.0 - stake_m));
   return vec4f(shade_lit(in.P, N, albedo, l, sh), 0.0);
+}
+
+// ------------------------------------------------------------ boats and ships
+// Materials by colour alpha (boats.rs `mat`): 2.50 hull paint (the
+// instance's tint), 2.55 antifouling and boot-top (vertex colour), 2.60
+// plain paint, 2.62 a deckhouse with rows of windows, 2.63 one with bands of
+// glazing, 2.65 steel deck, 2.67 teak deck, 2.70 glass, 2.75 containers,
+// 2.80 sailcloth, 2.85 bright metal, 2.90 black (rubber, soot), 2.95 the
+// funnel's company colour (instance ext.rgb). Instance tint.a: a seed 0..0.4.
+// Local positions (in.L) are metres in the model, x across (starboard), y up
+// from the waterline, z aft.
+
+fn boat_glass(V: vec3f, N: vec3f, up: vec3f, l: Light, sh: f32) -> vec3f {
+  let ndv = max(dot(-V, N), 0.0);
+  let F = 0.05 + 0.95 * pow(1.0 - ndv, 5.0);
+  let R = reflect(V, N);
+  let Hh = normalize(G.sun_dir.xyz - V);
+  var c = vec3f(0.012, 0.016, 0.02) * (l.sun / PI + l.amb);
+  c += sky_lut(normalize(R + up * max(0.02 - dot(R, up), 0.0))) * F * 0.8;
+  c += l.sun * pow(max(dot(N, Hh), 0.0), 400.0) * 3.0 * sh;
+  return c;
+}
+
+fn boat_surface(in: VOut, N0: vec3f, V: vec3f, m: f32, l: Light, sh: f32, px: f32) -> vec4f {
+  let L = in.L;
+  let Ln = normalize(in.Ln);
+  let up = l.upn;
+  var N = N0;
+  var albedo = in.col.rgb;
+  var gloss = 0.03;
+  var spow = 40.0;
+  var mirror = 0.0;
+  var glow = vec3f(0.0);
+  let seed = in.tint.a * 61.0;
+  let night = 1.0 - smoothstep(-0.06, 0.1, dot(up, G.sun_dir.xyz));
+  // (Which way a vertical face runs: its length along the hull or across it.)
+  let side = abs(Ln.x) > abs(Ln.z);
+  let along = select(L.x, L.z, side);
+  let vert = abs(Ln.y) < 0.55;
+  let grime_n = textureSampleLevel(t_noise, s_repeat, L * vec3f(0.05, 0.11, 0.05) + seed, 0.0);
+  if (m < 2.525) {
+    // Hull paint: welded plates (seams a faint relief every 2.4 m up and
+    // 10 m along), rust weeping from the scuppers and anchors, a dirty band
+    // at the waterline.
+    albedo = in.tint.rgb;
+    if (vert) {
+      let streak = textureSampleLevel(t_noise, s_repeat, vec3f(along * 0.45, L.y * 0.02, seed + 0.3), 0.0).r;
+      let rust = smoothstep(0.62, 0.85, streak) * (0.4 + 0.6 * grime_n.g) * detail(px, 0.5);
+      albedo = mix(albedo, vec3f(0.16, 0.06, 0.025), rust * 0.45);
+      let seam = max(lines(L.y, 2.4, 0.02, px), lines(along, 10.0, 0.006, px)) * detail(px, 0.3);
+      albedo *= 1.0 - 0.12 * seam;
+      albedo *= mix(0.78, 1.0, smoothstep(0.3, 1.6, L.y));
+    }
+    albedo *= 0.85 + 0.3 * grime_n.b;
+    gloss = 0.05;
+    spow = 60.0;
+  } else if (m < 2.575) {
+    // Antifouling and boot-top: matte, wet.
+    albedo *= 0.8 + 0.3 * grime_n.r;
+    gloss = 0.08;
+  } else if (m < 2.61) {
+    // Plain paint: deckhouses, cranes, masts, lifeboats.
+    albedo *= 0.9 + 0.2 * grime_n.g;
+    gloss = 0.05;
+    spow = 50.0;
+  } else if (m < 2.645) {
+    // Deckhouse walls with their windows: a row a deck (2.8 m); square
+    // windows every 1.8 m (2.62) or a band of glazing with mullions (2.63).
+    albedo *= 0.88 + 0.2 * grime_n.g;
+    gloss = 0.05;
+    if (vert) {
+      let fv = fract((L.y - 0.5) / 2.8);
+      var win = step(0.38, fv) * step(fv, 0.72);
+      var cell = floor((L.y - 0.5) / 2.8) * 37.0;
+      if (m < 2.625) {
+        let fu = fract(along / 1.8 + 0.5);
+        win *= step(0.22, fu) * step(fu, 0.78);
+        cell += floor(along / 1.8 + 0.5);
+      } else {
+        let mull = lines(along, 1.25, 0.06, px);
+        win *= 1.0 - mull;
+        cell += floor(along / 5.0);
+      }
+      win *= detail(px, 0.8) * 0.85 + 0.15;
+      if (win > 0.0) {
+        let g = boat_glass(V, N, up, l, sh);
+        let lit = step(hash1(cell + seed * 13.0), 0.55 + 0.3 * night);
+        glow = vec3f(1.0, 0.78, 0.5) * lit * night * 0.02 * G.sun_dir.w * win;
+        let c = mix(shade_lit(in.P, N, albedo, l, sh), g, win) + glow;
+        g_amb = vec3f(0.0);
+        return vec4f(c, 0.0);
+      }
+    }
+  } else if (m < 2.66) {
+    // Steel deck: worn paint, non-skid, scuffed paler where the crew walk.
+    albedo *= 0.75 + 0.5 * grime_n.r;
+    albedo = mix(albedo, vec3f(0.2, 0.19, 0.18), 0.25 * smoothstep(0.55, 0.8, grime_n.g));
+    gloss = 0.01;
+  } else if (m < 2.685) {
+    // Teak: planks along the boat with black caulking.
+    let plank = lines(L.x, 0.11, 0.08, px) * detail(px, 0.11);
+    let tone = 0.85 + 0.3 * hash1(floor(L.x / 0.11) * 3.1 + floor(L.z / 4.0));
+    albedo *= tone * (1.0 - 0.6 * plank) * (0.85 + 0.3 * grime_n.b);
+    gloss = 0.01;
+  } else if (m < 2.72) {
+    let c = boat_glass(V, N, up, l, sh);
+    g_amb = vec3f(0.0);
+    return vec4f(c, 0.1);
+  } else if (m < 2.775) {
+    // Containers: 40-foot boxes (12.19 m, the bays every 12.5 m), 2.44 m
+    // across, 2.59 m high (rows across, tiers up from the waterline), each
+    // its own colour; corrugated sides, dark gaps between.
+    let ix = floor(L.x / 2.44);
+    let iy = floor(L.y / 2.59);
+    let iz = floor(L.z / 12.5);
+    let h = hash3(vec3f(ix, iy, iz) + seed);
+    var pal = array<vec3f, 9>(vec3f(0.30, 0.05, 0.03), vec3f(0.03, 0.07, 0.20), vec3f(0.05, 0.16, 0.07), vec3f(0.30, 0.30, 0.28), vec3f(0.60, 0.60, 0.57), vec3f(0.50, 0.16, 0.02), vec3f(0.55, 0.40, 0.04), vec3f(0.03, 0.18, 0.20), vec3f(0.18, 0.09, 0.04));
+    albedo = pal[u32(h * 8.999)] * (0.8 + 0.35 * hash1(h * 91.0));
+    let gz = 1.0 - step(fract(L.z / 12.5) * 12.5, 12.19);
+    var gap = max(lines(L.x, 2.44, 0.025, px), lines(L.y, 2.59, 0.025, px));
+    gap = max(gap, gz);
+    albedo *= 1.0 - 0.75 * gap * detail(px, 0.15);
+    if (vert && side) {
+      let rib = sin(L.z * 6.2831853 / 0.28);
+      N = normalize(N0 + cross(up, N0) * rib * 0.18 * detail(px, 0.3));
+    }
+    albedo *= 0.85 + 0.3 * grime_n.r;
+    gloss = 0.02;
+  } else if (m < 2.825) {
+    // Sailcloth: cross-cut panels with their seams, the sun through it.
+    let seam = lines(L.y, 0.9, 0.03, px) * detail(px, 0.9);
+    albedo *= 1.0 - 0.08 * seam;
+    let back = max(dot(-N, G.sun_dir.xyz), 0.0) * smoothstep(-0.05, 0.1, dot(up, G.sun_dir.xyz));
+    let c = shade_lit(in.P, N, albedo, l, sh) + albedo * l.sun * back * 0.35;
+    return vec4f(c, 0.0);
+  } else if (m < 2.875) {
+    // Bright metal: masts, booms, rails.
+    let R = reflect(V, N);
+    let Hh = normalize(G.sun_dir.xyz - V);
+    var c = shade_lit(in.P, N, albedo * 0.5, l, sh);
+    c += sky_lut(normalize(R + up * 0.1)) * albedo * 0.5;
+    c += l.sun * pow(max(dot(N, Hh), 0.0), 80.0) * sh;
+    return vec4f(c, 0.2);
+  } else if (m < 2.925) {
+    albedo *= 0.8 + 0.4 * grime_n.r;
+    gloss = 0.02;
+  } else {
+    // The funnel in its company's colours (fictional).
+    albedo = in.ext.rgb * (0.9 + 0.2 * grime_n.g);
+    gloss = 0.05;
+  }
+  let Hh = normalize(G.sun_dir.xyz - V);
+  let ndv = max(dot(-V, N), 0.0);
+  let F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+  var c = shade_lit(in.P, N, albedo, l, sh);
+  c += l.sun * pow(max(dot(N, Hh), 0.0), spow) * gloss * 6.0 * sh;
+  c += sky_lut(normalize(reflect(V, N) + up * 0.1)) * F * gloss * 3.0;
+  return vec4f(c + glow, mirror);
 }
