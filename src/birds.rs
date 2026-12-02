@@ -579,11 +579,13 @@ pub struct Birds {
     /// strike counts again (s)
     tick: u64,
     strike_gap: f64,
+    /// boats under way near and how many of them have gulls' interest (for the log)
+    lures: (usize, usize),
 }
 
 impl Default for Birds {
     fn default() -> Self {
-        Self { flocks: Vec::new(), rng: Rng(0x9E37_79B9_7F4A_7C15), next_spawn: 0.5, time: 0.0, forced: Vec::new(), last_cam: None, settled: 0.0, tick: 0, strike_gap: 0.0 }
+        Self { flocks: Vec::new(), rng: Rng(0x9E37_79B9_7F4A_7C15), next_spawn: 0.5, time: 0.0, forced: Vec::new(), last_cam: None, settled: 0.0, tick: 0, strike_gap: 0.0, lures: (0, 0) }
     }
 }
 
@@ -682,8 +684,10 @@ impl Birds {
     pub fn census(&self) -> String {
         let n = |p: &dyn Fn(&Flock) -> bool| self.flocks.iter().filter(|f| p(f)).map(|f| f.birds.len()).sum::<usize>();
         format!(
-            "{} gulls after boats, {} over harbours, {} wheeling over the shore, {} in a murmuration{}, {} geese in skeins",
+            "{} gulls after boats ({} of {} boats under way near would have them), {} over harbours, {} wheeling over the shore, {} in a murmuration{}, {} geese in skeins",
             n(&|f| f.follow.is_some()),
+            self.lures.1,
+            self.lures.0,
             n(&|f| f.circling && f.circle_left.is_infinite()),
             n(&|f| f.circling && f.circle_left.is_finite()),
             n(&|f| f.murmuration),
@@ -722,7 +726,8 @@ impl Birds {
                 Kind::Goose if on_the_move => skein_slot(i, n, sp.span, long_left),
                 Kind::Buzzard => DVec3::new(r.range(-30.0, 30.0), r.range(-30.0, 30.0), r.range(-15.0, 15.0)),
                 _ => {
-                    let rad = if murm { 50.0 + 3.0 * (n as f64).sqrt() } else { 4.0 + 3.0 * (n as f64).sqrt() };
+                    // (A murmuration packed close, as the real ones are: 60 m across for 1,500.)
+                    let rad = if murm { 15.0 + 1.2 * (n as f64).sqrt() } else { 4.0 + 3.0 * (n as f64).sqrt() };
                     // (A murmuration is wide but not so tall.)
                     DVec3::new(r.range(-rad, rad), r.range(-rad, rad), r.range(-0.35, 0.35) * rad.min(90.0))
                 }
@@ -777,6 +782,7 @@ impl Birds {
         }
         self.time += dt;
         self.tick = self.tick.wrapping_add(1);
+        self.lures = (env.boats.len(), env.boats.iter().filter(|l| pulls(l)).count());
         self.strike_gap = (self.strike_gap - dt).max(0.0);
         // The camera jumped (a respawn, a new place): start afresh there.
         if self.last_cam.is_some_and(|p| p.distance(cam) > 1000.0) {
@@ -1364,11 +1370,11 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
 fn murmur_slot(s: DVec3, m: &Murmur, e: DVec3, n: DVec3, u: DVec3) -> DVec3 {
     let sx = s.x * m.kx;
     let sy = s.y * m.ky;
-    let sz = s.z * 1.6 + 25.0 * fast_sin(s.x * 0.03 + m.a);
+    let sz = s.z * 1.6 + 10.0 * fast_sin(s.x * 0.05 + m.a);
     let x = sx * m.cy - sy * m.sy;
     let y = sx * m.sy + sy * m.cy;
     // A wave travelling across it.
-    let wave = 12.0 * fast_sin(x * 0.04 - m.t * 1.6);
+    let wave = 6.0 * fast_sin(x * 0.06 - m.t * 1.6);
     e * x + n * y + u * (sz + wave)
 }
 
