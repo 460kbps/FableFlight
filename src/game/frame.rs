@@ -647,9 +647,11 @@ impl Game {
             }
             // Birds (birds.rs): fly, dive out of the way, now and then strike.
             if !in_menu {
+                crate::gputime::cpu("sim.destruction+birds");
                 for s in self.step_birds(dt) {
                     self.bird_strike(s, &mut femit);
                 }
+                crate::gputime::cpu("birds.step");
                 self.step_balloons(dt);
                 self.step_turbines(dt);
             }
@@ -1659,8 +1661,10 @@ impl Game {
             self.ground_instances(cam, &mut insts);
             let world = &self.world;
             let before = insts.len();
+            crate::gputime::cpu("instances(cars,airport,birds)");
             self.birds.instances(cam, 2.0 * (fov as f64 * 0.5).tan() / h as f64, &|rel, r| world.in_view(rel, r), &mut insts);
             self.bird_insts = insts.len() - before;
+            crate::gputime::cpu("birds.instances");
             self.balloons.instances(cam, self.time, &|rel, r| world.in_view(rel, r), &mut insts, &mut people);
             let wind = self.turbine_wind(cam);
             let before = insts.len();
