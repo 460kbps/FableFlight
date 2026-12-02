@@ -1186,7 +1186,7 @@ impl Game {
         }
         crate::gputime::cpu("world.photo3d_stream");
         if dt > 0.0 {
-            self.world.update_traffic(dt as f32, focus_abs);
+            self.world.update_traffic(dt as f32, focus_abs, self.time as f32);
             let (weekday, local) = calendar::weekday(self.doy, self.utc, geo::pos_to_lla(focus_abs).1.to_degrees());
             let player = (!self.crashed && !in_menu).then_some(self.plane.pos);
             self.world.update_airports(dt as f32, self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32, (cars::activity(local as f32, weekday) * 1.2).clamp(0.25, 1.0), player, focus_abs);

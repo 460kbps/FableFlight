@@ -39,7 +39,7 @@ impl Game {
     }
 
     /// --detail-view: where to look from and at, and which way is up, for
-    /// the nearest of a kind (0 a lighthouse's lamp).
+    /// the nearest of a kind (0 a lighthouse's lamp, 2 a stop line at traffic signals).
     pub(crate) fn detail_view_target(&mut self) -> Option<(DVec3, DVec3, DVec3)> {
         let [kind, yaw, pitch, dist] = self.detail_view?;
         // (The nearest to where the aircraft is when one is first found;
@@ -47,6 +47,7 @@ impl Game {
         let from = self.detail_at.unwrap_or(self.plane.pos);
         let at = match kind as i32 {
             0 => self.lighthouses.view_target(from).map(|(p, _)| p)?,
+            2 => self.world.nearest_signal(from).map(|(p, _)| p)?,
             _ => return None,
         };
         self.detail_at = Some(at);

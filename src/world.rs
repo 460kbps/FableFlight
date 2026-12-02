@@ -886,8 +886,9 @@ impl World {
         self.craters.push((pos, radius));
     }
 
-    /// Drive the traffic on the tiles around a point.
-    pub fn update_traffic(&mut self, dt: f32, focus: DVec3) {
+    /// Drive the traffic on the tiles around a point; `time`: the clock
+    /// the traffic signals keep (Globals time.x).
+    pub fn update_traffic(&mut self, dt: f32, focus: DVec3, time: f32) {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let mut exits: Vec<(TileId, cars::Exit, glam::Vec3)> = Vec::new();
@@ -898,7 +899,7 @@ impl World {
             }
             let up = b.center.normalize().as_vec3();
             let mut cs = std::mem::take(&mut b.cars);
-            for e in cars::step(&b.net, &mut cs, dt, up, tick) {
+            for e in cars::step(&b.net, &mut cs, dt, up, tick, time) {
                 let was = cars::pose(&b.net, &e.car, up).0;
                 exits.push((*id, e, was));
             }
@@ -932,6 +933,29 @@ impl World {
                 b.cars.push(c);
             }
         }
+    }
+
+    /// The nearest stop line at traffic signals to `from`: where it is, and
+    /// the road's direction there (--detail-view).
+    pub fn nearest_signal(&self, from: DVec3) -> Option<(DVec3, glam::Vec3)> {
+        let mut best: Option<(f64, DVec3, glam::Vec3)> = None;
+        for slot in self.builds.values() {
+            let BSlot::Ready(b) = slot else { continue };
+            if (b.center - from).length() - b.radius > 3000.0 {
+                continue;
+            }
+            for p in &b.net.paths {
+                for (s, _, _) in &p.signals {
+                    let (q, d) = p.sample(*s);
+                    let at = b.center + q.as_dvec3();
+                    let dd = at.distance(from);
+                    if best.as_ref().is_none_or(|x| dd < x.0) {
+                        best = Some((dd, at, d));
+                    }
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
     }
 
     /// Instances for every visible moving and parked car; and, at night

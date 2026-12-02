@@ -29,6 +29,25 @@ pub struct Path {
     pub junctions: Vec<(f32, u64)>,
     /// crossings and stop lines nobody parks on: (distance along, radius)
     pub keep_clear: Vec<(f32, f32)>,
+    /// traffic signals the traffic stops at, in order along: where the
+    /// stop line is (distance along), for which direction (true: the way
+    /// of increasing distance), and the signal's seed (`signal_green`)
+    pub signals: Vec<(f32, bool, u8)>,
+}
+
+/// What a traffic signal shows at `time` (Globals time.x, s): 0 green, 1
+/// amber, 2 red. Its `seed` (the junction's phase, and which of the two
+/// crossing directions it faces in the top bit) is the one its heads are
+/// drawn with: buildings.wgsl cycles them the same way.
+pub fn signal_state(seed: u8, time: f32) -> u8 {
+    let ph = (time / 46.0 + (seed & 127) as f32 / 128.0 + (seed >> 7) as f32 * 0.5).rem_euclid(1.0);
+    if ph < 0.44 {
+        0
+    } else if ph < 0.5 {
+        1
+    } else {
+        2
+    }
 }
 impl Path {
     /// Position and direction of travel at a distance along the path.
@@ -779,6 +798,7 @@ pub fn build(cx: &Ctx, vt: &VecTile, src: &crate::sources::Sources, mesh: &mut M
                 .collect();
             let side = |i: usize, s: f32, w: f32| [pts[i][0] + nrm[i].x * s * w / um, pts[i][1] + nrm[i].y * s * w / um];
 
+            let mut signals: Vec<(f32, bool, u8)> = Vec::new();
             if line.brunnel != 2 {
                 if bridge {
                     // Solid deck with parapets, soffit and piers, in the building mesh.
@@ -896,13 +916,15 @@ pub fn build(cx: &Ctx, vt: &VecTile, src: &crate::sources::Sources, mesh: &mut M
                                 continue;
                             }
                             let (p, nl, d, deck) = at(s);
+                            let (jp, ..) = at(*sj);
+                            let key = node_key(cx.id, jp, ext);
+                            let axis = ((d.y.atan2(d.x) / std::f32::consts::FRAC_PI_2 + 0.5).floor() as i32 & 1) as u8;
+                            let seed = (hash(key as u32 ^ (key >> 32) as u32, 7) * 127.0) as u8 | axis << 7;
+                            // The traffic stops at the line a little past the signal post.
+                            signals.push((s + dir * 1.5, dir > 0.0, seed));
                             // Arriving traffic keeps to its own side of the road.
                             let sgn = if (dir < 0.0) != left { 1.0 } else { -1.0 };
                             if let Some((m, z)) = stand(p, nl, sgn * (kerb + 0.5), deck) {
-                                let (jp, ..) = at(*sj);
-                                let key = node_key(cx.id, jp, ext);
-                                let axis = ((d.y.atan2(d.x) / std::f32::consts::FRAC_PI_2 + 0.5).floor() as i32 & 1) as u8;
-                                let seed = (hash(key as u32 ^ (key >> 32) as u32, 7) * 127.0) as u8 | axis << 7;
                                 signal(cx, mesh, m, -nl * sgn, d, z, if kerb > 5.0 { kerb * 0.6 } else { 0.0 }, seed);
                             }
                         }
@@ -944,6 +966,10 @@ pub fn build(cx: &Ctx, vt: &VecTile, src: &crate::sources::Sources, mesh: &mut M
                     edge: edges,
                     junctions: Vec::new(),
                     keep_clear: stops.iter().map(|(s, j)| (*s, j.half + 6.5)).collect(),
+                    signals: {
+                        signals.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        signals
+                    },
                 });
             }
           }

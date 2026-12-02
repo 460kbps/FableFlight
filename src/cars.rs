@@ -447,7 +447,8 @@ fn lane_order(cars: &[Car]) -> Vec<usize> {
 }
 
 /// Advance every car of one tile. Cars that leave the tile are returned.
-pub fn step(net: &RoadNet, cars: &mut Vec<Car>, dt: f32, up: Vec3, tick: u32) -> Vec<Exit> {
+/// `time`: the clock the traffic signals keep (Globals time.x, s).
+pub fn step(net: &RoadNet, cars: &mut Vec<Car>, dt: f32, up: Vec3, tick: u32, time: f32) -> Vec<Exit> {
     // Following distance: sort the cars of each lane and look at the one in front.
     let order = lane_order(cars);
     for c in cars.iter_mut() {
@@ -473,6 +474,11 @@ pub fn step(net: &RoadNet, cars: &mut Vec<Car>, dt: f32, up: Vec3, tick: u32) ->
             target = target.min(4.5 + ahead * 0.45);
         }
         target = target.min((c.gap - 2.5).max(0.0) * 0.9);
+        // Stop at a red light (or an amber one there is room to stop for).
+        if let Some(stop) = signal_ahead(p, c, time) {
+            // (Braking at about 2.5 m/s² to a halt half a metre short of the line.)
+            target = target.min((5.0 * (stop - 0.5).max(0.0)).sqrt());
+        }
         c.v += (target - c.v).clamp(-7.0 * dt, 2.6 * dt);
         c.v = c.v.max(0.0);
         let before = c.s;
@@ -525,6 +531,31 @@ pub fn step(net: &RoadNet, cars: &mut Vec<Car>, dt: f32, up: Vec3, tick: u32) ->
         }
     }
     exits
+}
+
+/// How far ahead (m, to the front bumper) a car has to stop for a traffic
+/// signal on its road showing red or amber; none if it is green, or amber
+/// and the car too close to stop (it goes through).
+fn signal_ahead(p: &crate::roads::Path, c: &Car, time: f32) -> Option<f32> {
+    if p.signals.is_empty() {
+        return None;
+    }
+    let half = CAR_LEN[c.model as usize] * 0.5;
+    let sig = if c.fwd {
+        p.signals.iter().find(|s| s.1 && s.0 - c.s - half > -1.0)
+    } else {
+        p.signals.iter().rev().find(|s| !s.1 && c.s - s.0 - half > -1.0)
+    }?;
+    let d = if c.fwd { sig.0 - c.s - half } else { c.s - sig.0 - half };
+    if d > 70.0 {
+        return None;
+    }
+    match crate::roads::signal_state(sig.2, time) {
+        0 => None,
+        // Amber: stopped if it can be done braking at 3.5 m/s².
+        1 if c.v * c.v / 7.0 > d.max(0.0) + 1.0 => None,
+        _ => Some(d.max(0.0)),
+    }
 }
 
 /// How busy the roads are through the day (0..1) by local hour and day of
