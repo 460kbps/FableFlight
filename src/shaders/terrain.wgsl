@@ -386,7 +386,7 @@ fn class_mix(uv: vec2f) -> vec3f {
 // and warmer by day). Told from the ground's colour, not its class (whose
 // texels show as blocks on coarse tiles). It lasts longer where the sun has
 // not got to (`lit`, common.wgsl frost_lit) and lies in patches. Kept off
-// what is already whiter (snow).
+// what is already as white (snow).
 fn frost_ground(c: vec3f, wc: vec2f, fw: f32, lit: f32) -> vec3f {
   let f = frost_k(lit);
   if (f < 0.003) { return c; }
@@ -394,8 +394,10 @@ fn frost_ground(c: vec3f, wc: vec2f, fw: f32, lit: f32) -> vec3f {
   let k = 0.9 * smoothstep(0.012, 0.05, lum) * (1.0 - 0.75 * smoothstep(0.18, 0.4, lum));
   let n1 = snow_noise(wc + 311.0, 170.0, fw);
   let n2 = snow_noise(wc - 57.0, 5.0, fw);
-  let a = clamp(f * k * (0.5 + 0.7 * n1) * (0.8 + 0.4 * n2), 0.0, 0.62);
-  return mix(c, max(c, FROST_C * (0.9 + 0.2 * n2)), a);
+  // (none on what is already as white: the lying snow)
+  let fc = FROST_C * (0.9 + 0.2 * n2);
+  let a = clamp(f * k * (0.5 + 0.7 * n1) * (0.8 + 0.4 * n2), 0.0, 0.62) * (1.0 - smoothstep(0.8, 1.0, lum / luma(fc)));
+  return mix(c, fc, a);
 }
 
 // ------------------------------------------------------------ the farming year
