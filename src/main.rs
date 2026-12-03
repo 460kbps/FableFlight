@@ -66,6 +66,7 @@ mod icing;
 mod jsbsim;
 mod live;
 mod radar;
+mod ramp;
 mod livewx;
 mod mp;
 mod mp_proto;
@@ -877,6 +878,9 @@ struct Game {
     airlife: airlife::AirLife,
     airlife_level: Option<graphics::Level>,
     airlife_view: Option<[f64; 4]>,
+    /// the ramp's vehicles at the big airports (ramp.rs): the setting for this run if given, --ramp-view
+    ramp_level: Option<graphics::Level>,
+    ramp_view: Option<[f64; 4]>,
     /// the circuit aircraft drawn as the game's own models: their stand-in
     /// `Plane`s, which were drawn this frame, and the pose list kept between frames
     airlife_puppets: std::collections::HashMap<u32, Plane>,
