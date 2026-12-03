@@ -1375,7 +1375,13 @@ impl Game {
             det_hmean: [[0.5; 4]; 4],
             flood: [[0.0; 4]; 16],
             pit_adapt: [dir.x as f32, dir.y as f32, dir.z as f32, if self.cam_mode == 1 && !self.crashed && !in_menu { self.head.adapt } else { 0.0 }],
+            ctr: [[0.0; 4]; 2 * contrails::MAX_SHADOWS],
+            ctr_n: [0.0; 4],
         };
+        if self.gfx.contrails && !in_menu {
+            // (Last frame's trails: they are stepped further on, with the world.)
+            g.ctr_n[0] = self.contrails.shadow_globals(cam, &mut g.ctr) as f32;
+        }
         if !in_menu {
             let cells = self.wx.storm_cells(cam);
             let storm_w = DVec3::new(g.storm[0] as f64, g.storm[1] as f64, g.storm[2] as f64);

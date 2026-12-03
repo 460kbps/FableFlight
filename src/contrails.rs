@@ -45,6 +45,13 @@ const MAX_TRAFFIC_DIST: f64 = 145_000.0;
 const TRAFFIC_MERGE_DIST: f64 = 5_500.0;
 /// Maximum distance (m) from camera to draw any contrail segment.
 const MAX_DRAW_DIST: f64 = 200_000.0;
+/// How many straight stretches of trail cast shadows (common.wgsl `contrail_shade`).
+pub const MAX_SHADOWS: usize = 24;
+/// Longest stretch (m) a shadow-casting trail is cut into.
+const SHADOW_STRETCH: f64 = 3_000.0;
+/// How far (m) from the camera a trail's shadow can still matter: the cloud
+/// tops and ground it falls on are seen from within about this.
+const SHADOW_DIST: f64 = 60_000.0;
 
 /// GPU node uploaded to `contrails.wgsl` (64 bytes, 16-byte aligned).
 #[repr(C)]
@@ -1193,6 +1200,56 @@ impl Contrails {
         });
     }
 
+    /// The trails' shadows for `Globals::ctr`: the stretches (up to
+    /// `SHADOW_STRETCH` long) that darken most of what is near the camera,
+    /// each one end (camera-relative) + radius, the other end + its optical
+    /// depth across. Returns how many.
+    pub fn shadow_globals(&self, cam: DVec3, out: &mut [[f32; 4]; 2 * MAX_SHADOWS]) -> usize {
+        let mut all: Vec<(f64, [[f32; 4]; 2])> = Vec::new();
+        for t in self.trails.values() {
+            let n = t.nodes.len();
+            if n < 2 {
+                continue;
+            }
+            let mut i = 0;
+            while i + 1 < n {
+                // Run on from node i until the stretch is long enough.
+                let mut j = i + 1;
+                while j + 1 < n && t.nodes[j].pos.distance(t.nodes[i].pos) < SHADOW_STRETCH {
+                    j += 1;
+                }
+                let (a, b) = (&t.nodes[i], &t.nodes[j]);
+                let len = a.pos.distance(b.pos);
+                let mid = (a.pos + b.pos) * 0.5;
+                let d = mid.distance(cam);
+                // Optical depth across the core: about the drawn density (fresh
+                // trails ~0.3-0.5, spreading ones thinner but wider) [est].
+                let k = (j - i + 1) as f32;
+                let (mut r, mut dens) = (0.0, 0.0);
+                for nd in &t.nodes[i..=j] {
+                    r += nd.current_radius();
+                    dens += nd.current_density();
+                }
+                // (The trail as drawn: its billows reach out to about 1.5 times
+                // the core radius, contrails.wgsl.)
+                let (r, tau) = (1.5 * r / k, (dens / k * 0.3).min(0.6));
+                if tau > 0.02 && len > 1.0 && d < SHADOW_DIST + len {
+                    let score = tau as f64 * len * (r as f64 + 40.0) / (1.0 + d / 12_000.0);
+                    let (ra, rb) = ((a.pos - cam).as_vec3(), (b.pos - cam).as_vec3());
+                    all.push((score, [[ra.x, ra.y, ra.z, r], [rb.x, rb.y, rb.z, tau]]));
+                }
+                i = j;
+            }
+        }
+        all.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let n = all.len().min(MAX_SHADOWS);
+        for (k, (_, s)) in all.into_iter().take(n).enumerate() {
+            out[2 * k] = s[0];
+            out[2 * k + 1] = s[1];
+        }
+        n
+    }
+
     /// Pack visible contrail nodes & segments for the GPU (frustum-culled, back-to-front
     /// trail ordered, strictly bounded by `MAX_NODES` and `MAX_SEGS`).
     pub fn build_draw(&mut self, cam: DVec3, view_proj: Mat4, out: &mut DrawData) {
@@ -1601,6 +1658,62 @@ mod tests {
         assert!(sorted[2] - sorted[1] > 35.0, "the two vortices stay apart: {xs:?}");
         let drop = alt0 - old(0).length();
         assert!(drop > 50.0, "trail should have sunk, only {drop:.0} m");
+    }
+
+    /// common.wgsl `contrail_shade`, for the tests.
+    fn shade(segs: &[[f32; 4]], n: usize, p: Vec3, u: Vec3) -> f32 {
+        let mut od = 0.0;
+        for i in 0..n {
+            let (a, b) = (segs[2 * i], segs[2 * i + 1]);
+            let (a3, b3) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
+            let v = b3 - a3;
+            let w0 = p - a3;
+            let (bb, c, d, e) = (u.dot(v), v.dot(v), u.dot(w0), v.dot(w0));
+            let s = (e - bb * d) / (c - bb * bb).max(1e-3);
+            if !(0.0..1.0).contains(&s) {
+                continue;
+            }
+            let t = bb * s - d;
+            if t <= 0.0 {
+                continue;
+            }
+            let dist = (w0 + u * t - v * s).length();
+            let wid = a[3] + t * 0.0047;
+            if dist > 3.0 * wid {
+                continue;
+            }
+            od += b[3] * (a[3] / wid) * (-(dist * dist) / (wid * wid)).exp();
+        }
+        (-od.min(0.7)).exp()
+    }
+
+    #[test]
+    fn trails_cast_a_shadow_down_sun_and_none_beside_it() {
+        let mut wx = Weather::new(0.6);
+        wx.wind = 0.0;
+        let mut plane = Plane::spawn(&aircraft::b747::SPEC, 47f64.to_radians(), 2f64.to_radians(), 11_000.0, 0.0, 250.0);
+        plane.throttle = 0.8;
+        plane.fuel_flow = plane.spec.fuel_flow[1] * 0.6;
+        let (east, north, up) = geo::enu(plane.pos);
+        plane.vel = east * 250.0;
+        let mut ct = Contrails::new();
+        for _ in 0..300 {
+            plane.pos += plane.vel * 0.1;
+            ct.step(0.1, plane.pos, &wx, 172.0, Some((&plane, true)), &[], &[], &[]);
+        }
+        let cam = plane.pos - east * 3000.0;
+        let mut g = [[0.0f32; 4]; 2 * MAX_SHADOWS];
+        let n = ct.shadow_globals(cam, &mut g);
+        assert!(n > 0, "no shadow stretches");
+        // Sun from the south-west, 40° up; a point on the cloud tops 9 km below
+        // the trail, back down the sun's ray from 3 km behind the aircraft.
+        let sun = (up * 40f64.to_radians().sin() + (-(east + north).normalize()) * 40f64.to_radians().cos()).normalize();
+        let on = plane.pos - east * 3000.0 - up * 150.0;
+        let p = on - sun * (9000.0 / 40f64.to_radians().sin());
+        let under = shade(&g, n, (p - cam).as_vec3(), sun.as_vec3());
+        let beside = shade(&g, n, (p + north * 2000.0 - cam).as_vec3(), sun.as_vec3());
+        assert!(under < 0.95, "in the shadow: {under}");
+        assert!(beside > 0.999, "beside it: {beside}");
     }
 
     #[test]

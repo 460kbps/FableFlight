@@ -253,6 +253,12 @@ pub struct Globals {
     /// xyz = pilot gaze forward direction (world space, unit), w = cockpit eye
     /// dark-adaptation 0..1 (0 outside cockpit)
     pub pit_adapt: [f32; 4],
+    /// contrails' shadows (contrails.rs `Contrails::shadow_globals`, common.wgsl
+    /// `contrail_shade`), two each: one end (camera-relative) + radius (m); the
+    /// other end + optical depth across the trail
+    pub ctr: [[f32; 4]; 2 * crate::contrails::MAX_SHADOWS],
+    /// x how many of them
+    pub ctr_n: [f32; 4],
 }
 
 /// Raindrops drawn around the camera in rain (as many as the rain is heavy show).
