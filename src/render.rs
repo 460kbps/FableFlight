@@ -253,6 +253,44 @@ pub struct Globals {
     /// xyz = pilot gaze forward direction (world space, unit), w = cockpit eye
     /// dark-adaptation 0..1 (0 outside cockpit)
     pub pit_adapt: [f32; 4],
+    /// boat wakes (boatwake.rs): the field's east axis + 1 when on; its
+    /// north axis + the trail layer to read; the camera from the near and the
+    /// far square's centres (m); their half sides (m)
+    pub wake: [[f32; 4]; 4],
+    /// the gusts drawn on the ground and water (game/scene.rs `gust_globals`,
+    /// common.wgsl `gust_band`): the surface wind's direction (planet frame,
+    /// toward) + 1 when on; its speed (m/s), gustiness 0..1, -, -; where the
+    /// air carrying the crops' small waves has got to (along, across the
+    /// wind, m, wrapped); then the waves of the gust field (gust.rs `visible`)
+    pub gust: [[f32; 4]; GUST_G],
+    /// the farming year on the cropland (season.rs `fields`, terrain.wgsl
+    /// `farm_year`): the day of the farming year, how much the seasons
+    /// show, the days the spring is late here, 1 when on
+    pub fields: [f32; 4],
+    /// people's day, for the lit windows (common.wgsl `life_home` and the
+    /// others): the local hour at the camera, the day of the week (0 Monday),
+    /// 1 when on
+    pub life: [f32; 4],
+    /// cold mornings (morning.rs, common.wgsl `frost_at`, `mist_along`): the
+    /// frost on sunlit ground and in shade (0..1), the valley mist's
+    /// extinction at full strength in a valley (1/m), its depth's share
+    pub morning: [f32; 4],
+    /// the mist's valleys (morning.rs `MistMap::globals`): the map's centre
+    /// from the camera + its cell side (m, 0 = none); its east axis + the
+    /// lowest floor (m); its north axis + the highest top (m); the cells,
+    /// a floor (m above the lowest) and how valley-like (-1..1) as two
+    /// halves in each u32
+    pub mist_c: [f32; 4],
+    pub mist_e: [f32; 4],
+    pub mist_n: [f32; 4],
+    /// beyond the map: the region's floor (m), how valley-like it is, and
+    /// where the mist ends (m from the map's centre)
+    pub mist_r: [f32; 4],
+    pub mist: [[u32; 4]; crate::morning::MIST_V4],
+    /// the fields the farm machines are at work on, the harvest and the
+    /// ploughing done pass by pass (harvest.rs `globals`, terrain.wgsl
+    /// `harvest_slot`): three rows a slot
+    pub harvest: [[f32; 4]; 3 * crate::harvest::SLOTS],
     /// contrails' shadows (contrails.rs `Contrails::shadow_globals`, common.wgsl
     /// `contrail_shade`), two each: one end (camera-relative) + radius (m); the
     /// other end + optical depth across the trail
@@ -260,6 +298,9 @@ pub struct Globals {
     /// x how many of them
     pub ctr_n: [f32; 4],
 }
+
+/// vec4s of Globals.gust (common.wgsl GUST_*)
+pub const GUST_G: usize = 3 + crate::gust::VIS_ROWS;
 
 /// Raindrops drawn around the camera in rain (as many as the rain is heavy show).
 pub const RAIN_DROPS: u32 = 131072;
@@ -1211,6 +1252,8 @@ pub struct Frame<'a> {
     pub fluid: Option<crate::fluid::FluidFrame>,
     /// this frame's ocean spectrum (ocean.rs)
     pub ocean: Option<crate::ocean::OceanU>,
+    /// the boats' wakes to carry on and put down this frame (boatwake.rs)
+    pub wake: Option<&'a crate::boatwake::WakeFrame>,
     pub egui: Option<(Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32)>,
     pub shot: Option<std::path::PathBuf>,
     /// the start screen's title, drawn at this UI scale (None: not shown)
@@ -1220,6 +1263,8 @@ pub struct Frame<'a> {
     pub bolts: Vec<[f32; 8]>,
     /// adaptive-LOD contrail ribbon nodes and segments (contrails.rs)
     pub contrails: &'a crate::contrails::DrawData,
+    /// smoke and steam plumes, by level of detail (smoke.rs)
+    pub smoke: &'a crate::smoke::DrawData,
     /// COVER_N x COVER_N, row by row: how far the building tile there has faded
     /// in (255 = fully drawn, 0 = none), from the corner tile in
     /// `World::cover_base`. The terrain's city glow gives way to it.
@@ -1516,6 +1561,10 @@ pub struct Renderer {
     bg_contrails: wgpu::BindGroup,
     contrail_nodes: wgpu::Buffer,
     contrail_segs: wgpu::Buffer,
+    /// smoke and steam plumes (smoke.wgsl), drawn with the contrails
+    p_smoke: wgpu::RenderPipeline,
+    bg_smoke: wgpu::BindGroup,
+    smoke_buf: wgpu::Buffer,
     /// loose trees; `p_tree_near` draws the rest short of IMP_DIST (with the
     /// outlines of their crowns cut into clumps), `imp` the ones beyond
     p_tree: wgpu::RenderPipeline,
@@ -1673,6 +1722,8 @@ pub struct Renderer {
     vol_acc: wgpu::Buffer,
     pub fluid: crate::fluid::FluidGpu,
     ocean: crate::ocean::OceanGpu,
+    /// the boats' wakes on the water (boatwake.rs)
+    wake: crate::boatwake::WakeGpu,
     shore: crate::shore::ShoreGpu,
     fluid_t: crate::fluid::FluidTargets,
     /// game time (s) until which some smoke may still be alive, and the time now
@@ -1833,6 +1884,7 @@ struct Bg0Src {
     gclouds: wgpu::TextureView,
     snow: wgpu::TextureView,
     snow_track: wgpu::TextureView,
+    wake: wgpu::TextureView,
     /// stand-ins for the shadow passes' variant (`make_shadow_pass`)
     black: wgpu::TextureView,
     dummy_depth: wgpu::TextureView,
@@ -1882,6 +1934,7 @@ impl Bg0Src {
                 tex_res(20, &self.gclouds),
                 tex_res(21, &self.snow),
                 tex_res(22, &self.snow_track),
+                tex_res(23, &self.wake),
             ],
         })
     }
@@ -2405,12 +2458,12 @@ impl Renderer {
         log::info!("MSAA {}x", msaa());
         let al = adapter.limits();
         if al.max_texture_dimension_2d < 8192
-            || al.max_sampled_textures_per_shader_stage < 26
+            || al.max_sampled_textures_per_shader_stage < 27
             || al.max_storage_buffers_per_shader_stage < 8
             || al.max_storage_textures_per_shader_stage < 4
         {
             anyhow::bail!(
-                "GPU {} does not meet required limits (need max_texture_dimension_2d >= 8192 [{}], sampled_textures >= 26 [{}], storage_buffers >= 8 [{}], storage_textures >= 4 [{}])",
+                "GPU {} does not meet required limits (need max_texture_dimension_2d >= 8192 [{}], sampled_textures >= 27 [{}], storage_buffers >= 8 [{}], storage_textures >= 4 [{}])",
                 info.name,
                 al.max_texture_dimension_2d,
                 al.max_sampled_textures_per_shader_stage,
@@ -2421,7 +2474,7 @@ impl Renderer {
         let defaults = wgpu::Limits::default();
         let required_limits = wgpu::Limits {
             max_texture_dimension_2d: al.max_texture_dimension_2d.min(16384).max(8192),
-            max_sampled_textures_per_shader_stage: al.max_sampled_textures_per_shader_stage.clamp(26, 64),
+            max_sampled_textures_per_shader_stage: al.max_sampled_textures_per_shader_stage.clamp(27, 64),
             max_storage_buffers_per_shader_stage: al.max_storage_buffers_per_shader_stage.max(defaults.max_storage_buffers_per_shader_stage).min(16),
             max_storage_textures_per_shader_stage: al.max_storage_textures_per_shader_stage.max(defaults.max_storage_textures_per_shader_stage).min(8),
             max_samplers_per_shader_stage: al.max_samplers_per_shader_stage.max(defaults.max_samplers_per_shader_stage).min(32),
@@ -2705,6 +2758,7 @@ impl Renderer {
             queue.submit([enc.finish()]);
         }
         let ocean = crate::ocean::OceanGpu::new(d, &queue);
+        let wake = crate::boatwake::WakeGpu::new(d);
         let shore = crate::shore::ShoreGpu::new(d, &queue, PHOTO_MASK_FMT);
         let wave = upload_mips(d, &queue, "wave", 256, wgpu::TextureFormat::Rgba8Unorm, 4, &crate::sources::mip_chain(wave_texture(), 256, 4));
         let ground_mats = GroundMats::new(d, &queue);
@@ -2739,6 +2793,7 @@ impl Renderer {
                 tex_entry(20, d2, false),
                 tex_entry(21, d2, false),
                 tex_entry(22, d2, false),
+                tex_entry(23, wgpu::TextureViewDimension::D2Array, false),
             ],
         });
         // Coverage of the photorealistic 3D tiles, seen from above (tiles3d.rs).
@@ -2784,6 +2839,7 @@ impl Renderer {
                     tex_res(20, &gclouds_view),
                     tex_res(21, &snow_view),
                     tex_res(22, &snow_track_view),
+                    tex_res(23, &wake.view),
                 ],
             })
         };
@@ -2792,7 +2848,7 @@ impl Renderer {
         let bg0_src = Bg0Src {
             layout: l0.clone(), ub: globals_ub.clone(), trans: lut_trans.clone(), ms: lut_ms.clone(), sky: lut_sky.clone(), noise: noise.clone(), wave: wave.clone(),
             s_clamp: s_clamp.clone(), s_repeat: s_repeat.clone(), s_shadow: s_shadow.clone(), s_aniso: s_aniso.clone(), vol: vol_light.clone(), det_alb: det_alb.clone(), det_nrm: det_nrm.clone(),
-            s_detail: s_detail.clone(), mask: photo_mask.clone(), cs: cs_mix.clone(), ocean: ocean.view.clone(), shore: shore.view.clone(), glow: glow_view.clone(), gclouds: gclouds_view.clone(), snow: snow_view.clone(), snow_track: snow_track_view.clone(),
+            s_detail: s_detail.clone(), mask: photo_mask.clone(), cs: cs_mix.clone(), ocean: ocean.view.clone(), shore: shore.view.clone(), glow: glow_view.clone(), gclouds: gclouds_view.clone(), snow: snow_view.clone(), snow_track: snow_track_view.clone(), wake: wake.view.clone(),
             black: black.clone(), dummy_depth: dummy_depth.clone(), dummy_vol: dummy_vol.clone(), no_cs: no_cs.clone(),
         };
         // Variant for passes that render into the LUTs / shadow map / smoke volume / photo mask / cloud shadow themselves.
@@ -3355,6 +3411,36 @@ impl Renderer {
                 (p_trans, p_ms, p_sky, p_gtao, p_ao_blur, p_taa, p_down, p_up, p_final, p_final_taa, p_blit, p_xr_blit, p_particles, p_psim, p_vol, p_dres),
             )
         });
+        // Smoke and steam plumes (smoke.rs): blended over the scene like the contrails.
+        let l_smoke = layout(
+            "smoke",
+            &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<crate::smoke::GpuPlume>() as u64) }, count: None },
+                tex_entry(1, wgpu::TextureViewDimension::D3, false),
+                tex_entry(2, wgpu::TextureViewDimension::D3, false),
+            ],
+        );
+        let p_smoke = {
+            let m_smoke = module("smoke", include_str!("shaders/smoke.wgsl"));
+            let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+            let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("smoke"),
+                layout: Some(&d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&l0), Some(&l_cloud_apply), Some(&l_smoke)], immediate_size: 0 })),
+                vertex: wgpu::VertexState { module: &m_smoke, entry_point: Some("vs_smoke"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &m_smoke,
+                    entry_point: Some("fs_smoke"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState { color: over, alpha: keep }), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         crate::progress::step("shaders-done");
         let obj_gen_rx = {
             let (tx, rx) = crossbeam_channel::bounded(2);
@@ -3453,6 +3539,13 @@ impl Renderer {
             layout: &l_contrails,
             entries: &[buf_res(0, &contrail_nodes, 0), buf_res(1, &contrail_segs, 0)],
         });
+        let smoke_buf = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("smoke plumes"),
+            size: (crate::smoke::MAX_PLUMES * std::mem::size_of::<crate::smoke::GpuPlume>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg_smoke = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("smoke"), layout: &l_smoke, entries: &[buf_res(0, &smoke_buf, 0), tex_res(1, &ap_l), tex_res(2, &ap_t)] });
         // (No paint until the aircraft is known: `set_paint`.)
         let paint = paint_texture(d, &queue, None);
         let paint_ub = d.create_buffer(&wgpu::BufferDescriptor { label: Some("paint"), size: PAINT_UB, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -3737,7 +3830,7 @@ impl Renderer {
             vr_ov_eye: None,
             #[cfg(any(windows, target_os = "linux"))]
             vr_globe_eye: None,
-            p_rain, p_veil, p_bolt, bolt_buf, p_contrails, bg_contrails, contrail_nodes, contrail_segs, p_tree, p_tree_near, imp, p_tree_shadow, p_tree_shadow_fixed, p_card, near_buf, p_inst, p_inst_shadow, inst_buf, fall_buf, tree_lib: None, inst_lib: None,
+            p_rain, p_veil, p_bolt, bolt_buf, p_contrails, bg_contrails, contrail_nodes, contrail_segs, p_smoke, bg_smoke, smoke_buf, p_tree, p_tree_near, imp, p_tree_shadow, p_tree_shadow_fixed, p_card, near_buf, p_inst, p_inst_shadow, inst_buf, fall_buf, tree_lib: None, inst_lib: None,
             p_scenery, p_scenery_shadow, l_scenery, scenery_buf, scenery_lib: None, bg_scenery: None,
             people_buf, people_lib: None, bg_people: None, p_wires, wires_buf,
             gpu_timer: crate::gputime::GpuTimer::new(&device, &queue),
@@ -3745,7 +3838,7 @@ impl Renderer {
             globals_ub, bg0, bg0_pre, bg0_shadow, lut_sky, shadow, shadow_res: SHADOW_RES, bg0_src, scale: 1.0, ao: true, cloud_step: 1.0, l_tile, l_build, l_comp_cls, l_comp_main, l_comp_edge, l_comp_globe, l_hiz, ap_l, ap_t, cloud_refl, bg_atmlut, bg_comp_sky, p_hiz_build, p_ap_build, p_sky_build, p_cloud_refl, p_cloud_refl_plain, l_cloud, l_cloud_storm, l_cloud_rain, l_cloud_apply, l_cloud_temporal, l_post, l_pdraw, l_glass,
             tile_ub, l_photo, photo_ub, p_photo, p_photo_mask, p_photo_shadow, p_photo_shadow_fast, l_skin, p_skin, skin_slots, p_water_top, p_lamp_top, photo_mask, photo_mask_dirty: true, photo_mask_big: false, shadow_all: shadow_all.clone(), light_cover, light_cover_view, glow_tex, gclouds_tex, snow_tex, snow_track_tex, build_ub, obj_ub, bg_obj, l_obj, paint_ub, font_ub, tile_ibuf, tile_nidx: ix.len() as u32,
             p_sky, p_terrain, p_terrain_far, p_terrain_water, p_terrain_tess, p_terrain_cells, p_terrain_photo, p_terrain_tess_photo, p_terrain_cells_photo, tess_ibuf, tess_idx, tess_buf, tess_cap, cell_ibuf, p_build, p_build_whole, p_build_shadow, obj_gen: None, obj_gen_rx: Some(obj_gen_rx), wait_objs: false, obj_wait: None, obj_src, pl_obj, obj_fast: None, obj_fast_rx: None, p_comp_cls, p_comp_sky, p_comp_opaque, p_comp_glass, p_comp_water, p_comp_edge, p_composite, p_composite_edge, p_cloud, p_cloud_plain, p_cloud_classify, p_cloud_plain_cls, p_cloud_storm_cls, p_cloud_rain, p_cloud_apply, p_cloud_temporal, p_particles, p_taa, p_psim, p_down, p_up, p_final, p_final_taa, p_blit,
-            psim_ub, pbuf, bg_psim, phead: 0, p_vol, bg_vol_a, bg_vol_b, vol_acc, fluid, fluid_t, ocean, shore, p_shore_cover, smoke_until: 0.0, parts_until: 0.0, now: 0.0, black, targets, cloud_flip: 0, cloud_hist_ok: false, clouds: true, cloud_shadows: true, vendor: info.vendor, cshadow, lut_bake, lut_haze: 1.0, taa_flip: 0, taa_hist_ok: false, up, gpu: info.clone(), meshes: Vec::new(), egui, instance, window, gpu_error, device_lost, surface, config,
+            psim_ub, pbuf, bg_psim, phead: 0, p_vol, bg_vol_a, bg_vol_b, vol_acc, fluid, fluid_t, ocean, wake, shore, p_shore_cover, smoke_until: 0.0, parts_until: 0.0, now: 0.0, black, targets, cloud_flip: 0, cloud_hist_ok: false, clouds: true, cloud_shadows: true, vendor: info.vendor, cshadow, lut_bake, lut_haze: 1.0, taa_flip: 0, taa_hist_ok: false, up, gpu: info.clone(), meshes: Vec::new(), egui, instance, window, gpu_error, device_lost, surface, config,
             #[cfg(any(windows, target_os = "linux"))] xr,
             #[cfg(any(windows, target_os = "linux"))] xr_error,
             #[cfg(any(windows, target_os = "linux"))] xr_eye: None,
@@ -5213,6 +5306,10 @@ impl Renderer {
             q.write_buffer(&self.contrail_nodes, 0, bytemuck::cast_slice(&f.contrails.nodes[..n_cnode]));
             q.write_buffer(&self.contrail_segs, 0, bytemuck::cast_slice(&f.contrails.segs[..n_cseg]));
         }
+        let n_smoke = f.smoke.plumes.len().min(crate::smoke::MAX_PLUMES);
+        if n_smoke > 0 {
+            q.write_buffer(&self.smoke_buf, 0, bytemuck::cast_slice(&f.smoke.plumes[..n_smoke]));
+        }
         let n_dyn = f.lights.len().min(MAX_DYN_LIGHTS);
         if n_dyn > 0 {
             q.write_buffer(&self.dyn_lights, 0, bytemuck::cast_slice(&f.lights[..n_dyn]));
@@ -5355,6 +5452,10 @@ impl Renderer {
                 self.ocean.compute(q, &mut enc, o);
             }
             mark(&mut enc, "ocean.fft");
+            if let Some(w) = f.wake {
+                self.wake.draw(q, &mut enc, w);
+            }
+            mark(&mut enc, "boat.wakes");
             if f.g.weather[3] != self.lut_haze {
                 self.lut_haze = f.g.weather[3];
                 self.lut_bake.draw(&mut enc);
@@ -6298,6 +6399,23 @@ impl Renderer {
             rp.draw(0..6, 0..n_cseg as u32);
         }
         mark(&mut enc, "contrails");
+        if n_smoke > 0 {
+            let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(&t.hdr, false))], None));
+            rp.set_bind_group(0, &self.bg0, &[]);
+            rp.set_bind_group(1, &t.bg_cloud_apply[cf], &[]);
+            rp.set_bind_group(2, &self.bg_smoke, &[]);
+            rp.set_pipeline(&self.p_smoke);
+            // Each level of detail draws its own number of puffs a plume (smoke.rs `DrawData`).
+            let mut first = 0u32;
+            for (k, n) in f.smoke.groups.iter().enumerate() {
+                let end = (first + n).min(n_smoke as u32);
+                if end > first {
+                    rp.draw(0..6 * crate::smoke::PUFFS / crate::smoke::STRIDES[k], first..end);
+                }
+                first = end;
+            }
+        }
+        mark(&mut enc, "smoke");
         if parts {
             let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(&t.hdr, false))], None));
             rp.set_bind_group(0, &self.bg0, &[]);

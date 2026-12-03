@@ -167,6 +167,43 @@ impl Game {
         DVec3::new(decl.cos() * lon.cos(), decl.cos() * lon.sin(), decl.sin())
     }
 
+    /// Frost and the valley mist (morning.rs) for the shaders: Globals
+    /// `morning`, and the map of the valleys round the camera while there is
+    /// mist. Off with the World details setting, like the farming year.
+    pub(crate) fn morning_globals(&mut self, g: &mut render::Globals, cam: DVec3, agl: f64, in_menu: bool) {
+        let on = !in_menu && self.details_level() != graphics::Level::Off;
+        let m = if on {
+            let (lat, lon, alt) = geo::pos_to_lla(cam);
+            let ground = alt - agl;
+            let env = morning::Env {
+                lat: lat.to_degrees(),
+                lon: lon.to_degrees(),
+                doy: self.doy,
+                utc: self.utc,
+                ground,
+                wind: self.wx.wind,
+                clouds: self.wx.clouds as f64,
+                alto: self.wx.alto as f64,
+                deck: self.wx.deck as f64,
+                rain: self.wx.rain as f64,
+                // (the live weather's surface temperature, carried in its freezing level)
+                temp: self.wx.freezing.map(|f| (f - ground) * snow::LAPSE),
+                humidity: self.wx.humidity.map(|h| h as f64),
+            };
+            morning::morning(&env)
+        } else {
+            morning::Morning::default()
+        };
+        let misty = m.mist > 0.001;
+        let world = &self.world;
+        let ground = |la: f64, lo: f64| world.terrain_ground(la, lo).map(|g| (g.h, g.water));
+        self.mist_map.step(cam, agl, misty, &ground);
+        g.morning = [m.frost_sun as f32, m.frost_shade as f32, (m.mist * morning::SIGMA) as f32, m.mist_depth as f32];
+        if misty {
+            self.mist_map.globals(cam, g);
+        }
+    }
+
     /// Whether snow lies on flat ground at `p` (for snow spray vs dirt dust).
     pub(crate) fn snowy_at(&self, p: DVec3) -> bool {
         match self.snow {
@@ -404,4 +441,54 @@ impl Game {
         }
         [r.cdi as f32, r.gs.unwrap_or(0.0) as f32, obs, flags]
     }
+
+    /// The gusts drawn on the ground and water (Globals::gust, common.wgsl
+    /// `gust_band`): the aircraft's own gust field (gust.rs), so a gust seen
+    /// rolling across a field or a lake is the one it then flies into. The
+    /// field drifts with the wind where the aircraft is; while it is well
+    /// above the ground, the drawn field slips back to the surface wind's
+    /// pace (`gust_slip`), and once it comes down low that slip eases out over
+    /// half a minute, leaving the two the same. `delta` is how far the camera
+    /// moved since the last frame, `dt` the simulated time step.
+    pub(crate) fn gust_globals(&mut self, in_menu: bool, cam: DVec3, delta: DVec3, dt: f64) -> [[f32; 4]; render::GUST_G] {
+        let mut g = [[0f32; 4]; render::GUST_G];
+        if in_menu || !self.gfx_eff.gusts {
+            return g;
+        }
+        let up = cam.normalize();
+        // The wind over the grass and the water, 10 m up.
+        let w = self.wx.steady(cam, 10.0);
+        let w = w - up * w.dot(up);
+        let speed = w.length();
+        let along = if speed > 0.05 {
+            w / speed
+        } else {
+            let (e, _, _) = geo::enu(cam);
+            e
+        };
+        let across = up.cross(along);
+        if dt > 0.0 {
+            let (la, lo, h) = geo::pos_to_lla(self.plane.pos);
+            let agl = h - self.world.ground(la, lo).map_or(0.0, |g| g.h);
+            let high = smoothstep(100.0, 400.0, agl);
+            self.gust_slip += (w - self.plane.wind) * (dt * high);
+            self.gust_slip *= (-dt * (1.0 - high) / 20.0).exp();
+            // The crops' small waves ride the air just over them, slower than the wind 10 m up.
+            let moved = if delta.length() < 5000.0 { delta } else { DVec3::ZERO } - w * (0.7 * dt);
+            let r = self.gust_roll + DVec2::new(moved.dot(along), moved.dot(across));
+            self.gust_roll = DVec2::new(r.x.rem_euclid(GUST_WRAP), r.y.rem_euclid(GUST_WRAP));
+        }
+        // The eddies near the ground are smaller than aloft; within that, the
+        // length scale the aircraft is flying in sets which bands show most.
+        let len = self.plane.air.len_h.clamp(80.0, 500.0);
+        self.plane.gusts.visible(cam, self.gust_slip, along, len, &mut g[3..]);
+        g[0] = [along.x as f32, along.y as f32, along.z as f32, 1.0];
+        g[1] = [speed as f32, self.wx.gusts as f32, 0.0, 0.0];
+        g[2] = [self.gust_roll.x as f32, self.gust_roll.y as f32, 0.0, 0.0];
+        g
+    }
 }
+
+/// Where the crops' small waves wrap (m): a whole number of the noise's
+/// periods along and across the wind (terrain.wgsl `gust_ground`, GUST_WRAP).
+const GUST_WRAP: f64 = 6144.0;

@@ -1113,10 +1113,18 @@ impl Plane {
 
     /// Where every piece of the model is, relative to the body, this instant.
     pub fn pose(&self, pieces: &[Piece]) -> Vec<Mat4> {
+        let mut out: Vec<Mat4> = Vec::with_capacity(pieces.len());
+        self.pose_into(pieces, &mut out);
+        out
+    }
+
+    /// `pose` into a list kept from frame to frame (airlife's puppets).
+    pub fn pose_into(&self, pieces: &[Piece], out: &mut Vec<Mat4>) {
+        out.clear();
         let gear = self.gear as f32;
         // The doors open first, the legs swing, then the doors close again behind them.
         let legs = smooth01(0.15, 0.85, gear);
-        let comp: Vec<f32> = self.compress.iter().map(|c| *c as f32).collect();
+        let comp: [f32; MAX_GEAR] = std::array::from_fn(|i| self.compress[i] as f32);
         let t = self.t as f32;
         // Past the never-exceed speed the control surfaces buzz on their hinges.
         let fl = smooth01(5.0, 30.0, self.overspeed() as f32) * 0.12;
@@ -1140,7 +1148,6 @@ impl Plane {
             }
             a
         };
-        let mut out: Vec<Mat4> = Vec::with_capacity(pieces.len());
         for p in pieces {
             let local = match p.anim {
                 Anim::Fixed => Mat4::IDENTITY,
@@ -1159,7 +1166,6 @@ impl Plane {
                 None => local,
             });
         }
-        out
     }
 
     // ---------------------------------------------------------------- breaking things

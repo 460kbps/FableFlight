@@ -13,7 +13,18 @@ mod approach;
 mod audio;
 mod autopilot;
 mod balloons;
+mod boats;
+mod boatwake;
+mod trains;
+mod airlife;
+mod helis;
 mod turbines;
+mod lighthouses;
+mod smoke;
+mod harvest;
+mod calendar;
+mod carlights;
+mod stadiums;
 mod power;
 mod birds;
 mod buildings;
@@ -59,6 +70,7 @@ mod icing;
 mod jsbsim;
 mod live;
 mod radar;
+mod ramp;
 mod livewx;
 mod mp;
 mod mp_proto;
@@ -109,6 +121,7 @@ mod roads;
 mod route;
 mod scenery;
 mod season;
+mod morning;
 mod skin;
 mod sources;
 mod traffic;
@@ -873,6 +886,8 @@ struct Game {
     skyglow: skyglow::SkyGlow,
     /// today's real snow cover around the camera (snowmap.rs)
     snowmap: snowmap::SnowMap,
+    /// the valleys the morning mist lies in, round the camera (morning.rs)
+    mist_map: morning::MistMap,
     /// dynamic snow tracks and crash trails carved into lying snow (snowtrack.rs)
     snowtrack: snowtrack::SnowTrack,
     /// birds around the camera (birds.rs), and the setting for this run if given
@@ -896,6 +911,61 @@ struct Game {
     turbine_insts: usize,
     balloons_level: Option<graphics::Level>,
     balloon_view: Option<[f64; 4]>,
+    /// boats and ships on the water near the camera (boats.rs), and the setting for this run if given
+    boats: boats::Boats,
+    boats_level: Option<graphics::Level>,
+    /// the gusts drawn on the ground and water (game/scene.rs `gust_globals`):
+    /// how far the drawn field has slipped from the aircraft's while it was
+    /// high (planet frame, m), and where the air carrying the crops' small
+    /// waves has got to (along, across the wind, m)
+    gust_slip: DVec3,
+    gust_roll: DVec2,
+    boat_view: Option<[f64; 4]>,
+    /// trains on the railways near the camera (trains.rs), and the setting for this run if given
+    trains: trains::Trains,
+    trains_level: Option<graphics::Level>,
+    train_view: Option<[f64; 4]>,
+    /// --bird-view: looking at the nearest flock of a kind (birds.rs `view_target`)
+    bird_view: Option<[f64; 4]>,
+    /// life at the small airfields round the camera (airlife.rs), the setting for this run if given, --airlife-view
+    airlife: airlife::AirLife,
+    airlife_level: Option<graphics::Level>,
+    airlife_view: Option<[f64; 4]>,
+    /// the ramp's vehicles at the big airports (ramp.rs): the setting for this run if given, --ramp-view
+    ramp_level: Option<graphics::Level>,
+    ramp_view: Option<[f64; 4]>,
+    /// the circuit aircraft drawn as the game's own models: their stand-in
+    /// `Plane`s, which were drawn this frame, and the pose list kept between frames
+    airlife_puppets: std::collections::HashMap<u32, Plane>,
+    airlife_full: Vec<u32>,
+    airlife_pose: Vec<Mat4>,
+    /// air ambulances and police helicopters now and then (helis.rs), --heli-view
+    helis: helis::Helis,
+    heli_view: Option<[f64; 4]>,
+    /// the world's smaller touches (game/details.rs): the lighthouses round
+    /// the camera (lighthouses.rs), the setting for this run if given, --detail-view
+    lighthouses: lighthouses::Lighthouses,
+    /// floodlit stadiums and pitches round the camera (stadiums.rs), and
+    /// their floodlights that light the ground this frame (world.rs `flood_globals`)
+    stadiums: stadiums::Stadiums,
+    stadium_floods: Vec<(f64, DVec3, Vec3, f32, f32)>,
+    /// smoke and steam round the camera (smoke.rs): the sources, this frame's
+    /// plumes for the renderer, and the weather they were made for
+    smoke: smoke::Smoke,
+    smoke_draw: smoke::DrawData,
+    smoke_env: Option<smoke::Env>,
+    /// the harvest and the ploughing on the fields round the camera (harvest.rs)
+    harvest: harvest::Harvest,
+    /// the cars' light sprites drawn last frame (carlights.rs)
+    night_cars: usize,
+    details_level: Option<graphics::Level>,
+    detail_view: Option<[f64; 4]>,
+    /// what --detail-view settled on looking at (it stays on it)
+    detail_at: Option<DVec3>,
+    /// the boats gulls may follow and the harbours, handed to the birds
+    /// (game/combat.rs `step_birds`; lists kept between frames)
+    bird_lures: Vec<birds::Lure>,
+    bird_harbours: Vec<DVec3>,
     /// scripted camera moves and fixed cameras (cli.rs `CamMove`, `CamFixed`),
     /// and where the fixed camera in use stands (its index, the spot)
     cam_moves: Vec<cli::CamMove>,

@@ -115,13 +115,15 @@ fn sc_layer(m: SMat) -> i32 { return i32(max(m.p.w, 0.0)); }
   if (m.emit.w > 0.0) {
     c += m.emit.rgb * min(m.emit.w, 60.0) * 0.02 * G.sun_dir.w * (0.1 + night);
   }
-  // The rooms behind the glass: at night about half the windows show a lit
-  // room, each pane-sized cell of a facade (and each window instance, ext.y)
-  // on or off for good, some under warm lamps, some under office tubes.
+  // The rooms behind the glass: of an evening about half the windows show a
+  // lit room, each pane-sized cell of a facade (and each window instance,
+  // ext.y) with its own place in the household's day (common.wgsl
+  // `life_home`), some under warm lamps, some under office tubes.
   if ((flags & 1u) != 0u && night > 0.0) {
     let cell = vec3i(floor(in.L / vec3f(2.6, 2.6, 3.4))) + vec3i(i32(in.ext.y * 65536.0));
     let h = sc_hash(cell);
-    let on = step(0.45, h.x);
+    let home = life_home((fract(in.ext.y * 977.0) - 0.5) * 1.5);
+    let on = max(life_switch(min(0.55 * home.x, 0.95), h.x), life_switch(0.35 * home.y, fract(h.y * 7.31 + h.z)));
     let lamp = mix(vec3f(1.0, 0.72, 0.42), vec3f(0.95, 0.93, 0.88), step(0.65, h.y));
     c += lamp * on * (0.5 + 0.5 * h.z) * 0.016 * G.sun_dir.w * night * (1.0 - ks);
   }

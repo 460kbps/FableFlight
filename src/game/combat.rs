@@ -33,6 +33,7 @@ impl Game {
             }
             Some(birds::Place {
                 lat: la.to_degrees(),
+                lon: lo.to_degrees(),
                 doy,
                 hour: (utc + lo.to_degrees() / 15.0).rem_euclid(24.0),
                 sun: p.normalize().dot(sun),
@@ -44,7 +45,24 @@ impl Game {
         let t = self.time;
         let thermal = |p: DVec3, agl: f64| wx.thermal(p, agl, t);
         let wind = |p: DVec3, agl: f64| wx.steady(p, agl);
-        let env = birds::Env { place: &place, ground: &ground, thermal: &thermal, wind: &wind };
+        let cover = |p: DVec3| {
+            let (la, lo, _) = geo::pos_to_lla(p);
+            world.cover(la, lo)
+        };
+        // The boats the gulls may follow and the harbours (boats.rs; last
+        // frame's, the boats are moved after the birds), in lists kept.
+        let (mut lures, mut harbours) = (std::mem::take(&mut self.bird_lures), std::mem::take(&mut self.bird_harbours));
+        // (Last frame's camera: this frame's is placed after the physics. With
+        // --bird-view the camera rides a flock: the birds keep round the aircraft.)
+        let centre = if self.bird_view.is_some() { self.plane.pos } else { self.prev_cam };
+        if self.boats_level() != graphics::Level::Off && level != graphics::Level::Off {
+            self.boats.lures(centre, 5000.0, &mut lures);
+            self.boats.harbours(centre, 4500.0, &mut harbours);
+        } else {
+            lures.clear();
+            harbours.clear();
+        }
+        let env = birds::Env { place: &place, ground: &ground, thermal: &thermal, wind: &wind, sun, cover: &cover, boats: &lures, harbours: &harbours };
         // (The aircraft's shape for the strike test, made once per type.)
         if self.bird_shape.0 != self.spec.keys[0] {
             self.bird_shape = (self.spec.keys[0], birds::Shape::of(self.spec));
@@ -56,8 +74,9 @@ impl Game {
             shape: &self.bird_shape.1,
             flying: !self.crashed,
         };
-        // (Last frame's camera: this frame's is placed after the physics.)
-        self.birds.step(dt, self.prev_cam, level, &plane, &env)
+        let strikes = self.birds.step(dt, centre, level, &plane, &env);
+        (self.bird_lures, self.bird_harbours) = (lures, harbours);
+        strikes
     }
 
     /// A bird hit the aircraft: a thud, a burst of feathers, a note. No damage.

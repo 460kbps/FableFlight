@@ -253,6 +253,9 @@ impl Graphics {
         row(ui, t!("graphics.contrails"), t!("graphics.contrails_hint"), |ui| {
             menu::switch(ui, &mut self.contrails);
         });
+        row(ui, t!("graphics.gusts"), t!("graphics.gusts_hint"), |ui| {
+            menu::switch(ui, &mut self.gusts);
+        });
         row(ui, t!("graphics.terrain_detail"), "", |ui| levels(ui, &mut self.terrain, false));
         row(ui, t!("graphics.scenery_distance"), &help("", t!("graphics.scenery_reach", 7.5 * self.reach())), |ui| levels(ui, &mut self.scenery, false));
         let k = self.city_k();
@@ -291,6 +294,42 @@ impl Graphics {
             menu::segments(ui, |ui| {
                 for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
                     menu::seg(ui, &mut self.turbines, l, l.label());
+                }
+            });
+        });
+        let (n, _, ships, _) = crate::boats::caps(self.boats);
+        let boats = if n > 0 { t!("graphics.boats_caps", n, ships / 1000.0) } else { t!("graphics.no_boats").to_string() };
+        row(ui, t!("graphics.boats"), &help(t!("graphics.boats_hint"), boats), |ui| {
+            menu::segments(ui, |ui| {
+                for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
+                    menu::seg(ui, &mut self.boats, l, l.label());
+                }
+            });
+        });
+        let tc = crate::trains::caps(self.trains);
+        let trains = if tc.max > 0 { t!("graphics.trains_caps", tc.max, tc.far / 1000.0) } else { t!("graphics.no_trains").to_string() };
+        row(ui, t!("graphics.trains"), &help(t!("graphics.trains_hint"), trains), |ui| {
+            menu::segments(ui, |ui| {
+                for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
+                    menu::seg(ui, &mut self.trains, l, l.label());
+                }
+            });
+        });
+        let ac = crate::airlife::caps(self.airlife);
+        let airlife = if ac.craft > 0 { t!("graphics.airlife_caps", ac.craft, ac.reach / 1000.0) } else { t!("graphics.no_airlife").to_string() };
+        row(ui, t!("graphics.airlife"), &help(t!("graphics.airlife_hint"), airlife), |ui| {
+            menu::segments(ui, |ui| {
+                for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
+                    menu::seg(ui, &mut self.airlife, l, l.label());
+                }
+            });
+        });
+        let (_, lights) = crate::lighthouses::caps(self.details);
+        let details = if lights > 0.0 { t!("graphics.details_caps", lights / 1000.0) } else { t!("graphics.no_details").to_string() };
+        row(ui, t!("graphics.details"), &help(t!("graphics.details_hint"), details), |ui| {
+            menu::segments(ui, |ui| {
+                for l in [Level::Off, Level::Low, Level::Medium, Level::High] {
+                    menu::seg(ui, &mut self.details, l, l.label());
                 }
             });
         });

@@ -601,6 +601,10 @@ enum TrailKey {
     Live(u64, u8),
     Airport(u32, u32, u8),
     Mp(u32, u8),
+    /// a crop duster's spray (airlife.rs): its key, one per pass
+    Spray(u32),
+    /// the dust off a combine harvester at work (harvest.rs): its key
+    Dust(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -696,6 +700,9 @@ struct Trail {
     seed: f32,
     /// Last emitted velocity direction (for curvature-sensitive player sampling).
     last_dir: DVec3,
+    /// dust off a field (harvest.rs), not water: earth coloured, it rises
+    /// a little rather than settling (handed to the shader as a negative seed)
+    dust: bool,
 }
 
 impl Trail {
@@ -707,6 +714,7 @@ impl Trail {
             s_total: 0.0,
             seed,
             last_dir: DVec3::ZERO,
+            dust: false,
         }
     }
 }
@@ -771,6 +779,8 @@ impl Contrails {
         live_planes: &[live::Plane],
         airport_airborne: &[(u32, u32, u8, DVec3, DVec3)],
         mp_players: &[Remote],
+        spray: &[(u32, DVec3, DVec3)],
+        dust: &[(u32, DVec3, DVec3)],
     ) {
         if dt <= 0.0 {
             return;
@@ -793,6 +803,11 @@ impl Contrails {
             for n in &mut trail.nodes {
                 let a0 = n.age;
                 n.age += dt_f;
+                if trail.dust {
+                    // (Dust off a field: carried by the wind near the ground, lifted a little.)
+                    n.pos += (wind + up * 0.35) * dt_c;
+                    continue;
+                }
                 n.pos += n.wake_move(a0, n.age, up);
                 // Ice crystals in spreading contrail cirrus slowly settle (~0.15..0.45 m/s)
                 // creating realistic virga/fallstreaks sheared by wind.
@@ -1077,11 +1092,35 @@ impl Contrails {
             }
         }
 
+        // 2e. Crop dusters' spray (airlife.rs): a low, short-lived mist
+        //     that drifts with the surface wind, not a contrail at all, but
+        //     drawn the same way.
+        for &(key, pos, vel) in spray {
+            if (pos - cam).length() > 6000.0 {
+                continue;
+            }
+            let (e, n, _) = geo::enu(pos);
+            let to = (wx.wind_from + 180.0).to_radians();
+            let env = ContrailEnv { temp_k: 293.0, pressure_pa: 101_325.0, rhi: 0.0, rhw: 0.6, t_sac: 0.0, strength: 1.0, supersat: 0.0, life: 9.0, spread_rate: 1.6, wind: (e * to.sin() + n * to.cos()) * wx.wind, shear_dir: Vec3::ZERO, shear_strength: 0.0 };
+            emitters.push(ActiveEmitter { key: TrailKey::Spray(key), pos, vel, env, radius0: 2.2, density0: 0.55, is_player: false, preseed: false, pull: DVec3::ZERO, wake: Wake::NONE });
+        }
+        // 2f. Combine harvesters' dust (harvest.rs): a low, drifting cloud
+        //     off the back of the machine, a lot slower than any aircraft.
+        for &(key, pos, vel) in dust {
+            if (pos - cam).length() > 5000.0 {
+                continue;
+            }
+            let (e, n, _) = geo::enu(pos);
+            let to = (wx.wind_from + 180.0).to_radians();
+            let env = ContrailEnv { temp_k: 293.0, pressure_pa: 101_325.0, rhi: 0.0, rhw: 0.4, t_sac: 0.0, strength: 1.0, supersat: 0.0, life: 28.0, spread_rate: 0.9, wind: (e * to.sin() + n * to.cos()) * wx.wind, shear_dir: Vec3::ZERO, shear_strength: 0.0 };
+            emitters.push(ActiveEmitter { key: TrailKey::Dust(key), pos, vel, env, radius0: 2.4, density0: 0.32, is_player: false, preseed: false, pull: DVec3::ZERO, wake: Wake::NONE });
+        }
+
         // 3. Emit nodes for each active emitter (with adaptive distance-based spacing & live pre-seeding).
         for em in emitters {
             let dist = (em.pos - cam).length();
             let seed = seed_for_key(em.key);
-            let trail = self.trails.entry(em.key).or_insert_with(|| Trail::new(em.is_player, seed));
+            let trail = self.trails.entry(em.key).or_insert_with(|| Trail { dust: matches!(em.key, TrailKey::Dust(_)), ..Trail::new(em.is_player, seed) });
             trail.active = true;
 
             // Pre-seed a realistic trailing contrail behind newly spotted cruising live planes
@@ -1091,7 +1130,9 @@ impl Contrails {
             }
 
             let dir = em.vel.normalize_or_zero();
-            let min_step = if em.is_player {
+            let min_step = if trail.dust {
+                6.0
+            } else if em.is_player {
                 let turn = if trail.last_dir.length_squared() > 0.5 {
                     (1.0 - dir.dot(trail.last_dir)).max(0.0)
                 } else {
@@ -1376,7 +1417,7 @@ impl Contrails {
                     pos_r: [rel.x, rel.y, rel.z, rad],
                     tan_s: [tan.x, tan.y, tan.z, nd.s_coord],
                     shear: [nd.shear_dir.x, nd.shear_dir.y, nd.shear_dir.z, stretch],
-                    props: [dens, k_age, nd.supersat, trail.seed],
+                    props: [dens, k_age, nd.supersat, if trail.dust { -0.001 - trail.seed } else { trail.seed }],
                 });
 
                 if let Some(p_idx) = prev_gpu_idx {
@@ -1514,6 +1555,8 @@ fn seed_for_key(key: TrailKey) -> f32 {
         TrailKey::Live(id, e) => (id as u32) ^ ((id >> 32) as u32) ^ (e as u32).wrapping_mul(19_349_663),
         TrailKey::Airport(a, m, e) => a.wrapping_mul(73_856_093) ^ m.wrapping_mul(19_349_663) ^ (e as u32).wrapping_mul(83_492_791),
         TrailKey::Mp(id, e) => id.wrapping_mul(2_654_435_761) ^ (e as u32).wrapping_mul(83_492_791),
+        TrailKey::Spray(k) => k.wrapping_mul(40_503) ^ 0x5bd1_e995,
+        TrailKey::Dust(k) => k.wrapping_mul(2_246_822_519) ^ 0x2f0b_e7a1,
     };
     (shash(x) & 0xffff) as f32 / 65535.0
 }
@@ -1606,7 +1649,7 @@ mod tests {
             let dt = 0.1;
             plane.pos += plane.vel * dt;
             let cam = plane.pos - north * 120.0;
-            ct.step(dt, cam, &wx, 170.0, Some((&plane, true)), &[], &[], &[]);
+            ct.step(dt, cam, &wx, 170.0, Some((&plane, true)), &[], &[], &[], &[], &[]);
             if step == 5 {
                 first_pos = Some(ct.trails[&TrailKey::Player(0)].nodes[0].pos);
             }
@@ -1645,7 +1688,7 @@ mod tests {
         let mut ct = Contrails::new();
         for _ in 0..400 {
             plane.pos += plane.vel * 0.1;
-            ct.step(0.1, plane.pos, &wx, 172.0, Some((&plane, true)), &[], &[], &[]);
+            ct.step(0.1, plane.pos, &wx, 172.0, Some((&plane, true)), &[], &[], &[], &[], &[]);
         }
         // The oldest air (40 s): each wing's two trails within a few metres, a
         // wing's span apart from the other pair, and well below the flight level.
@@ -1699,7 +1742,7 @@ mod tests {
         let mut ct = Contrails::new();
         for _ in 0..300 {
             plane.pos += plane.vel * 0.1;
-            ct.step(0.1, plane.pos, &wx, 172.0, Some((&plane, true)), &[], &[], &[]);
+            ct.step(0.1, plane.pos, &wx, 172.0, Some((&plane, true)), &[], &[], &[], &[], &[]);
         }
         let cam = plane.pos - east * 3000.0;
         let mut g = [[0.0f32; 4]; 2 * MAX_SHADOWS];
@@ -1733,7 +1776,7 @@ mod tests {
             make_live("a00002", "A320", 3, east * 25_000.0),
         ];
         let mut ct = Contrails::new();
-        ct.step(0.1, cam, &wx, 180.0, None, &planes, &[], &[]);
+        ct.step(0.1, cam, &wx, 180.0, None, &planes, &[], &[], &[], &[]);
         // 4 trails for nearby B747 + 1 merged trail for distant A320 = 5 trails total!
         assert_eq!(ct.trail_count(), 5, "expected 4 near B747 + 1 merged distant A320 trails");
         assert!(ct.total_nodes() >= 40, "live cruising traffic should pre-seed trailing history immediately");
@@ -1748,7 +1791,7 @@ mod tests {
             .collect();
         ct.clear();
         for _ in 0..20 {
-            ct.step(0.25, cam, &wx, 180.0, None, &swarm, &[], &[]);
+            ct.step(0.25, cam, &wx, 180.0, None, &swarm, &[], &[], &[], &[]);
         }
         let mut draw = DrawData::default();
         let view = Mat4::from_cols(
