@@ -248,12 +248,14 @@ fn facade(uv: vec2f, base: vec3f, ftype: u32, seed: f32, wealth: f32, H: f32, fw
     // The hour of the day here (common.wgsl `life_home`), each building's
     // households or tenants keeping their own hours, up to 45 min apart.
     let dh = (hash1(seed * 61.3 + 0.7) - 0.5) * 1.5;
-    let homes = !(office || ftype == 4u);
-    let home = life_home(dh);
-    let work = life_office(dh);
-    let pe = 0.32 * mix(0.1, 1.7, occ * occ) * select(work.x, home.x, homes);
+    // (Only the schedule this building keeps: the branch is the same across
+    // a whole wall.)
+    var work = vec2f(1.0, 0.0);
+    var home = vec2f(1.0, 0.0);
+    if (office || ftype == 4u) { work = life_office(dh); } else { home = life_home(dh); }
+    let pe = 0.32 * mix(0.1, 1.7, occ * occ) * home.x * work.x;
     // The early risers' kitchens and the works' day shifts: windows of their own.
-    let pm = clamp(select(0.6 * work.y, 0.32 * mix(0.3, 1.4, occ) * home.y, homes), 0.0, 1.0);
+    let pm = clamp(0.6 * work.y + 0.32 * mix(0.3, 1.4, occ) * home.y, 0.0, 1.0);
     var litp = pe + pm - pe * pm;
     var on = max(life_switch(pe, hw), life_switch(pm, hash2(id * 2.93 + seed * 37.0)));
     var bright = 0.4 + 0.9 * h2;
