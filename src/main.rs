@@ -403,19 +403,60 @@ impl Loading {
 /// The bar for the aircraft's shaders: the pipelines done filled in, and a
 /// glint running over the one being compiled (it gives no progress of its own).
 fn prep_bar(p: &egui::Painter, bar: egui::Rect, prep: render::AircraftPrep, now: f64, a: f32) {
+    p.extend(steps_bar(bar, prep.done, prep.total, now, a));
+}
+
+/// A bar of `total` steps with `done` filled in and a glint running over the
+/// one under way (a pipeline being compiled gives no progress of its own).
+fn steps_bar(bar: egui::Rect, done: u32, total: u32, now: f64, a: f32) -> Vec<egui::Shape> {
     let fade = |c: egui::Color32| c.gamma_multiply(a);
-    p.rect_filled(bar, menu::R_WIDGET, fade(egui::Color32::from_gray(45)));
-    let step = bar.width() / prep.total.max(1) as f32;
-    let mut done = bar;
-    done.set_width(step * prep.done as f32);
-    p.rect_filled(done, menu::R_WIDGET, fade(menu::ACCENT));
-    let x0 = bar.left() + done.width();
-    let glint = (step * 0.3).min(80.0);
-    let x = x0 + ((now * 0.6).fract() as f32) * (step + glint) - glint;
-    let g = egui::Rect::from_x_y_ranges(x.max(x0)..=(x + glint).min(x0 + step), bar.y_range());
-    if g.width() > 0.0 {
-        p.rect_filled(g, menu::R_WIDGET, fade(menu::ACCENT.gamma_multiply(0.55)));
+    let mut out = vec![egui::Shape::rect_filled(bar, menu::R_WIDGET, fade(egui::Color32::from_gray(45)))];
+    let step = bar.width() / total.max(1) as f32;
+    let mut fill = bar;
+    fill.set_width(step * done.min(total) as f32);
+    out.push(egui::Shape::rect_filled(fill, menu::R_WIDGET, fade(menu::ACCENT)));
+    if done < total {
+        let x0 = bar.left() + fill.width();
+        let glint = (step * 0.3).min(80.0);
+        let x = x0 + ((now * 0.6).fract() as f32) * (step + glint) - glint;
+        let g = egui::Rect::from_x_y_ranges(x.max(x0)..=(x + glint).min(x0 + step), bar.y_range());
+        if g.width() > 0.0 {
+            out.push(egui::Shape::rect_filled(g, menu::R_WIDGET, fade(menu::ACCENT.gamma_multiply(0.55))));
+        }
     }
+    out
+}
+
+/// The card for shaders compiling in the background: a pulsing dot, what is
+/// going on and how far ("3 of 8 · 0:42"), a bar of the pipelines, and why the
+/// frames may hitch meanwhile (`note`). Its shapes and size, its top-left at
+/// the origin, for the screen (moved into place) or a VR label.
+fn compile_card(p: &egui::Painter, prog: render::ShaderProgress, note: &str, now: f64) -> (egui::Vec2, Vec<egui::Shape>) {
+    use egui::{pos2, vec2, Color32, Rect, Shape};
+    let s = prog.secs as u64;
+    let title = p.layout_no_wrap(t!("game.compiling_shaders").to_string(), menu::medium(12.5), menu::TEXT);
+    let count = p.layout_no_wrap(t!("game.compiling_shaders_count", prog.done.min(prog.total), prog.total, s / 60, s % 60), menu::medium(12.0), menu::DIM);
+    let (pad_x, pad_y, dot_w, gap) = (11.0, 7.0, 13.0, 14.0);
+    let head_w = dot_w + title.size().x + gap + count.size().x;
+    let wrap = head_w.max(230.0);
+    let note = p.layout(note.to_string(), menu::medium(11.0), menu::FAINT, wrap);
+    let w = wrap + pad_x * 2.0;
+    let head_h = title.size().y.max(count.size().y);
+    let (bar_top, bar_h) = (pad_y + head_h + 6.0, 4.0);
+    let note_top = bar_top + bar_h + 6.0;
+    let h = note_top + note.size().y + pad_y;
+    let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+    let pulse = (0.45 + 0.55 * (0.5 + 0.5 * (now * 3.2).sin())) as f32;
+    let mut out = vec![
+        Shape::rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(12, 16, 22, 232)),
+        Shape::rect_stroke(r, 6.0, egui::Stroke::new(1.0, menu::LINE_HI), egui::StrokeKind::Inside),
+        Shape::circle_filled(pos2(pad_x + 3.5, pad_y + head_h * 0.5), 3.0, menu::ACCENT.gamma_multiply(pulse)),
+        Shape::galley(pos2(pad_x + dot_w, pad_y + (head_h - title.size().y) * 0.5), title, menu::TEXT),
+        Shape::galley(pos2(w - pad_x - count.size().x, pad_y + (head_h - count.size().y) * 0.5), count, menu::DIM),
+    ];
+    out.extend(steps_bar(Rect::from_min_size(pos2(pad_x, bar_top), vec2(wrap, bar_h)), prog.done, prog.total, now, 1.0));
+    out.push(Shape::galley(pos2(pad_x, note_top), note, menu::FAINT));
+    (vec2(w, h), out)
 }
 
 /// The aircraft's shaders: the bar `w` wide with its top centred on `top`,

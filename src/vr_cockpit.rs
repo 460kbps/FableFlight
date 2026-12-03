@@ -16,6 +16,22 @@ use crate::airframe::{Anim, Input, Piece};
 use crate::vr::XrHandState;
 use glam::{Mat4, Quat, Vec2, Vec3};
 
+/// Whether piece `i` is a yoke or stick, or hangs off one (its buttons and
+/// switches): what Settings › VR › Show the yoke hides.
+pub fn on_flight_control(pieces: &[Piece], mut i: usize) -> bool {
+    for _ in 0..16 {
+        let Some(p) = pieces.get(i) else { return false };
+        if matches!(p.name, "yoke" | "stick" | "sidestick") {
+            return true;
+        }
+        match p.parent {
+            Some(up) => i = up,
+            None => return false,
+        }
+    }
+    false
+}
+
 /// Visual state of a VR hand orb.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum HandMode {
@@ -255,6 +271,8 @@ impl Default for HandTracker {
 /// Manages VR hand-controller cockpit interaction, flight steering, and haptics.
 pub struct VrCockpit {
     controls: Vec<FlightControlZone>,
+    /// The hands may take hold of the yoke or stick (Settings › VR); off for a physical one.
+    pub grab_flight_controls: bool,
     hands: [HandTracker; 2],
     /// Current VR-commanded pitch/roll when at least one hand holds a yoke/stick.
     flight_pitch: f64,
@@ -360,6 +378,7 @@ impl VrCockpit {
         }
         Self {
             controls,
+            grab_flight_controls: true,
             hands: [HandTracker::default(), HandTracker::default()],
             flight_pitch: 0.0,
             flight_roll: 0.0,
@@ -1206,7 +1225,7 @@ impl VrCockpit {
 
         // 2. Closest yoke or flight stick grip within touch reach.
         let mut best_fc: Option<(usize, f32)> = None;
-        for (zi, fc) in self.controls.iter().enumerate() {
+        for (zi, fc) in self.controls.iter().enumerate().filter(|_| self.grab_flight_controls) {
             let Some(&m) = pose.get(fc.piece_idx) else { continue };
             let local = m.inverse().transform_point3(hand_body);
             let d = dist_to_aabb(local, fc.grip_lo, fc.grip_hi);
@@ -1499,6 +1518,48 @@ mod tests {
         let out_steer = vc.step(1.0 / 90.0, spec.eye, [steer_hand, XrHandState::default()], &model.pieces, &pose, &controls, &hs, AircraftSnapshot::default(), true);
         assert!(out_steer.pitch.unwrap() > 0.45 && out_steer.pitch.unwrap() < 0.55, "pitch={:?}", out_steer.pitch);
         assert!(out_steer.roll.unwrap() > 0.20, "roll right expected positive, got {:?}", out_steer.roll);
+    }
+
+    /// Hiding the yoke or stick (Settings › VR) takes it and what hangs off it,
+    /// and never a throttle, gear handle or other control.
+    #[test]
+    fn hiding_the_yoke_takes_only_the_flight_controls() {
+        for spec in aircraft::BUILTIN {
+            if spec.rocket().is_some() {
+                continue;
+            }
+            let model = (spec.build)();
+            let pieces = &model.pieces;
+            assert!((0..pieces.len()).any(|i| on_flight_control(pieces, i)), "{}: no yoke or stick to hide", spec.name);
+            for (h, piece) in aircraft::cockpit_controls(spec, pieces) {
+                let Some(pi) = piece else { continue };
+                let main = [h.click, h.hold].into_iter().flatten().chain(h.wheel.map(|w| w.0));
+                if main.into_iter().any(|a| a.starts_with("throttle") || a == "gear" || a.starts_with("flaps")) {
+                    assert!(!on_flight_control(pieces, pi), "{}: hiding the yoke would hide {:?}", spec.name, pieces[pi].name);
+                }
+            }
+        }
+    }
+
+    /// With grabbing the flight controls turned off (a physical stick or yoke),
+    /// a hand on the virtual yoke neither hovers nor steers it.
+    #[test]
+    fn yoke_is_left_alone_when_grabbing_is_off() {
+        let spec = &aircraft::c172::SPEC;
+        let model = (spec.build)();
+        let mut vc = VrCockpit::new(spec, &model.pieces);
+        vc.grab_flight_controls = false;
+        let controls = aircraft::cockpit_controls(spec, &model.pieces);
+        let pose = vec![Mat4::IDENTITY; model.pieces.len()];
+        let hs = aircraft::animated_hotspots(&controls, &pose);
+        let mut hand = neutral_hand(Vec3::new(-0.40, -0.04, -1.05) - spec.eye);
+        let hover = vc.step(1.0 / 90.0, spec.eye, [hand, XrHandState::default()], &model.pieces, &pose, &controls, &hs, AircraftSnapshot::default(), true);
+        assert_ne!(hover.orbs[0].unwrap().target, Some(VrHandTarget::Yoke));
+        hand.squeeze = 0.9;
+        hand.pos.z += 0.05;
+        let out = vc.step(1.0 / 90.0, spec.eye, [hand, XrHandState::default()], &model.pieces, &pose, &controls, &hs, AircraftSnapshot::default(), true);
+        assert!(out.pitch.is_none() && out.roll.is_none(), "pitch {:?} roll {:?}", out.pitch, out.roll);
+        assert!(!vc.holding_flight_control());
     }
 
     #[test]
