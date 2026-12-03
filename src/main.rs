@@ -115,6 +115,7 @@ mod roads;
 mod route;
 mod scenery;
 mod season;
+mod morning;
 mod skin;
 mod sources;
 mod traffic;
@@ -836,6 +837,8 @@ struct Game {
     skyglow: skyglow::SkyGlow,
     /// today's real snow cover around the camera (snowmap.rs)
     snowmap: snowmap::SnowMap,
+    /// the valleys the morning mist lies in, round the camera (morning.rs)
+    mist_map: morning::MistMap,
     /// dynamic snow tracks and crash trails carved into lying snow (snowtrack.rs)
     snowtrack: snowtrack::SnowTrack,
     /// birds around the camera (birds.rs), and the setting for this run if given

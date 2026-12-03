@@ -360,6 +360,25 @@ fn ground(uv: vec2f, wc: vec2f, img: vec3f, slope: f32, dx: vec2f, dy: vec2f, V:
   return g;
 }
 
+// ------------------------------------------------------------ hoar frost
+// White frost on a cold, clear morning (G.morning, morning.rs): on grass,
+// crops, stubble and ploughed soil; less on the dark woods (the frost is on
+// the ground under the trees) and on pale ground (towns, rock, sand: drier
+// and warmer by day). Told from the ground's colour, not its class (whose
+// texels show as blocks on coarse tiles). It lasts longer where the sun has
+// not got to (`lit`, common.wgsl frost_lit) and lies in patches. Kept off
+// what is already whiter (snow).
+fn frost_ground(c: vec3f, wc: vec2f, fw: f32, lit: f32) -> vec3f {
+  let f = frost_k(lit);
+  if (f < 0.003) { return c; }
+  let lum = luma(c);
+  let k = 0.9 * smoothstep(0.012, 0.05, lum) * (1.0 - 0.75 * smoothstep(0.18, 0.4, lum));
+  let n1 = snow_noise(wc + 311.0, 170.0, fw);
+  let n2 = snow_noise(wc - 57.0, 5.0, fw);
+  let a = clamp(f * k * (0.5 + 0.7 * n1) * (0.8 + 0.4 * n2), 0.0, 0.62);
+  return mix(c, max(c, FROST_C * (0.9 + 0.2 * n2)), a);
+}
+
 // ------------------------------------------------------------ the farming year
 // The cropland through the year (G.fields, season.rs `fields`): a winter
 // cereal sown in the autumn shows a green haze on brown earth through the
@@ -1280,7 +1299,12 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
       albedo = mix(albedo, soil, clamp(abs(cr.w) * 1.6 + length(cr.xyz) * 1.5, 0.0, 1.0));
     }
   }
-  var c = shade(in.P, N, albedo);
+  // (shade() unrolled: the frost wants the shadow before the colour is lit)
+  let l = light_at(in.P);
+  var sh = 1.0;
+  if (dot(N, G.sun_dir.xyz) > 0.0 && (l.sun.x + l.sun.y + l.sun.z) > 0.0) { sh = shadow_at(in.P, N); }
+  if (frost_on()) { albedo = frost_ground(albedo, wc0, fw, frost_lit(N, sh)); }
+  var c = shade_lit(in.P, N, albedo, l, sh);
   if (night_at(upn) > 0.0) {
     let lights = textureSampleGrad(t_lights, s_clamp, in.uv, duvx, duvy).r;
     if (lights >= 0.004) {
@@ -1405,6 +1429,10 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
   if (smask != 0u && G.csm.w > 0.0 && dot(N, G.sun_dir.xyz) > 0.0 && (l.sun.x + l.sun.y + l.sun.z) > 0.0) {
     if ((smask & 1u) != 0u) { sh *= shadow_world(in.P, N); }
     if ((smask & 2u) != 0u) { sh *= plane_shadow(in.P, N); }
+  }
+  if (frost_on()) {
+    let wc0 = wave_coord(in.P);
+    albedo = frost_ground(albedo, wc0, max(length(dpdx(wc0)), length(dpdy(wc0))), frost_lit(N, sh));
   }
   var c = shade_lit(in.P, N, albedo, l, sh);
   if (night_at(upn) > 0.0) {

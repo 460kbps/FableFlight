@@ -267,6 +267,22 @@ pub struct Globals {
     /// `farm_year`): the day of the farming year, how much the seasons
     /// show, the days the spring is late here, 1 when on
     pub fields: [f32; 4],
+    /// cold mornings (morning.rs, common.wgsl `frost_at`, `mist_along`): the
+    /// frost on sunlit ground and in shade (0..1), the valley mist's
+    /// extinction at full strength in a valley (1/m), its depth's share
+    pub morning: [f32; 4],
+    /// the mist's valleys (morning.rs `MistMap::globals`): the map's centre
+    /// from the camera + its cell side (m, 0 = none); its east axis + the
+    /// lowest floor (m); its north axis + the highest top (m); the cells,
+    /// a floor (m above the lowest) and how valley-like (-1..1) as two
+    /// halves in each u32
+    pub mist_c: [f32; 4],
+    pub mist_e: [f32; 4],
+    pub mist_n: [f32; 4],
+    /// beyond the map: the region's floor (m), how valley-like it is, and
+    /// where the mist ends (m from the map's centre)
+    pub mist_r: [f32; 4],
+    pub mist: [[u32; 4]; crate::morning::MIST_V4],
 }
 
 /// vec4s of Globals.gust (common.wgsl GUST_*)
