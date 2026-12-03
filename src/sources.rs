@@ -1066,7 +1066,7 @@ pub const GC_PITCH: u8 = 9;
 /// B = ground class | seed << 4, A = direction of the polygon's longest side
 /// (0..255 over 0..pi, from east toward north): crop rows and mowing stripes
 /// run along it.
-fn ground_mask(vt: &VecTile, ox: f64, oy: f64, scale: f64, tile_m: f64) -> Vec<u8> {
+pub(crate) fn ground_mask(vt: &VecTile, ox: f64, oy: f64, scale: f64, tile_m: f64) -> Vec<u8> {
     let water = water_mask(vt, ox, oy, scale);
     let mut out = vec![0u8; MASK * MASK * 4];
     for i in 0..MASK * MASK {

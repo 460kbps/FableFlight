@@ -19,6 +19,7 @@ mod trains;
 mod airlife;
 mod turbines;
 mod lighthouses;
+mod harvest;
 mod calendar;
 mod carlights;
 mod stadiums;
@@ -889,6 +890,8 @@ struct Game {
     /// their floodlights that light the ground this frame (world.rs `flood_globals`)
     stadiums: stadiums::Stadiums,
     stadium_floods: Vec<(f64, DVec3, Vec3, f32, f32)>,
+    /// the harvest and the ploughing on the fields round the camera (harvest.rs)
+    harvest: harvest::Harvest,
     /// the cars' light sprites drawn last frame (carlights.rs)
     night_cars: usize,
     details_level: Option<graphics::Level>,

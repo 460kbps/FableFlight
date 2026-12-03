@@ -173,6 +173,9 @@ struct Globals {
   // tropics), the days the spring comes late here (and the autumn early),
   // 1 when on.
   fields: vec4f,
+  // The fields the farm machines are at work on (harvest.rs `globals`,
+  // terrain.wgsl `harvest_slot`): three rows a slot, HARVEST_N slots.
+  harvest: array<vec4f, 24>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;

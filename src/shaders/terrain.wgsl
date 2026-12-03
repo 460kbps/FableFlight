@@ -366,53 +366,136 @@ fn ground(uv: vec2f, wc: vec2f, img: vec3f, slope: f32, dx: vec2f, dy: vec2f, V:
 // winter, greens up in the spring, ripens golden in early summer, is cut to
 // pale stubble and ploughed brown again; a spring crop (maize, beet,
 // sunflowers) leaves the field ploughed through the winter and spring,
-// stands green all summer and is harvested in the autumn. Which a field
-// grows is read from the photo, taken as a summer's: golden or straw
-// coloured, a cereal; green, a spring crop; bare earth, either (by its map
-// polygon). Each field keeps its own dates, a fortnight or so either way
-// (by its polygon, and a little by its colour). The photo is only tinted:
-// its hue moved toward the stage's, most of its brightness and all its
-// texture kept. Returns the colour and how much stands on the field for the
-// wind to wave (gust_ground).
+// stands green all summer, is harvested in the autumn and ploughed after.
+// Which a field grows is read from the photo, taken as a summer's: golden or
+// straw coloured, a cereal; green, a spring crop; bare earth, either (by its
+// map polygon). Each field keeps its own dates, a fortnight or so either way
+// (by its polygon, and a little by its colour); the harvest and the
+// ploughing come to a whole field at once, by its polygon alone, on a day
+// and at an hour of the day of its own (`farm_past`), or pass by pass where
+// the machines are at work on it (harvest.rs, G.harvest: `harvest_slot`).
+// The photo is only tinted: its hue moved toward the stage's, most of its
+// brightness and all its texture kept. Returns the colour and how much
+// stands on the field for the wind to wave (gust_ground).
 struct Farm { c: vec3f, stand: f32 };
-struct Stage { t: vec3f, a: f32, stand: f32 };
+// The stage's colour, how far the photo's hue is moved to it and its
+// brightness (`l`), how much stands, how fresh the furrows are and how much
+// straw lies in rows on the stubble.
+struct Stage { t: vec3f, a: f32, stand: f32, l: f32, furrow: f32, straw: f32 };
 const F_SOIL = vec3f(0.115, 0.078, 0.052);
 const F_YOUNG = vec3f(0.062, 0.088, 0.038);
 const F_LUSH = vec3f(0.045, 0.086, 0.030);
 const F_RIPE = vec3f(0.235, 0.188, 0.085);
 const F_STUBBLE = vec3f(0.215, 0.188, 0.122);
 const F_TAN = vec3f(0.165, 0.140, 0.078);
-// A winter cereal on day `d` (j 0..1 the field's own lateness): harvested
-// from late July, ploughed a few weeks after, sown in the autumn.
-fn winter_cereal(d: f32, j: f32) -> Stage {
-  let harvest = 200.0 + j * 22.0;
-  let plough = harvest + 22.0 + j * 40.0;
-  let haze = mix(F_SOIL, F_YOUNG, 0.45);
-  if (d < 60.0) { return Stage(haze, 0.45, 0.15); }
-  if (d < 120.0) {
-    let x = smoothstep(60.0, 120.0, d);
-    return Stage(mix(haze, F_LUSH, x), 0.45, mix(0.15, 1.0, x));
+fn stage(t: vec3f, a: f32, stand: f32) -> Stage { return Stage(t, a, stand, 0.35, 0.0, 0.0); }
+fn stage_mix(s0: Stage, s1: Stage, x: f32) -> Stage {
+  return Stage(mix(s0.t, s1.t, x), mix(s0.a, s1.a, x), mix(s0.stand, s1.stand, x), mix(s0.l, s1.l, x), mix(s0.furrow, s1.furrow, x), mix(s0.straw, s1.straw, x));
+}
+// The day of the farming year on a field at `x` (G.fields.x's days), by its
+// polygon's lateness `jf`: harvest.rs `field_day` must match.
+fn farm_day(x: f32, jf: f32) -> f32 {
+  let d0 = x + (jf - 0.5) * 20.0;
+  return d0 - G.fields.z * (1.0 - 2.0 * smoothstep(150.0, 230.0, d0));
+}
+// The hour of the day (local solar time) at which a field's work is done
+// (harvest.rs `field_hour`).
+fn farm_hour(jf: f32) -> f32 { return 10.0 + 8.0 * fract(jf * 7.31); }
+// Whether a field's harvest or ploughing, due on its day `e`, has been
+// done: on the first day whose noon is past `e`, at the field's hour
+// (harvest.rs `past`).
+fn farm_past(e: f32, jf: f32) -> bool {
+  let day = floor(G.fields.x);
+  if (farm_day(day - 0.5, jf) >= e) { return true; }
+  return farm_day(day + 0.5, jf) >= e && fract(G.fields.x) * 24.0 >= farm_hour(jf);
+}
+// A field's harvest and ploughing days (harvest.rs `events`): a winter
+// cereal harvested from late July, ploughed a few weeks to two months
+// after; a spring crop harvested from late September, ploughed by the
+// winter.
+fn farm_events(jf: f32, cereal: bool) -> vec2f {
+  let jp = fract(jf * 3.7 + 0.21);
+  if (cereal) {
+    let h = 200.0 + jf * 22.0;
+    return vec2f(h, h + 22.0 + jp * 40.0);
   }
-  if (d < harvest - 6.0) { return Stage(mix(F_LUSH, F_RIPE, smoothstep(158.0, harvest - 8.0, d)), 0.45, 1.0); }
-  if (d < harvest) { return Stage(F_RIPE, 0.5, 1.0); }
-  if (d < plough) { return Stage(F_STUBBLE, 0.55, 0.0); }
+  let h = 268.0 + jf * 35.0;
+  return vec2f(h, min(h + 8.0 + jp * 40.0, 352.0));
+}
+// A winter cereal on day `d` (the photo's lateness in it too) and `de` (the
+// polygon's alone), harvested yet, ploughed yet, its days `ev`.
+fn winter_cereal(d: f32, de: f32, cut: bool, ploughed: bool, ev: vec2f) -> Stage {
+  let haze = mix(F_SOIL, F_YOUNG, 0.45);
+  if (!cut) {
+    if (d < 60.0) { return stage(haze, 0.45, 0.15); }
+    if (d < 120.0) {
+      let x = smoothstep(60.0, 120.0, d);
+      return stage(mix(haze, F_LUSH, x), 0.45, mix(0.15, 1.0, x));
+    }
+    if (de < ev.x - 6.0) { return stage(mix(F_LUSH, F_RIPE, smoothstep(158.0, ev.x - 8.0, de)), 0.45, 1.0); }
+    return stage(F_RIPE, 0.5, 1.0);
+  }
+  // Stubble, the straw in rows till it is baled.
+  if (!ploughed) { return Stage(F_STUBBLE, 0.6, 0.0, 0.5, 0.0, 1.0 - smoothstep(ev.x + 4.0, ev.x + 14.0, de)); }
   // Ploughed (fresh furrows the darkest), then sown: a green haze by the winter.
-  let sown = smoothstep(plough + 25.0, plough + 75.0, d);
-  return Stage(mix(F_SOIL * mix(0.8, 1.0, smoothstep(plough, plough + 20.0, d)), F_YOUNG, 0.45 * sown), 0.6, 0.15 * sown);
+  let fresh = 1.0 - smoothstep(ev.y, ev.y + 20.0, de);
+  let sown = smoothstep(ev.y + 25.0, ev.y + 75.0, de);
+  return Stage(mix(F_SOIL * mix(1.0, 0.8, fresh), F_YOUNG, 0.45 * sown), mix(0.6, 0.8, fresh), 0.15 * sown, mix(0.35, 0.75, fresh), (1.0 - sown) * mix(0.5, 1.0, fresh), 0.0);
 }
 // A spring crop: sown in April and May, harvested in the autumn.
-fn spring_crop(d: f32, j: f32) -> Stage {
+fn spring_crop(d: f32, de: f32, cut: bool, ploughed: bool, ev: vec2f, j: f32) -> Stage {
   let sow = 105.0 + j * 30.0;
-  let harvest = 268.0 + j * 35.0;
-  if (d < sow + 20.0) { return Stage(F_SOIL, 0.6, 0.0); }
-  if (d < sow + 70.0) {
-    let x = smoothstep(sow + 20.0, sow + 70.0, d);
-    return Stage(mix(F_SOIL, F_LUSH, x), mix(0.6, 0.45, x), x);
+  if (!cut) {
+    if (d < sow + 20.0) { return stage(F_SOIL, 0.6, 0.0); }
+    if (d < sow + 70.0) {
+      let x = smoothstep(sow + 20.0, sow + 70.0, d);
+      return stage(mix(F_SOIL, F_LUSH, x), mix(0.6, 0.45, x), x);
+    }
+    return stage(mix(F_LUSH, F_TAN, smoothstep(ev.x - 45.0, ev.x, de)), 0.45, 1.0);
   }
-  if (d < harvest) { return Stage(mix(F_LUSH, F_TAN, smoothstep(harvest - 45.0, harvest, d)), 0.45, 1.0); }
-  return Stage(mix(F_STUBBLE * 0.8, F_SOIL, smoothstep(harvest + 5.0, harvest + 40.0, d)), 0.55, 0.0);
+  if (!ploughed) { return Stage(F_STUBBLE * 0.8, 0.6, 0.0, 0.45, 0.0, 0.0); }
+  let fresh = 1.0 - smoothstep(ev.y, ev.y + 25.0, de);
+  return Stage(F_SOIL * mix(1.0, 0.8, fresh), mix(0.6, 0.8, fresh), 0.0, mix(0.35, 0.75, fresh), mix(0.5, 1.0, fresh), 0.0);
 }
-fn farm_year(uv: vec2f, c: vec3f) -> Farm {
+// The fields the machines are at work on (harvest.rs `globals`): HARVEST_N
+// slots of three rows: the slot's middle (east, north of the camera, m)
+// and its axis; half its length and width, the width of a pass, the
+// polygon's key (seed << 8 | direction byte); the passes done, how far
+// along the next one is done, which way it goes, and the work (0 a
+// cereal's harvest, 1 a spring crop's, 2 and 3 their ploughing; < 0 the end
+// of the list). For the point `p` (east, north of the camera) on farmland:
+// the work on it (-1: none), how
+// much of the ground there is done, 0..1, and the polygon's seed (`fw`:
+// metres a pixel).
+const HARVEST_N = 8;
+fn harvest_slot(p: vec2f, fw: f32) -> vec3f {
+  for (var i = 0; i < HARVEST_N; i++) {
+    let r2 = G.harvest[i * 3 + 2];
+    if (r2.w < 0.0) { break; }
+    let r0 = G.harvest[i * 3];
+    let r1 = G.harvest[i * 3 + 1];
+    let q = p - r0.xy;
+    let a = dot(q, r0.zw);
+    let b = dot(q, vec2f(-r0.w, r0.z));
+    if (abs(a) > r1.x || abs(b) > r1.y) { continue; }
+    // harvest.rs cuts the slot out of one farmland polygon of the finest
+    // (z14) data, so on farmland inside it the work is that polygon's; the
+    // coarser tiles' masks come from other, simplified polygons with other
+    // seeds, so the slot's own seed dates the stages.
+    let pi = floor((b + r1.y) / r1.z);
+    var done = 0.0;
+    if (pi < r2.x) {
+      done = 1.0;
+    } else if (pi < r2.x + 0.5) {
+      done = smoothstep(-fw, fw, (r2.y - a) * r2.z);
+    }
+    return vec3f(r2.w, done, f32(u32(r1.w) >> 8u));
+  }
+  return vec3f(-1.0, 0.0, 0.0);
+}
+// `P` camera-relative, `wc` the ground's wave coordinates (for the furrows'
+// and the straw rows' pattern), `fw` metres a pixel.
+fn farm_year(uv: vec2f, c: vec3f, P: vec3f, wc: vec2f, fw: f32) -> Farm {
   var f = Farm(c, 1.0);
   let k = G.fields.y * G.fields.w;
   if (k < 0.01) { return f; }
@@ -429,20 +512,55 @@ fn farm_year(uv: vec2f, c: vec3f) -> Farm {
   let w_gold = smoothstep(0.08, 0.14, yel) * smoothstep(0.12, 0.2, sum / 3.0) * (1.0 - w_green);
   let seed = f32(b8 >> 4u);
   let bare_cereal = select(0.0, 1.0, (b8 & 16u) != 0u);
-  let w_cereal = w_gold + (1.0 - w_gold - w_green) * bare_cereal;
+  var w_cereal = w_gold + (1.0 - w_gold - w_green) * bare_cereal;
   // The field's own dates; spring later here, autumn earlier.
   // (Continuous over a polygon: no seams inside a field where the photo's colour drifts.)
-  let j = clamp(fract(seed * 0.618) + 0.12 * sin(dot(lo, vec3f(41.0, 67.0, 29.0))), 0.0, 1.0);
+  let jf = fract(seed * 0.618);
+  let j = clamp(jf + 0.12 * sin(dot(lo, vec3f(41.0, 67.0, 29.0))), 0.0, 1.0);
   let d0 = G.fields.x + (j - 0.5) * 20.0;
   let d = d0 - G.fields.z * (1.0 - 2.0 * smoothstep(150.0, 230.0, d0));
-  let wc = winter_cereal(d, j);
-  let sc = spring_crop(d, j);
-  let t = mix(sc.t, wc.t, w_cereal);
-  let a = mix(sc.a, wc.a, w_cereal);
-  // The stage's hue at the photo's brightness, pulled a little toward the stage's own.
-  let L = mix(luma(c), luma(t), 0.35);
+  let de = farm_day(G.fields.x, jf);
+  let evw = farm_events(jf, true);
+  let evs = farm_events(jf, false);
+  var wcs = winter_cereal(d, de, farm_past(evw.x, jf), farm_past(evw.y, jf), evw);
+  var scs = spring_crop(d, de, farm_past(evs.x, jf), farm_past(evs.y, jf), evs, j);
+  // Where the machines are at work: the stage just before their work and just after.
+  let hs = harvest_slot(vec2f(dot(P, G.east.xyz), dot(P, G.north.xyz)), max(fw, 0.05));
+  if (hs.x >= 0.0) {
+    let mode = u32(hs.x + 0.5);
+    let plough = mode >= 2u;
+    let hj = fract(hs.z * 0.618);
+    if ((mode & 1u) == 0u) {
+      let ev = farm_events(hj, true);
+      let e = select(ev.x, ev.y, plough);
+      wcs = stage_mix(winter_cereal(e - 0.5, e - 0.5, plough, false, ev), winter_cereal(e + 0.5, e + 0.5, true, plough, ev), hs.y);
+      w_cereal = 1.0;
+    } else {
+      let ev = farm_events(hj, false);
+      let e = select(ev.x, ev.y, plough);
+      scs = stage_mix(spring_crop(e - 0.5, e - 0.5, plough, false, ev, j), spring_crop(e + 0.5, e + 0.5, true, plough, ev, j), hs.y);
+      w_cereal = 0.0;
+    }
+  }
+  let t = mix(scs.t, wcs.t, w_cereal);
+  let a = mix(scs.a, wcs.a, w_cereal);
+  // The stage's hue at the photo's brightness, pulled toward the stage's own.
+  let L = mix(luma(c), luma(t), mix(scs.l, wcs.l, w_cereal));
   f.c = mix(c, t / max(luma(t), 1e-4) * L, a * k);
-  f.stand = mix(1.0, mix(sc.stand, wc.stand, w_cereal), k);
+  f.stand = mix(1.0, mix(scs.stand, wcs.stand, w_cereal), k);
+  // Near enough: the furrows of a ploughed field along its length (a
+  // plough's width of turned earth, 2.4 m, its 0.42 m furrows), and the
+  // straw the combines leave in rows a header's width (7.5 m) apart.
+  let furrow = mix(scs.furrow, wcs.furrow, w_cereal) * k;
+  let straw = mix(scs.straw, wcs.straw, w_cereal) * k;
+  if ((furrow > 0.01 || straw > 0.01) && fw < 1.5) {
+    let ang = m.a * (255.0 / 256.0) * PI;
+    let across = dot(wc, vec2f(-sin(ang), cos(ang)));
+    let lands = (abs(fract(across / 2.4) - 0.5) * 2.0 - 0.5) * 0.22 * (1.0 - smoothstep(0.5, 1.4, fw));
+    let ridges = cos(TAU * across / 0.42) * 0.2 * (1.0 - smoothstep(0.08, 0.2, fw));
+    let rows = (1.0 - smoothstep(0.55, 0.85, abs(fract(across / 7.5) - 0.5) * 7.5)) * 0.3 * (1.0 - smoothstep(0.6, 1.5, fw));
+    f.c *= 1.0 + furrow * (lands + ridges) + straw * rows;
+  }
   return f;
 }
 
@@ -1180,7 +1298,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
     albedo = mix(img, c, fade);
     N = normalize(N + nd * fade);
   }
-  let farm = farm_year(in.uv, season_ground(albedo));
+  let farm = farm_year(in.uv, season_ground(albedo), in.P, wc, fw);
   albedo = farm.c * gust_ground(in.P, in.uv, img, dist, fw, true, farm.stand);
   // Snow lying on the ground (snow.rs): from the height above the snow line,
   // the slope and the way the ground faces, broken by noise into tongues and
@@ -1315,7 +1433,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
       return GOut(vec4f(img, 1.0), vec4f(max(depth, 0.15), wclass, shore, 1.0), 0.0);
     }
   }
-  let farm = farm_year(in.uv, season_ground(img));
+  let farm = farm_year(in.uv, season_ground(img), in.P, wave_coord(in.P), fwp);
   var albedo = farm.c * gust_ground(in.P, in.uv, img, length(in.P), fwp, false, farm.stand);
   let pp = in.P - G.planet.xyz;
   let pr = length(pp);
