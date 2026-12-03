@@ -673,10 +673,11 @@ struct TopOut { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @locatio
   return vec4f(0.0, in.h, 0.0, 0.0);
 }
 // Where any ground was drawn at all, into the red channel of the shore mask
-// (shore.rs): land there is ground without our water on it.
+// (shore.rs): land there is ground without our water on it. The blue channel
+// takes its height, for how steep the coast is (shore.wgsl `cliff`).
 @fragment fn fs_cover(in: TopOut) -> @location(0) vec4f {
   if (in.skirt > 0.5) { discard; }
-  return vec4f(1.0, 0.0, 0.0, 0.0);
+  return vec4f(1.0, 0.0, in.h, 0.0);
 }
 
 @vertex fn vs(@location(0) pos: vec3f, @location(1) depth: f32, @location(2) nrm: vec3f, @location(3) skirt: f32, @location(4) uv: vec2f) -> VOut {
@@ -929,7 +930,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
     let m = textureSampleGrad(t_mask, s_clamp, in.uv, duvx, duvy);
     if (m.r > 0.5) {
       let shore = smoothstep(0.5, 1.0, textureSampleLevel(t_mask, s_clamp, in.uv, 3.0).r);
-      let wclass = round(m.g * 255.0 / 80.0);
+      let wclass = water_class(m.g);
       // Bathymetry is coarse (and missing in bays): never shallower than a plausible shore profile.
       let profile = 0.35 + shore * shore * select(select(9.0, 3.5, wclass > 2.5), 14.0, wclass < 1.5);
       var depth = max(mix(min(in.depth, 1.2), in.depth, shore), profile);
@@ -1166,7 +1167,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
     let m = textureSampleGrad(t_mask, s_clamp, in.uv, duvx, duvy);
     if (m.r > 0.5) {
       let shore = smoothstep(0.5, 1.0, textureSampleLevel(t_mask, s_clamp, in.uv, 3.0).r);
-      let wclass = round(m.g * 255.0 / 80.0);
+      let wclass = water_class(m.g);
       let profile = 0.35 + shore * shore * select(select(9.0, 3.5, wclass > 2.5), 14.0, wclass < 1.5);
       var depth = max(mix(min(in.depth, 1.2), in.depth, shore), profile);
       return GOut(vec4f(img, 1.0), vec4f(max(depth, 0.15), wclass, shore, 1.0), 0.0);
@@ -1281,7 +1282,7 @@ fn fs_inner(in: VOut, check_photo: bool) -> GOut {
   let img = textureSample(t_img, s_aniso, in.uv).rgb;
   let m = textureSample(t_mask, s_clamp, in.uv);
   let shore = smoothstep(0.5, 1.0, textureSampleLevel(t_mask, s_clamp, in.uv, 3.0).r);
-  let wclass = round(m.g * 255.0 / 80.0);
+  let wclass = water_class(m.g);
   let profile = 0.35 + shore * shore * select(select(9.0, 3.5, wclass > 2.5), 14.0, wclass < 1.5);
   let depth = max(mix(min(in.depth, 1.2), in.depth, shore), profile);
   return GOut(vec4f(img, 1.0), vec4f(max(depth, 0.15), wclass, shore, 1.0), 0.0);

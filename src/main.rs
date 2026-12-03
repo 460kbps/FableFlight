@@ -18,6 +18,7 @@ mod power;
 mod birds;
 mod buildings;
 mod aircraft;
+mod coast;
 mod cockpit;
 mod copilot;
 mod career;

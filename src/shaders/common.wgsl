@@ -1935,6 +1935,13 @@ fn cirrus(pp: vec3f) -> f32 {
   return smoothstep(0.82 - amount * 0.35, 1.05 - amount * 0.15, v) * amount * 0.8;
 }
 
+// The water class from a tile mask's G (sources.rs `water_mask`): 1 ocean,
+// 2 lake, 3 river; 1.25 a harbour basin open to the sea (sources.rs
+// `open_to_sea`), sea water as sheltered as a lake.
+fn water_class(g: f32) -> f32 {
+  let c = g * 255.0 / 80.0;
+  return select(round(c), 1.25, abs(c - 1.25) < 0.125);
+}
 // ------------------------------------------------------------------- waves
 // Position in metres on the camera's local tangent plane, continuous as the camera moves.
 fn wave_coord(p: vec3f) -> vec2f {
@@ -1961,7 +1968,7 @@ fn ocean_size(c: i32) -> f32 { return select(select(6.0, 250.0 / 6.0, c == 1), 2
 // `sea_state` mirrors it for the floating aircraft.
 fn sea_state(wclass: f32, sinlat: f32, shore: f32) -> vec3f {
   if (wclass > 2.5) { return vec3f(0.0, 0.1, 0.45); }   // river
-  if (wclass > 1.5) { return vec3f(0.05, 0.45, 0.85); } // lake
+  if (wclass > 1.1) { return vec3f(0.05, 0.45, 0.85); } // lake, harbour
   let rough = 1.0 + 0.3 * smoothstep(0.55, 0.85, abs(sinlat));
   return vec3f(rough * mix(0.3, 1.0, shore), mix(0.75, 1.0, shore), 1.0);
 }
