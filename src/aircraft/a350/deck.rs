@@ -96,7 +96,11 @@
 //!   fuel control, on while either is ON: `Plane::pair_off`), the ENG MODE
 //!   selector (click: to IGN START the sim's one starter for both engines,
 //!   latched until they idle, when the selector shows NORM again; clicked
-//!   back before light-off it stops the crank), the pitch trim switch (wheel);
+//!   back before light-off it stops the crank), the pitch trim switch (wheel),
+//!   the A/THR instinctive disconnect pushbutton at each lever grip's outboard
+//!   end (click: disconnects A/THR, `athr_disc`);
+//! - side consoles: each side-stick's red take-over pushbutton (click:
+//!   disconnects the autopilot, `ap_disc`);
 //! - main panel: the landing gear lever (click); the captain's toe brakes
 //!   on the rudder pedals (hold);
 //! - glareshield: on the FCU the SPD, HDG, ALT and V/S knobs (wheel; HDG and
@@ -125,8 +129,8 @@
 //! buttons; the KCCU keys and trackballs, the RMPs, the ECP, TCAS panel,
 //! rudder trim and RESET, CKPT LT, L/G GRVTY EXTN, the cockpit door
 //! control; MASTER WARN/CAUT and CHRONO (not clickable); the side-sticks
-//! (they follow the stick), the take-over buttons and the A/THR disconnect
-//! buttons on the levers; the tillers (they follow the nose wheel). The
+//! (they follow the stick), their PTT triggers, the PEDALS DISC buttons and
+//! the armrests' adjustment; the tillers (they follow the nose wheel). The
 //! speed brake's ARM and 1/2 positions are not simulated. The real ENG MODE
 //! selector stays at IGN START until the crew turns it back to NORM; here it
 //! goes back by itself once the engines idle. The real A350 trims pitch by
@@ -166,6 +170,9 @@ use crate::aircraft::Hotspot;
 use glam::{Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::OnceLock;
+
+#[path = "handles.rs"]
+mod handles;
 
 // ---------------------------------------------------------------- the displays
 
@@ -1440,7 +1447,14 @@ fn pedestal(m: &mut Mesh) {
     label(m, &g, cs - 0.030, ped_v(r2) - 0.048, 0.050, "BRAKE");
     m.rbox_lod(&MASK, g.at_h(SPD_X, ped_v(LEVER_D), 0.0002), Vec3::new(0.0045, 0.070, 0.0012), 0.002, g.rot());
     for (k, s) in ["RET", "1/2", "FULL"].iter().enumerate() {
-        word(m, &g, SPD_X + 0.024, ped_v(LEVER_D) + 0.055 - k as f32 * 0.055, 0.0026, s);
+        let v = ped_v(LEVER_D) + 0.055 - k as f32 * 0.055;
+        word(m, &g, SPD_X + 0.024, v, 0.0026, s);
+        m.rbox_lod(&hp::INK, g.at_h(SPD_X + 0.011, v, 0.0003), Vec3::new(0.004, 0.0005, 0.0003), 0.0, g.rot());
+    }
+    // ARMED above RET (the lever pulled up there arms the ground spoilers), in a white box.
+    word(m, &g, SPD_X, ped_v(LEVER_D) + 0.079, 0.0026, "ARMED");
+    for (du, dv, hu, hv) in [(0.0f32, 0.0055f32, 0.012f32, 0.0003f32), (0.0, -0.0055, 0.012, 0.0003), (-0.012, 0.0, 0.0003, 0.0055), (0.012, 0.0, 0.0003, 0.0055)] {
+        m.rbox_lod(&hp::INK, g.at_h(SPD_X + du, ped_v(LEVER_D) + 0.079 + dv, 0.0003), Vec3::new(hu, hv, 0.0002), 0.0, g.rot());
     }
     pb(m, &g, cs - 0.030, ped_v(r3) + 0.030, 0.0080, "", "");
     label(m, &g, cs - 0.030, ped_v(r3) + 0.046, 0.040, "EMER DES");
@@ -1462,8 +1476,9 @@ fn pedestal(m: &mut Mesh) {
     for (k, s) in ["0", "1", "2", "3", "FULL"].iter().enumerate() {
         let v = ped_v(LEVER_D) + LEVER_SWEEP - k as f32 * LEVER_SWEEP * 0.5;
         word(m, &g, FLAP_X + 0.030, v, 0.0034, s);
-        m.rbox_lod(&hp::INK, g.at_h(FLAP_X + 0.012, v, 0.0003), Vec3::new(0.006, 0.0005, 0.0003), 0.0001, g.rot());
+        m.rbox_lod(&hp::INK, g.at_h(FLAP_X + 0.019, v, 0.0003), Vec3::new(0.0035, 0.0005, 0.0003), 0.0001, g.rot());
     }
+    handles::flap_gate(m, &g, FLAP_X, ped_v(LEVER_D) + LEVER_SWEEP, LEVER_SWEEP * 0.5);
     // Row 4, left: PARK BRK (its handle a piece of its own), L/G GRVTY EXTN under its
     // striped guard, CKPT LT, the rudder trim knob and RESET, the door control, the XWB badge.
     plate(m, &f, -PED_W + 0.004, ped_v(r4) + 0.004, -0.004, ped_v(r3) - 0.004, 110.0);
@@ -1471,9 +1486,9 @@ fn pedestal(m: &mut Mesh) {
     // PULL & TURN (the '&' drawn: the stroke font has none, and a glyph
     // added to plane.wgsl's table made the aircraft shader take most of an
     // hour to compile on NVIDIA's driver)
-    word(m, &g, PB_X - 0.0135, ped_v(PB_D) - 0.026, 0.0024, "PULL");
-    word(m, &g, PB_X + 0.0135, ped_v(PB_D) - 0.026, 0.0024, "TURN");
-    ampersand(m, &g, PB_X, ped_v(PB_D) - 0.026, 0.0024);
+    // (PULL & TURN is printed on the handle's top: handles::park_brake)
+    word(m, &g, PB_X - 0.030, ped_v(PB_D) + 0.004, 0.0024, "OFF");
+    word(m, &g, PB_X + 0.008, ped_v(PB_D) - 0.034, 0.0024, "ON");
     m.lathe(&MASK, g.at(PB_X, ped_v(PB_D)), g.n(), &[[0.020, 0.0], [0.020, 0.0012], [0.0, 0.0012]], 20, false);
     let gu = -0.205;
     label(m, &g, gu, ped_v(r3) - 0.080, 0.050, "L/G GRVTY EXTN");
@@ -1587,13 +1602,13 @@ fn thrust_quadrant(m: &mut Mesh) {
         r2.push(Vec3::new(sx * qw, by(PED_TOP) - 0.004, piv.z + 0.075));
         r2.push(Vec3::new(sx * qw, by(PED_TOP) - 0.004, piv.z - 0.075));
         m.fan(&PANEL_DK, Vec3::new(sx * qw, by(PED_TOP) + 0.02, piv.z), &r2, Vec3::X * sx);
-        // The detents, printed along the side: TOGA, FLX MCT, CL, IDLE, REV (K. Petitt).
-        let side = Face::new(Vec3::new(sx * (qw + 0.0005), piv.y, piv.z), Vec3::Z * -sx, Vec3::Y);
-        for (s, a) in [("TOGA", -0.66f32), ("FLX MCT", -0.46), ("CL", -0.20), ("IDLE", 0.14), ("REV", 0.45)] {
-            let q = Vec2::new(-a.sin(), a.cos()) * (qr - 0.012);
-            let u = if sx > 0.0 { -q.x } else { q.x };
-            word_on(m, &side, u, q.y - 0.003, 0.0040, s, PANEL_DK.col);
-        }
+    }
+    // The D-shaped side plates engraved with the detents: TOGA, FLX MCT, CL, IDLE, REV (K. Petitt).
+    handles::quadrant_plates(m, piv, qw);
+    // The detent marks across the cover between the slots.
+    for (_, a) in handles::DETENTS {
+        let q = piv + Vec3::new(0.0, a.cos() * (qr + 0.0006), a.sin() * (qr + 0.0006));
+        m.rbox_lod(&hp::INK, q, Vec3::new(0.012, 0.0003, 0.0007), 0.0, Quat::from_rotation_x(a));
     }
     // The slots.
     for x in THR_X {
@@ -1638,9 +1653,9 @@ fn eng_start(m: &mut Mesh, f: &Face, g: &Face) {
     for (k, sx) in [-1.0f32, 1.0].iter().enumerate() {
         let u = sx * ENG_X;
         // The master's housing, its ON / OFF, FIRE and FAULT lights (dark).
-        m.rbox_lod(&MASK, g.at_h(u, ped_v(ENG_D), 0.0004), Vec3::new(0.0055, 0.020, 0.0012), 0.002, g.rot());
-        word(m, g, u + sx * 0.020, ped_v(ENG_D) + 0.014, 0.0022, "ON");
-        word(m, g, u + sx * 0.020, ped_v(ENG_D) - 0.014, 0.0022, "OFF");
+        handles::eng_master_box(m, g, u, ped_v(ENG_D));
+        word(m, g, u + sx * 0.025, ped_v(ENG_D) + 0.014, 0.0022, "ON");
+        word(m, g, u + sx * 0.025, ped_v(ENG_D) - 0.014, 0.0022, "OFF");
         word(m, g, u - sx * 0.024, ped_v(ENG_D) + 0.006, 0.0045, ["1", "2"][k]);
         for (j, s) in ["FIRE", "FAULT"].iter().enumerate() {
             let v = ped_v(ENG_D) + 0.010 - j as f32 * 0.020;
@@ -1937,11 +1952,7 @@ fn side_consoles(m: &mut Mesh) {
         // stepped rubber boot (the stick is a piece of its own).
         let pod = p(sx * 0.96, 2.67, (CON_H + POD_H) * 0.5);
         m.rbox_lod(&PANEL_DK, pod, Vec3::new(0.12, (POD_H - CON_H) * 0.5 + 0.01, 0.11), 0.02, Quat::IDENTITY);
-        let bc = p(sx * STICK[0], STICK[1], POD_H);
-        for k in 0..4 {
-            let r = 0.034 - k as f32 * 0.006;
-            m.rbox_lod(&RUBBER, bc + Vec3::Y * (0.004 + k as f32 * 0.008), Vec3::new(r, 0.004, r), 0.003, Quat::IDENTITY);
-        }
+        handles::stick_boot(m, sx);
         // The loudspeaker grille on the pod's inboard face, the vent panel
         // (LAT VENT / DEFOG, FOOT VENT) ahead of it.
         let gf = Face::new(p(sx * (0.96 - 0.12 - 0.0005), 2.67, CON_H - 0.02), Vec3::Z * sx, Vec3::Y);
@@ -1956,9 +1967,14 @@ fn side_consoles(m: &mut Mesh) {
             knob(m, &vf, (k as f32 - 0.5) * 0.050, 0.0, 0.0060, 200.0 + k as f32 + sx);
             label(m, &vf, (k as f32 - 0.5) * 0.050, 0.016, 0.046, s);
         }
-        // Behind the stick and tiller: the armrest, the stowage tray, two cup holders.
+        // Behind the stick and tiller: the stowage tray (P1: a recess in a
+        // raised rim; the forearm rests on the seat's armrest), two cup holders.
         let tf = Face::new(p(0.0, 0.0, CON_H + 0.0005), Vec3::X, -Vec3::Z);
-        m.rbox_lod(&mt(mat::FABRIC, 0.05, 0.055, 0.065).pat(pat::SEAT), p(sx * 0.98, 3.18, CON_H + 0.03), Vec3::new(0.06, 0.03, 0.17), 0.025, Quat::IDENTITY);
+        let tr = [p(sx * 0.885, 3.05, CON_H + 0.010), p(sx * 1.035, 3.05, CON_H + 0.010), p(sx * 1.035, 3.34, CON_H + 0.010), p(sx * 0.885, 3.34, CON_H + 0.010)];
+        let mut rim: Vec<Vec3> = tr.to_vec();
+        rim.push(tr[0]);
+        m.tube(&PANEL_DK, &rim, &|_| 0.010, 8, false);
+        m.rbox_lod(&MASK, p(sx * 0.96, 3.195, CON_H + 0.002), Vec3::new(0.070, 0.002, 0.140), 0.004, Quat::IDENTITY);
         m.rbox_lod(&MASK, tf.at_h(sx * 1.08, ped_v(3.20), 0.0), Vec3::new(0.035, 0.10, 0.0015), 0.01, tf.rot());
         for k in 0..2 {
             m.lathe(&MASK, p(sx * (0.92 + k as f32 * 0.085), 3.46, CON_H + 0.001), Vec3::Y, &[[0.038, 0.0], [0.038, 0.002], [0.0, 0.002]], 20, false);
@@ -1990,8 +2006,14 @@ fn seat(m: &mut Mesh, sx: f32) {
     rect(m, &legend_mat(style::TEXT, sid("A350"), Vec3::new(0.62, 0.52, 0.18)), bf.at_h(0.0, 0.25, 0.0042), bf.ax, bf.ay, 0.040, 0.014);
     rect(m, &legend_mat(style::RED_PLACARD, sid("2 LIFE VESTS"), Vec3::new(0.70, 0.70, 0.68)), bf.at_h(0.0, -0.18, 0.0012), bf.ax, bf.ay, 0.055, 0.010);
     // Armrests both sides, folded down.
+    // (the outboard one the side-stick armrest with its adjustment)
     for ax in [-1.0f32, 1.0] {
         let q = at(ax * 0.255, 3.12, 0.62);
+        if ax == sx {
+            handles::armrest(m, x + ax * 0.255, 3.12, FL + 0.655, sx);
+            m.rbox_lod(&SEAT_DK, q + Vec3::new(0.0, -0.07, 0.13), Vec3::new(0.018, 0.07, 0.022), 0.010, Quat::IDENTITY);
+            continue;
+        }
         m.rbox_lod(&SEAT_SHELL, q, Vec3::new(0.026, 0.030, 0.16), 0.024, Quat::IDENTITY);
         m.rbox_lod(&SEAT_DK, q + Vec3::new(0.0, -0.07, 0.13), Vec3::new(0.018, 0.07, 0.022), 0.010, Quat::IDENTITY);
     }
@@ -2006,96 +2028,25 @@ fn seat(m: &mut Mesh, sx: f32) {
 // ---------------------------------------------------------------- what moves
 
 fn controls(b: &mut Builder) {
-    // The two thrust levers: a stem up out of its slot to a black grip, the
-    // red A/THR disconnect button on its outboard side, the reverse latch on
-    // its front (pulled up, the lever goes back past IDLE into reverse).
+    // The two thrust levers, the speed brake and flaps levers, PARK BRK, the
+    // pitch trim switches, ENG MASTER 1 and 2, the ENG MODE selector: their
+    // real shapes in `handles`.
     for x in THR_X {
-        let pv = p(x, THR_PIVOT[0], THR_PIVOT[1]);
-        let s = x.signum();
-        let mut m = Mesh::default();
-        m.rbox_lod(&HANDLE, pv + Vec3::Y * ((0.07 + THR_ARM) * 0.5), Vec3::new(0.0065, (THR_ARM - 0.07) * 0.5, 0.012), 0.003, Quat::IDENTITY);
-        let gc = pv + Vec3::Y * THR_ARM;
-        m.rbox_lod(&HANDLE, gc, Vec3::new(0.022, 0.016, 0.026), 0.012, Quat::IDENTITY);
-        m.rbox_lod(&mt(mat::PLASTIC, 0.05, 0.05, 0.055), gc + Vec3::new(0.0, 0.0165, 0.0), Vec3::new(0.018, 0.0015, 0.020), 0.001, Quat::IDENTITY);
-        m.lathe(&RED, gc + Vec3::new(s * 0.022, 0.0, 0.004), Vec3::X * s, &[[0.0, 0.0], [0.0055, 0.0], [0.0055, 0.003], [0.0, 0.0035]], 12, false);
-        let rl = gc + Vec3::new(0.0, -0.022, -0.030);
-        m.tube(&HANDLE, &[gc + Vec3::new(0.0, -0.030, -0.014), rl], &|_| 0.0035, 8, true);
-        m.rbox_lod(&mt(mat::PLASTIC, 0.10, 0.10, 0.11), rl, Vec3::new(0.012, 0.004, 0.005), 0.002, Quat::IDENTITY);
-        let k = b.add("thrust lever", G_ENGINE, m, Anim::hinge2(Drive::new(Input::Throttle, -0.80).offset(0.14), Drive::new(Input::Reverser, 0.38)), pv, Vec3::X, None);
-        // (The grip's target sits a little aft and up of its middle, the
-        // latch's under the grip's front, so that neither covers the other.)
-        b.pieces[k].hotspot = Some(Hotspot::wheel(Vec3::new(0.0, THR_ARM + 0.006, 0.008), 0.022, "throttle_up", "throttle_down"));
-        let mut r = Mesh::default();
-        r.rbox_lod(&KEY, rl - Vec3::Y * 0.004, Vec3::new(0.006, 0.002, 0.003), 0.001, Quat::IDENTITY);
-        let rk = b.add("reverse latch", G_ENGINE, r, Anim::Fixed, pv, Vec3::X, Some(k));
-        b.pieces[rk].hotspot = Some(Hotspot::hold(rl - pv + Vec3::new(0.0, -0.004, -0.006), 0.010, "reversers"));
+        handles::thrust_lever(b, p(x, THR_PIVOT[0], THR_PIVOT[1]), x.signum());
     }
-
-    // The speed brake and flaps levers, hinged inside the pedestal: the
-    // speed brake a black T-handle (RET forward, FULL aft), the flaps lever
-    // a broad wing-shaped handle (0 forward, FULL aft).
-    for (x, name) in [(SPD_X, "speedbrake lever"), (FLAP_X, "flap lever")] {
-        let pv = p(x, LEVER_D, PED_TOP - 0.07);
-        let mut m = Mesh::default();
-        m.tube(&HANDLE, &[pv + Vec3::Y * 0.06, pv + Vec3::Y * 0.135], &|_| 0.0045, 8, false);
-        let kc = pv + Vec3::Y * 0.145;
-        let k = if x < 0.0 {
-            m.lathe(&HANDLE, kc - Vec3::X * 0.025, Vec3::X, &[[0.0, 0.0], [0.009, 0.0], [0.011, 0.004], [0.011, 0.046], [0.009, 0.050], [0.0, 0.050]], 14, false);
-            b.add(name, G_ENGINE, m, Anim::hinge(Drive::new(Input::Speedbrake, 0.62).offset(-0.31)), pv, Vec3::X, None)
-        } else {
-            m.rbox_lod(&mt(mat::PLASTIC, 0.08, 0.085, 0.09), kc, Vec3::new(0.030, 0.012, 0.016), 0.009, Quat::IDENTITY);
-            m.rbox_lod(&mt(mat::PLASTIC, 0.05, 0.05, 0.055), kc + Vec3::new(0.0, 0.0, -0.016), Vec3::new(0.026, 0.006, 0.004), 0.003, Quat::IDENTITY);
-            b.add(name, G_ENGINE, m, Anim::hinge(Drive::new(Input::FlapLever, 0.62).offset(-0.31)), pv, Vec3::X, None)
-        };
-        b.pieces[k].hotspot = Some(if x < 0.0 { Hotspot::click(Vec3::Y * 0.145, 0.024, "speedbrake") } else { Hotspot::wheel(Vec3::Y * 0.145, 0.022, "flaps_up", "flaps_down") });
-    }
-
-    // PARK BRK: a black T-handle, pulled up and turned clockwise to set.
-    let pv = p(PB_X, PB_D, PED_TOP + 0.004);
-    let mut pb = Mesh::default();
-    pb.tube(&HANDLE, &[pv, pv + Vec3::Y * 0.022], &|_| 0.006, 10, false);
-    pb.rbox_lod(&HANDLE, pv + Vec3::Y * 0.028, Vec3::new(0.030, 0.009, 0.011), 0.007, Quat::IDENTITY);
-    let k = b.add("parking brake handle", G_ENGINE, pb, Anim::turn_slide(Drive::new(Input::ParkingBrake, -FRAC_PI_2), Drive::new(Input::ParkingBrake, 0.012), Vec3::Y), pv, Vec3::Y, None);
-    b.pieces[k].hotspot = Some(Hotspot::click(Vec3::Y * 0.028, 0.022, "parking_brake"));
-
-    // The pitch trim switch aft of the flaps lever: a split rocker under its guard.
-    let tp = p(TRIM_X, TRIM_D, PED_TOP + 0.0045);
-    let mut t = Mesh::default();
-    for dx in [-0.004f32, 0.004] {
-        t.rbox_lod(&KEY, tp + Vec3::new(dx, 0.006, 0.0), Vec3::new(0.0032, 0.006, 0.008), 0.0015, Quat::IDENTITY);
-    }
-    let k = b.fixed("pitch trim switch", G_ENGINE, t);
-    b.pieces[k].hotspot = Some(Hotspot::wheel(tp + Vec3::Y * 0.014, 0.011, "trim_down", "trim_up"));
-
-    // ENG MASTER 1 and 2: lift-and-move levers with square light grey caps,
-    // ON forward, OFF aft.
+    handles::speedbrake_lever(b, p(SPD_X, LEVER_D, PED_TOP - 0.07));
+    handles::flap_lever(b, p(FLAP_X, LEVER_D, PED_TOP - 0.07));
+    handles::park_brake(b, p(PB_X, PB_D, PED_TOP + 0.004));
+    handles::pitch_trim(b, p(TRIM_X, TRIM_D, PED_TOP + 0.0045));
     let g = on(&ped_face());
     for (n, sx) in [-1.0f32, 1.0].into_iter().enumerate() {
-        let c = g.at_h(sx * ENG_X, ped_v(ENG_D), 0.0);
-        let mut s = Mesh::default();
-        s.tube(&CHROME, &[c, c + Vec3::Y * 0.022], &|_| 0.0028, 10, false);
-        s.rbox_lod(&KNOB_G, c + Vec3::Y * 0.030, Vec3::new(0.0095, 0.008, 0.0095), 0.002, Quat::IDENTITY);
-        rect(&mut s, &legend_mat(style::TEXT, sid(["1", "2"][n]), KNOB_G.col), c + Vec3::Y * 0.0381, Vec3::X, -Vec3::Z, 0.004, 0.005);
-        let k = b.add("eng master switch", G_ENGINE, s, Anim::hinge(Drive::new(Input::FuelControl(n as u8), -0.70).offset(0.35)), c, Vec3::X, None);
-        b.pieces[k].hotspot = Some(Hotspot::click(Vec3::Y * 0.030, 0.013, ["eng_master_1", "eng_master_2"][n]));
+        handles::eng_master(b, g.at_h(sx * ENG_X, ped_v(ENG_D), 0.0), n);
     }
-    // The ENG MODE selector: a light grey bar knob, NORM up, IGN START clockwise.
-    let c = g.at_h(0.0, ped_v(ENG_D) - 0.002, 0.0034);
-    let mut s = Mesh::default();
-    s.rbox_lod(&KNOB_G, c + Vec3::Y * 0.008, Vec3::new(0.0055, 0.008, 0.016), 0.003, Quat::IDENTITY);
-    s.rbox_lod(&hp::INK, c + Vec3::new(0.0, 0.0162, -0.008), Vec3::new(0.0008, 0.0003, 0.006), 0.0001, Quat::IDENTITY);
-    let k = b.add("eng mode selector", G_ENGINE, s, Anim::hinge(Drive::new(Input::Ignition, -0.785).smooth(1.1, 1.4)), c, Vec3::Y, None);
-    b.pieces[k].hotspot = Some(Hotspot::click(Vec3::Y * 0.010, 0.014, "eng_mode"));
+    handles::eng_mode(b, g.at_h(0.0, ped_v(ENG_D) - 0.002, 0.0034));
 
-    // The landing gear lever: a dark handle on its arm out of the gate, up and down it.
+    // The landing gear lever: its wheel-shaped knob up and down the gate.
     let f = on(&mip());
-    let w = f.sub(GEAR_U, GEAR_V, 0.0);
-    let mut gh = Mesh::default();
-    gh.tube(&STEEL, &[w.at_h(0.0, 0.0, -0.01), w.at_h(0.0, 0.0, 0.040)], &|_| 0.0040, 10, false);
-    let c = w.at_h(0.0, 0.0, 0.046);
-    gh.lathe(&HANDLE, c - w.ax * 0.014, w.ax, &[[0.0, 0.0], [0.011, 0.0], [0.013, 0.003], [0.013, 0.025], [0.011, 0.028], [0.0, 0.028]], 16, false);
-    let k = b.add("gear lever", G_ENGINE, gh, Anim::slide(Drive::new(Input::GearHandle, -GEAR_TRAVEL), w.ay), w.o, Vec3::X, None);
-    b.pieces[k].hotspot = Some(Hotspot::click(c - w.o, 0.017, "gear"));
+    handles::gear_lever(b, &f.sub(GEAR_U, GEAR_V, 0.0), GEAR_TRAVEL);
 
     // BAT 1 and BAT 2 on the overhead's ELEC panel: pushed in (AUTO) while
     // on, out with OFF lit white once the aircraft is powered.
@@ -2131,59 +2082,24 @@ fn controls(b: &mut Builder) {
     let k = b.add("landing light switch", G_ENGINE, lm, Anim::hinge(Drive::new(Input::LandingLights, 0.90).offset(-0.45)), c, g0.ax, None);
     b.pieces[k].hotspot = Some(Hotspot::click(g0.n() * 0.012, 0.011, "landing_lights"));
 
-    // The side-sticks: a gimbal (left and right) carrying the grip (fore and
-    // aft); a black grip with the red take-over button on the top inboard
-    // side and the PTT trigger on its front.
+    // The side-sticks (`handles::sidestick`: the gimbal, the grip, its
+    // take-over pushbutton), the tillers aft and outboard of them, the rudder
+    // pedals with their toe brakes hung from above (the captain's toe brakes
+    // are targets).
     for sx in [-1.0f32, 1.0] {
-        let base = p(sx * STICK[0], STICK[1], POD_H + 0.030);
-        // (the gimbal's ring, under the boot's top)
-        let mut gm = Mesh::default();
-        gm.lathe(&HANDLE, base - Vec3::Y * 0.012, Vec3::Y, &[[0.016, 0.0], [0.016, 0.006], [0.0, 0.006]], 12, false);
-        let roll = b.add("sidestick gimbal", G_ENGINE, gm, Anim::hinge(Drive::new(Input::Roll, 0.30)), base, -Vec3::Z, None);
-        let mut s = Mesh::default();
-        s.tube(&HANDLE, &[base - Vec3::Y * 0.01, base + Vec3::Y * 0.030], &|_| 0.011, 10, false);
-        let gp = hp::catmull(&[base + Vec3::new(0.0, 0.025, 0.004), base + Vec3::new(0.0, 0.060, 0.000), base + Vec3::new(0.0, 0.100, -0.008), base + Vec3::new(sx * 0.004, 0.125, -0.012)], 4);
-        s.tube(&HANDLE, &gp, &|t| 0.016 + 0.004 * (t * PI).sin(), 12, true);
-        // The thumb rest, the take-over button, the trigger.
-        s.rbox_lod(&HANDLE, base + Vec3::new(-sx * 0.018, 0.105, -0.006), Vec3::new(0.010, 0.006, 0.016), 0.005, Quat::IDENTITY);
-        s.dome(&RED, base + Vec3::new(-sx * 0.009, 0.132, -0.010), Vec3::new(-sx * 0.4, 1.0, 0.0), 0.0055, 0.003, 10, 0.0);
-        s.rbox_lod(&KEY, base + Vec3::new(0.0, 0.090, -0.027), Vec3::new(0.006, 0.010, 0.004), 0.002, Quat::IDENTITY);
-        b.add("sidestick", G_ENGINE, s, Anim::hinge(Drive::new(Input::Pitch, -0.28)), base, Vec3::X, Some(roll));
-        // The tiller: a crank handle on a round base with its scale.
-        let tc = p(sx * TILLER[0], TILLER[1], CON_H);
-        m_tiller(b, tc, sx);
-        // Rudder pedals with their toe brakes, hung from above (the captain's toe brakes are targets).
+        handles::sidestick(b, sx);
+        handles::tiller(b, p(sx * TILLER[0], TILLER[1], CON_H));
         let x = sx * SEAT_X;
         for dx in [-0.11f32, 0.11] {
-            let mut pm = Mesh::default();
             let pv = p(x + dx, 2.00, 5.56);
             let pc = p(x + dx, 2.10, 5.27);
-            pm.tube(&STEEL, &[pv, pc + Vec3::new(0.0, 0.06, -0.01)], &|_| 0.010, 8, true);
-            let tilt = Quat::from_rotation_x(-0.55);
-            pm.rbox_lod(&mt(mat::PLASTIC, 0.035, 0.037, 0.040), pc, Vec3::new(0.050, 0.090, 0.010), 0.007, tilt);
-            pm.rbox_lod(&RUBBER.pat(pat::KNURL), pc + tilt * Vec3::new(0.0, 0.0, 0.011), Vec3::new(0.044, 0.080, 0.0025), 0.002, tilt);
+            let pm = handles::pedal_mesh(pv, pc);
             let k = b.add("rudder pedal", G_ENGINE, pm, Anim::hinge2(Drive::new(Input::Yaw, dx.signum() * 0.16), Drive::new(Input::Brake(dx.signum()), 0.12)), pv, Vec3::X, None);
             if sx < 0.0 {
                 b.pieces[k].hotspot = Some(Hotspot::hold(pc - pv + Vec3::new(0.0, 0.03, 0.02), 0.040, if dx < 0.0 { "brake_left" } else { "brake_right" }));
             }
         }
     }
-}
-fn m_tiller(b: &mut Builder, tc: Vec3, sx: f32) {
-    let mut base = Mesh::default();
-    base.lathe(&PANEL, tc, Vec3::Y, &[[0.040, 0.0], [0.040, 0.006], [0.0, 0.006]], 24, false);
-    for k in 0..9 {
-        let a = (k as f32 - 4.0) * 0.30;
-        let q = tc + Vec3::new(a.sin() * 0.036, 0.0063, -a.cos() * 0.036);
-        base.rbox_lod(&hp::INK, q, Vec3::new(0.0006, 0.0002, 0.003), 0.0001, Quat::from_rotation_y(-a));
-    }
-    b.fixed("tiller base", G_ENGINE, base);
-    let mut t = Mesh::default();
-    t.lathe(&HANDLE, tc + Vec3::Y * 0.006, Vec3::Y, &[[0.030, 0.0], [0.030, 0.010], [0.026, 0.014], [0.0, 0.015]], 20, false);
-    let arm = tc + Vec3::new(sx * 0.0, 0.016, -0.022);
-    t.rbox_lod(&HANDLE, arm, Vec3::new(0.008, 0.004, 0.022), 0.003, Quat::IDENTITY);
-    t.tube(&HANDLE, &[arm + Vec3::new(0.0, 0.0, -0.018), arm + Vec3::new(0.0, 0.050, -0.018)], &|_| 0.0075, 10, true);
-    b.add("tiller", G_ENGINE, t, Anim::hinge(Drive::new(Input::Steer, -1.8)), tc, Vec3::Y, None);
 }
 
 // ---------------------------------------------------------------- what the eye sees

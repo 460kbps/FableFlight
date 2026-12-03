@@ -709,7 +709,6 @@ fn relief_dr400(pt: u32, uv: vec2f, L: vec3f, px: f32) -> vec3f {
 // Height (m), seam dirt, rivet coverage, for the surface pattern.
 // constant tables live in constant memory, not copied per pixel.
 const FUSE_STATIONS = array<f32, 8>(-1.98, 0.92, 1.52, 2.12, 2.72, 3.32, 3.92, 4.40);
-const WIN747_BAYS = array<vec4f, 2>(vec4f(5.30, 5.86, 0.30, 0.55), vec4f(5.98, 6.40, 0.36, 0.55));
 const LAPS747 = array<f32, 4>(1.7, 3.6, 5.6, 7.7);
 const CHORDS747 = array<f32, 5>(0.44, 1.36, 2.48, 4.94, 6.06);
 fn relief(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f {
@@ -981,9 +980,282 @@ fn c130_ra_ft(a: f32) -> f32 {
   if (a <= rad(180.0)) { return 500.0 * a / rad(180.0); }
   return 500.0 * exp((a - rad(180.0)) / rad(77.0));
 }
+// The small vernier dial on the C-130H's torquemeter, tachometer and TIT
+// indicator (photograph "USCG Lockheed HC-130H 1704 cockpit 3"): a ring of
+// ten graduations round centre c, radius r, its pointer one turn per main
+// dial step (`turns`, the fraction of a turn). Ink.
+fn c130_sub(uv: vec2f, c: vec2f, r: f32, turns: f32, px: f32) -> f32 {
+  let p = uv - c;
+  let d = length(p);
+  let ring = 1.0 - smoothstep(0.0, px, abs(d - r) - 0.008);
+  let th = ang_of(p);
+  let k = round(th / rad(36.0)) * rad(36.0);
+  let tk = (1.0 - smoothstep(0.0, px, abs(wrapa(th - k)) * d - 0.008)) * smoothstep(r * 0.62 - px, r * 0.62 + px, d) * step(d, r);
+  return max(max(ring, tk), needle(p, turns * 6.2831853, r * 0.85, 0.016, 0.0, px));
+}
+// The C-130H's fuel flow dial (lb/h x 1000) is not linear (same photograph):
+// 1 at about 2 o'clock, 2 at 5, 3 at 7, then 4 to 10 crowded up the left to
+// 10 o'clock. Angle (clockwise from the top) of a reading, and its inverse.
+fn c130_ff_ang(k: f32) -> f32 {
+  if (k <= 1.0) { return rad(60.0) * k; }
+  if (k <= 3.0) { return rad(60.0) + rad(75.0) * (k - 1.0); }
+  return rad(210.0) + rad(90.0) * min(k - 3.0, 7.0) / 7.0;
+}
+fn c130_ff_val(a: f32) -> f32 {
+  if (a <= rad(60.0)) { return a / rad(60.0); }
+  if (a <= rad(210.0)) { return 1.0 + (a - rad(60.0)) / rad(75.0); }
+  return 3.0 + (a - rad(210.0)) / rad(90.0) * 7.0;
+}
 
 // The face of an instrument: rgb albedo, a = how much of it is luminous paint.
+// ---------------------------------------------------------------- the Blackbird's own dials
+
+// (aircraft/sr71/pit/front.rs, gauge ids 80 to 99.) The readings are the
+// instruments' (game/scene.rs): P0 airspeed, altitude, climb, heading; P1
+// pitch, bank; P2 engine speed, EGT, fuel flow, fuel; P3 Mach, groundspeed.
+
+// The standard atmosphere's pressure ratio at a pressure altitude in feet.
+fn sr71_delta(ft: f32) -> f32 {
+  let h = ft * 0.3048;
+  if (h < 11000.0) { return pow(max(1.0 - 2.25577e-5 * h, 0.01), 5.25588); }
+  return 0.22336 * exp(-(h - 11000.0) / 6341.6);
+}
+// Graduations and the nearest number round a dial.
+fn sr71_scale(q: vec2f, px: f32, a0: f32, a1: f32, vmin: f32, vmax: f32, tn: f32, tper: f32, ln: f32, lfirst: f32, lstep: f32, ldiv: f32, lr: f32, lh: f32) -> f32 {
+  var ink = ticks(q, a0, a1, tn, tper, px);
+  if (ln > 0.0) {
+    let ang = unwrap(ang_of(q), min(a0, a1) - 0.3);
+    let x = vmin + (ang - a0) / (a1 - a0) * (vmax - vmin);
+    let k = clamp(round((x - lfirst) / lstep), 0.0, ln - 1.0);
+    let v = lfirst + k * lstep;
+    let a = a0 + (v - vmin) / (vmax - vmin) * (a1 - a0);
+    let nc = num_code(u32(round(abs(v) / ldiv)));
+    ink = max(ink, label_code(q, vec2f(sin(a), cos(a)) * lr, nc.x, nc.y, lh, px));
+  }
+  return ink;
+}
+// `n` figures of v, zero-padded, as label_code packs them (the first in the low nibble).
+fn sr71_figures(v: u32, n: u32) -> u32 {
+  var code = 0u;
+  var x = v;
+  for (var i = 0u; i < n; i++) {
+    code = code | ((x % 10u) << (4u * (n - 1u - i)));
+    x = x / 10u;
+  }
+  return code;
+}
+// A counter in its black window: (inside the window, the figures' ink).
+fn sr71_counter(uv: vec2f, c: vec2f, w: vec2f, code: u32, n: u32, h: f32, px: f32) -> vec2f {
+  let b = abs(uv - c) - w;
+  let inside = 1.0 - smoothstep(-px, px, max(b.x, b.y));
+  return vec2f(inside, label_code(uv, c, code, n, h, px) * inside);
+}
+// Mach as d.dd for label_code (glyph 14 the point).
+fn sr71_mach_code(mach: f32) -> u32 {
+  let m = u32(round(clamp(mach, 0.0, 9.99) * 100.0));
+  return (m / 100u % 10u) | (14u << 4u) | ((m / 10u % 10u) << 8u) | ((m % 10u) << 12u);
+}
+
+fn sr71_gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
+  let P0 = O.params[0];
+  let P1 = O.params[1];
+  let P2 = O.params[2];
+  let P3 = O.params[3];
+  let r = length(uv);
+  let mach = P3.x;
+  // (the engines' pumps: pressure once they turn)
+  let run = smoothstep(0.15, 0.55, P2.x);
+  var bg = vec3f(0.012, 0.012, 0.013);
+  var ink = 0.0;   // white lettering and marks
+  var dk = 0.0;    // black lettering on a light face
+  var ndl = 0.0;   // the needles
+  var col = vec3f(0.0);
+  var cov = 0.0;
+  var hub = true;
+  var round_face = true;
+  let green = vec3f(0.05, 0.4, 0.08);
+  let red = vec3f(0.6, 0.02, 0.01);
+  let orange = vec3f(0.85, 0.45, 0.05);
+  switch id {
+    case 80u: { // triple display indicator: KEAS, pressure altitude, Mach, on counters (uv.x to 0.68)
+      round_face = false; hub = false;
+      bg = vec3f(0.035, 0.035, 0.037);
+      let keas = 661.47 * mach * sqrt(sr71_delta(P0.y));
+      let w1 = sr71_counter(uv, vec2f(0.0, 0.66), vec2f(0.33, 0.13), sr71_figures(u32(round(clamp(keas, 0.0, 999.0))), 3u), 3u, 0.17, px);
+      let w2 = sr71_counter(uv, vec2f(0.0, 0.10), vec2f(0.40, 0.13), sr71_figures(u32(round(clamp(P0.y, 0.0, 99990.0) / 10.0)) * 10u, 5u), 5u, 0.17, px);
+      let w3 = sr71_counter(uv, vec2f(0.0, -0.46), vec2f(0.33, 0.13), sr71_mach_code(mach), 4u, 0.17, px);
+      bg = mix(bg, vec3f(0.004), max(max(w1.x, w2.x), w3.x));
+      ink = max(max(w1.y, w2.y), w3.y);
+      ink = max(ink, str_at(uv, vec2f(0.0, 0.43), S_EAS_KNOTS, 0.10, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.13), S_ALTITUDE_FT, 0.10, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.69), S_MACH, 0.10, px, 0.0));
+    }
+    case 81u: { // compressor inlet pressure, psia: the free stream's total pressure, less the inlet's losses past Mach 1 [est]
+      let rec = 1.0 - 0.07 * pow(max(mach - 1.0, 0.0), 1.3);
+      let pt = 14.696 * sr71_delta(P0.y) * pow(1.0 + 0.2 * mach * mach, 3.5) * rec;
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 0.0, 30.0, 30.0, 5.0, 7.0, 0.0, 5.0, 1.0, 0.6, 0.17);
+      ndl = needle(uv, dial(pt, 0.0, 30.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.36), S_PSIA, 0.13, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, 0.30), S_CIP, 0.13, px, 0.0));
+    }
+    case 82u: { // forward bypass doors, percent open: shut subsonic, opening past Mach 1.4 to hold the shock [est]
+      let v = 35.0 * smoothstep(1.4, 2.2, mach);
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), 0.0, 100.0, 10.0, 2.0, 6.0, 0.0, 20.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(v, 0.0, 100.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_OPEN, 0.14, px, 0.0));
+    }
+    case 83u: { // angle of attack, degrees, on a vertical scale (uv.x to 0.46): pitch less the flight path [est, wings level]
+      round_face = false; hub = false;
+      let gamma = atan2(P0.z / 101.27, max(P3.y, 1.0)) * 57.29578;
+      let alpha = clamp(P1.x - gamma, -5.0, 25.0);
+      let at = -0.80 + (alpha + 5.0) / 30.0 * 1.6;
+      let deg = (uv.y + 0.80) / 1.6 * 30.0 - 5.0;
+      let k = round(deg);
+      let major = abs(k - round(k / 5.0) * 5.0) < 0.5;
+      let d = abs(uv.y - (-0.80 + (k + 5.0) / 30.0 * 1.6));
+      let len = select(0.10, 0.22, major);
+      ink = (1.0 - smoothstep(0.008, 0.008 + px, d)) * step(0.10, uv.x) * step(uv.x, 0.10 + len) * step(abs(uv.y), 0.82);
+      let kn = clamp(round(deg / 5.0), 0.0, 4.0) * 5.0;
+      let nc = num_code(u32(kn));
+      ink = max(ink, label_code(uv, vec2f(-0.14, -0.80 + (kn + 5.0) / 30.0 * 1.6), nc.x, nc.y, 0.14, px));
+      // the pusher's red band, past 12 degrees
+      let band = step(-0.80 + 17.0 / 30.0 * 1.6, uv.y) * step(uv.y, 0.82) * step(0.34, uv.x) * step(uv.x, 0.42);
+      col = red * band;
+      cov = band;
+      // the pointer: a white wedge from the left edge
+      ndl = step(abs(uv.y - at), (uv.x + 0.42) * 0.35) * step(-0.42, uv.x) * step(uv.x, -0.26);
+    }
+    case 84u: { // climb and dive indicator: a drum turning with the pitch, CLIMB light above, DIVE black below
+      hub = false;
+      let hz = -P1.x * 0.03;
+      let up = smoothstep(hz - px, hz + px, uv.y);
+      bg = mix(vec3f(0.03), vec3f(0.55, 0.55, 0.52), up);
+      let deg = (uv.y - hz) / 0.03;
+      let k = round(deg / 5.0) * 5.0;
+      let d = abs(uv.y - hz - k * 0.03);
+      let w = select(0.12, 0.24, abs(k - round(k / 10.0) * 10.0) < 0.5);
+      let mark = (1.0 - smoothstep(0.009, 0.009 + px, d)) * step(abs(uv.x), w) * step(2.5, abs(k)) * step(0.5, abs(abs(k) - 15.0)) * step(0.5, abs(abs(k) - 20.0));
+      let line = 1.0 - smoothstep(0.0, px * 1.5, abs(uv.y - hz) - 0.012);
+      let k10 = round(deg / 10.0) * 10.0;
+      let nc = num_code(u32(abs(k10) / 10.0));
+      let num = label_code(uv, vec2f(0.40, hz + k10 * 0.03), nc.x, nc.y, 0.12, px) * step(5.0, abs(k10));
+      let words = str_at(uv, vec2f(0.0, hz + 0.525), S_CLIMB, 0.12, px, 0.0) + str_at(uv, vec2f(0.0, hz - 0.525), S_DIVE, 0.12, px, 0.0);
+      let all = max(max(mark, num), max(line, sat(words)));
+      dk = all * up;
+      ink = all * (1.0 - up);
+      // the fixed aircraft: a W across the middle and a dot, orange
+      let wing = (1.0 - smoothstep(0.0, px, abs(uv.y + abs(uv.x) * 0.25 - 0.02) - 0.018)) * step(abs(uv.x), 0.36) * step(0.06, abs(uv.x));
+      let dot = 1.0 - smoothstep(0.03, 0.03 + px, r);
+      col = orange * max(wing, dot);
+      cov = max(wing, dot);
+    }
+    case 85u: { // accelerometer, g: not simulated, the needle at 1 g
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), -2.0, 4.0, 12.0, 2.0, 7.0, -2.0, 1.0, 1.0, 0.6, 0.17);
+      ndl = needle(uv, dial(1.0, -2.0, 4.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.36), S_G_UNITS, 0.12, px, 0.0));
+    }
+    case 86u: { // oil pressure, psi [est: about 45 running]
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 0.0, 100.0, 20.0, 5.0, 6.0, 0.0, 20.0, 1.0, 0.6, 0.17);
+      cov = arc(uv, dial(35.0, 0.0, 100.0, rad(-135.0), rad(135.0)), dial(55.0, 0.0, 100.0, rad(-135.0), rad(135.0)), 0.88, 0.95, px);
+      col = green * cov;
+      ndl = needle(uv, dial(45.0 * run, 0.0, 100.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.38), S_PSI, 0.13, px, 0.0));
+    }
+    case 87u: { // hydraulic pressure, psi x 1000: 3,000 psi systems
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 0.0, 5.0, 10.0, 2.0, 6.0, 0.0, 1.0, 1.0, 0.6, 0.17);
+      cov = arc(uv, dial(2.8, 0.0, 5.0, rad(-135.0), rad(135.0)), dial(3.3, 0.0, 5.0, rad(-135.0), rad(135.0)), 0.88, 0.95, px);
+      col = green * cov;
+      ndl = needle(uv, dial(3.05 * run, 0.0, 5.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.38), S_PSI_X_1000, 0.11, px, 0.0));
+    }
+    case 88u: { // centre of gravity, percent of the mean chord: the fuel sequencing's schedule (sr71 RIG.cg_mach)
+      let cg = select(select(mix(23.5, 25.0, sat((mach - 2.0) / 1.2)), mix(16.7, 23.5, sat((mach - 0.9) / 1.1)), mach < 2.0), 16.7, mach < 0.9);
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), 16.0, 28.0, 12.0, 2.0, 7.0, 16.0, 2.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(cg, 16.0, 28.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_PCT_MAC, 0.13, px, 0.0));
+    }
+    case 89u: { // liquid nitrogen, liters: not simulated
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), 0.0, 100.0, 10.0, 2.0, 6.0, 0.0, 20.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(78.0, 0.0, 100.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_LITERS, 0.13, px, 0.0));
+    }
+    case 90u: { // temperature, deg F (the cockpit's, by the selector): not simulated
+      ink = sr71_scale(uv, px, rad(-135.0), rad(135.0), 40.0, 160.0, 12.0, 2.0, 7.0, 40.0, 20.0, 1.0, 0.6, 0.16);
+      ndl = needle(uv, dial(72.0, 40.0, 160.0, rad(-135.0), rad(135.0)), 0.86, 0.04, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.38), S_DEGF, 0.14, px, 0.0));
+    }
+    case 91u: { // the fuel tanks' nitrogen pressure, psi: not simulated
+      ink = sr71_scale(uv, px, rad(-120.0), rad(120.0), -2.0, 8.0, 10.0, 2.0, 6.0, -2.0, 2.0, 1.0, 0.58, 0.16);
+      ndl = needle(uv, dial(1.5, -2.0, 8.0, rad(-120.0), rad(120.0)), 0.86, 0.045, 0.18, px);
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.40), S_PSI, 0.13, px, 0.0));
+    }
+    case 92u: { // a trim position indicator, centred: not simulated
+      ink = ticks(uv, rad(-60.0), rad(60.0), 6.0, 3.0, px);
+      ndl = needle(uv, 0.0, 0.86, 0.05, 0.18, px);
+    }
+    case 93u: { // Mach and airspeed: the needle on knots (hundreds round the dial), Mach on a counter
+      ink = sr71_scale(uv, px, rad(-150.0), rad(150.0), 0.0, 600.0, 60.0, 5.0, 7.0, 0.0, 100.0, 100.0, 0.62, 0.17);
+      ndl = needle(uv, dial(P0.x, 0.0, 600.0, rad(-150.0), rad(150.0)), 0.86, 0.035, 0.18, px);
+      let w = sr71_counter(uv, vec2f(0.0, -0.38), vec2f(0.24, 0.10), sr71_mach_code(mach), 4u, 0.13, px);
+      bg = mix(bg, vec3f(0.004), w.x);
+      ink = max(ink, w.y * (1.0 - ndl));
+      ink = max(ink, str_at(uv, vec2f(0.0, -0.18), S_MACH, 0.11, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0, 0.26), S_KNOTS_IAS, 0.10, px, 0.0));
+    }
+    case 94u: { // flight director's attitude sphere: light grey above, black below, CLIMB and DIVE written on it
+      hub = false;
+      let roll = rad(P1.y);
+      let qq = rot2(uv, roll);
+      let hz = -P1.x * 0.022;
+      if (r < 0.80) {
+        let up = smoothstep(hz - px, hz + px, qq.y);
+        bg = mix(vec3f(0.025), vec3f(0.62, 0.62, 0.60), up);
+        let deg = (qq.y - hz) / 0.022;
+        let k = round(deg / 5.0) * 5.0;
+        let w = select(0.10, 0.22, abs(k - round(k / 10.0) * 10.0) < 0.5);
+        let mark = (1.0 - smoothstep(0.0, px, abs(qq.y - hz - k * 0.022) - 0.007)) * step(abs(qq.x), w) * step(2.5, abs(k)) * step(0.5, abs(abs(k) - 15.0)) * step(0.5, abs(abs(k) - 20.0));
+        let line = 1.0 - smoothstep(0.0, px * 1.5, abs(qq.y - hz) - 0.010);
+        let words = str_at(qq, vec2f(0.0, hz + 0.385), S_CLIMB, 0.12, px, 0.0) + str_at(qq, vec2f(0.0, hz - 0.385), S_DIVE, 0.12, px, 0.0);
+        let all = max(max(mark, line), sat(words));
+        dk = all * up;
+        ink = all * (1.0 - up);
+      } else {
+        // the bank scale on the case's ring: 10, 20, 30, 60, 90; the pointer turns with the sphere
+        bg = vec3f(0.02);
+        let a = abs(ang_of(uv)) * 57.29578;
+        let mk = select(select(round(a / 10.0) * 10.0, 60.0, a >= 45.0 && a < 75.0), 90.0, a >= 75.0);
+        let dd = abs(a - mk) * 0.017453 * r;
+        ink = (1.0 - smoothstep(0.012, 0.012 + px, dd)) * step(0.86, r) * step(mk, 90.5) * select(0.0, 1.0, mk <= 30.0 || mk == 60.0 || mk == 90.0);
+        let tri = step(abs(qq.x), (qq.y - 0.80) * 0.45) * step(0.80, qq.y) * step(qq.y, 0.90);
+        col = orange * tri;
+        cov = tri;
+      }
+      // the fixed aircraft: orange wings and a dot
+      let wing = (1.0 - smoothstep(0.0, px, abs(uv.y) - 0.020)) * step(0.14, abs(uv.x)) * step(abs(uv.x), 0.46);
+      let dot = 1.0 - smoothstep(0.035, 0.035 + px, r);
+      let ac = max(wing, dot);
+      col = mix(col, orange, ac);
+      cov = max(cov, ac);
+    }
+    default: {}
+  }
+  if (hub && round_face) {
+    let hb = 1.0 - smoothstep(0.075 - px, 0.075 + px, r);
+    ndl = ndl * (1.0 - hb);
+    col = mix(col, vec3f(0.02), hb);
+    cov = max(cov, hb);
+  }
+  var c = mix(bg, col / max(cov, 1e-3), sat(cov));
+  c = mix(c, vec3f(0.78, 0.78, 0.74), ink * (1.0 - cov * 0.5));
+  c = mix(c, vec3f(0.015), dk * (1.0 - cov));
+  c = mix(c, vec3f(0.82, 0.82, 0.78), ndl);
+  if (round_face) { c *= 1.0 - 0.6 * smoothstep(0.8, 1.0, r) * step(r, 1.01); }
+  return vec4f(c, max(ink, ndl) * 0.8 + cov * 0.2);
+}
+
 fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
+  // (The Blackbird's own faces: sr71_gauge.)
+  if (id >= 80u && id < 100u) { return sr71_gauge(id, uv, px); }
   if (id == 31u || id == 32u) {
     let value = select(G.cockpit[2].y, O.params[4].w / 30.0, id == 32u);
     let notch = clamp(round((0.85-uv.y)/1.7*3.0),0.0,3.0);
@@ -1024,6 +1296,8 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
   // (The C-130's dials print their name and units: strings from b747::deck::STRINGS, 0 none.)
   var title = 0u; var tpos = vec2f(0.0, -0.32); var units = 0u; var upos = vec2f(0.0, 0.34); var tsz = 0.13;
   let green = vec3f(0.05, 0.4, 0.08);
+  // The lettering's and the needles' colour (the C-130's fuel and oil dials are printed in yellow).
+  var ink_c = vec3f(0.78, 0.78, 0.74); var ndl_c = vec3f(0.82, 0.82, 0.78);
   switch id {
     case 0u: { // airspeed
       a0 = 0.0; a1 = rad(330.0); vmax = 200.0; tn = 40.0; tper = 4.0;
@@ -1034,6 +1308,12 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       arcs[2] = vec4f(45.0, 85.0, 0.79, 0.85); arc_col[2] = vec3f(0.6);
       redline = 163.0;
       nd[0] = vec4f(dial(P0.x, 0.0, 200.0, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      if (kind() == 0u) {
+        // The 172RG's own markings, KIAS (1981 POH figure 2-2): white 42-100,
+        // green 50-145, yellow 145-164, the red line at 164.
+        arcs[0] = vec4f(50.0, 145.0, 0.86, 0.95); arcs[1] = vec4f(145.0, 164.0, 0.86, 0.95); arcs[2] = vec4f(42.0, 100.0, 0.79, 0.85);
+        redline = 164.0;
+      }
       if (kind() == 1u) {
         // The 747's standby airspeed: 60 to 450 kt, no arcs, the barber pole at Vmo.
         a0 = rad(10.0); vmin = 60.0; vmax = 450.0; tn = 39.0; tper = 3.0;
@@ -1068,6 +1348,15 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
         redline = C130G_VNE_KT;
         nd[0] = vec4f(dial(P0.x, vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
         title = S_KNOTS; tpos = vec2f(0.0, 0.3); tsz = 0.11;
+      }
+      if (kind() == 8u) {
+        // The DR400/180's, in km/h (flight manual p. 2.03): white 95-170
+        // (Vso-Vfe), green 105-260 (Vs1-Vno), yellow 260-308, red line 308 (Vne).
+        vmax = 320.0; tn = 32.0; tper = 5.0;
+        ln = 6.0; lfirst = 50.0; lstep = 50.0; ldiv = 1.0; lh = 0.14;
+        arcs[0] = vec4f(105.0, 260.0, 0.86, 0.95); arcs[1] = vec4f(260.0, 308.0, 0.86, 0.95); arcs[2] = vec4f(95.0, 170.0, 0.79, 0.85);
+        redline = 308.0;
+        nd[0] = vec4f(dial(P0.x * 1.852, 0.0, 320.0, a0, a1), 0.86, 0.035, 0.18);
       }
     }
     case 2u: { // altimeter: hundreds, thousands, ten thousands, pressure window
@@ -1106,6 +1395,14 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       arcs[0] = vec4f(60.0, 100.0, 0.88, 0.95); arc_col[0] = green;
       redline = 103.0;
       nd[0] = vec4f(dial(P2.x * 100.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      // (The F-4E's PERCENT RPM: 0 at the top, clockwise to 100 at nine o'clock, a red mark past it; no arcs.)
+      if (kind() == 3u) {
+        a0 = 0.0; a1 = rad(297.0); tn = 22.0; ln = 10.0; lfirst = 10.0; lstep = 10.0; ldiv = 1.0; lr = 0.64; lh = 0.14;
+        arcs[0] = vec4f(0.0); redline = 102.0; title = S_RPM; tpos = vec2f(0.12, -0.30); tsz = 0.12;
+        nd[0] = vec4f(dial(P2.x * 100.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
+      }
+      // (The Blackbird's J58s: rpm x 100, about 7,400 at full power [est].)
+      if (kind() == 7u) { vmax = 80.0; tn = 16.0; ln = 9.0; lstep = 10.0; ldiv = 1.0; arcs[0] = vec4f(30.0, 74.0, 0.88, 0.95); redline = 74.5; nd[0] = vec4f(dial(P2.x * 74.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); }
     }
     case 23u: { // exhaust gas temperature, degrees C x 100
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 1000.0; tn = 20.0; tper = 2.0;
@@ -1113,6 +1410,12 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       arcs[0] = vec4f(200.0, 650.0, 0.88, 0.95); arc_col[0] = green;
       redline = 700.0;
       nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      // (The F-4E's TEMP C x 100: 0 to 12 clockwise from five o'clock round to one, a red mark at 7; no arcs.)
+      if (kind() == 3u) {
+        a0 = rad(150.0); a1 = rad(390.0); vmax = 1200.0; tn = 24.0; ln = 12.0; lfirst = 100.0; lstep = 100.0; ldiv = 100.0; lr = 0.64; lh = 0.15;
+        arcs[0] = vec4f(0.0); redline = 685.0; title = S_TEMP; tpos = vec2f(0.0, 0.25); tsz = 0.12;
+        nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
+      }
     }
     case 24u: { // fuel flow of one engine, lb/h x 1000, the afterburner's included (a J79: 10 at military power, 35 lit)
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 40.0; tn = 40.0; tper = 5.0;
@@ -1120,12 +1423,29 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
       // (Concorde's: kg/h x 1000; an Olympus burns 16 flat out, 23 with reheat.)
       if (kind() == 6u) { vmax = 30.0; tn = 30.0; nd[0] = vec4f(dial(P2.z / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); }
+      // (The F-4E's FUEL FLOW PPH x 1000: 0 to 12 round from the top, the dry flow only (in
+      // afterburner about a quarter of the total, Heatblur manual).)
+      if (kind() == 3u) {
+        a0 = 0.0; a1 = rad(330.0); vmax = 12.0; tn = 24.0; tper = 2.0; ln = 12.0; lfirst = 0.0; lstep = 1.0; ldiv = 1.0; lr = 0.64; lh = 0.15;
+        title = S_PPH_X_1000; tpos = vec2f(0.0, -0.30); tsz = 0.10;
+        nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0 / (1.0 + 3.0 * burner()), vmin, vmax, a0, a1), 0.86, 0.035, 0.18);
+      }
+      // (The Blackbird's: a J58 burns some 48,000 lb/h in full afterburner at sea level.)
+      if (kind() == 7u) { vmax = 60.0; tn = 30.0; ln = 7.0; nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); }
     }
     case 25u: { // nozzle position: wide open idling, closing to military power, open again as the burners light
       a0 = rad(-120.0); a1 = rad(120.0); vmax = 4.0; tn = 8.0; tper = 2.0;
       ln = 5.0; lfirst = 0.0; lstep = 1.0; lr = 0.58; lh = 0.2;
       let open = max(1.0 - smoothstep(0.05, 0.9, dry_power()), burner());
       nd[0] = vec4f(dial(0.6 + 3.2 * open, vmin, vmax, a0, a1), 0.84, 0.045, 0.15); nn = 1;
+      // (The F-4E's JET NOZZLE POSITION: OPEN on the left, 3/4, 1/2, 1/4, CLOSE on the right, over the top.)
+      if (kind() == 3u) {
+        a0 = rad(-70.0); a1 = rad(70.0); tn = 4.0; tper = 1.0; ln = 0.0;
+        q = uv + vec2f(0.0, 0.25);
+        nd[0] = vec4f(dial(4.0 - 3.6 * open, vmin, vmax, a0, a1), 0.80, 0.05, 0.0);
+        ink = max(str_at(uv, vec2f(-0.56, 0.05), S_OPEN, 0.15, px, 0.0), str_at(uv, vec2f(0.54, 0.05), S_CLOSE, 0.15, px, 0.0));
+        ink = max(ink, str_at(uv, vec2f(0.0, -0.18), S_NOZZLE, 0.13, px, 0.0));
+      }
     }
     case 26u: { // fuel on board, lb x 1000
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 14.0; tn = 28.0; tper = 2.0;
@@ -1134,6 +1454,19 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       // (The Blackbird carries 80,000 lb: its scale runs to 90.)
       if (kind() == 7u) { vmax = 90.0; tn = 18.0; ln = 10.0; lstep = 10.0; arcs[0] = vec4f(0.0, 10.0, 0.88, 0.95); }
       nd[0] = vec4f(dial(P2.w * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      // (The F-4E's: the fuselage cells' 0 to 10 x 1000 lb over the top half, the total
+      // internal fuel in the counter below (LBS TOTAL INTERNAL); the fuel is pooled here, so
+      // the fuselage's share is taken as the total less the 3,100 lb of the wings' cells.)
+      if (kind() == 3u) {
+        let lb = P2.w * 2.20462;
+        a0 = rad(-90.0); a1 = rad(90.0); vmax = 10.0; tn = 20.0; tper = 2.0; ln = 6.0; lstep = 2.0; lr = 0.66; lh = 0.15;
+        arcs[0] = vec4f(0.0);
+        nd[0] = vec4f(dial(max(lb - 3100.0, 0.0) / 1000.0, vmin, vmax, a0, a1), 0.80, 0.04, 0.0);
+        let cb = abs(uv - vec2f(0.0, -0.30)) - vec2f(0.34, 0.11);
+        if (max(cb.x, cb.y) < 0.0) { bg = vec3f(0.0); }
+        tc = vec2f(0.0, -0.30); let nc = num_code(u32(lb / 10.0)); tcode = nc.x; tlen = nc.y; th = 0.17;
+        hub = false;
+      }
       // (Concorde's: tonnes, 96 of them with the tanks full.)
       if (kind() == 6u) {
         vmax = 100.0; tn = 20.0; ln = 6.0; lstep = 20.0;
@@ -1166,7 +1499,14 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 3500.0; tn = 35.0; tper = 5.0;
       ln = 8.0; lfirst = 0.0; lstep = 500.0; ldiv = 100.0;
       arcs[0] = vec4f(2100.0, 2700.0, 0.86, 0.95); arc_col[0] = green;
+      // (The 172RG's: a wide green arc 2100-2500, a narrow one 2500-2700 for 7,500 ft and above; POH figure 2-3.)
+      if (kind() == 0u) { arcs[0] = vec4f(2100.0, 2500.0, 0.86, 0.95); arcs[1] = vec4f(2500.0, 2700.0, 0.90, 0.95); arc_col[1] = green; }
       redline = 2700.0;
+      // (The DR400/180's, flight manual p. 2.06: red arc 2150-2350 rpm, green 2350-2600, red line 2700.)
+      if (kind() == 8u) {
+        arcs[0] = vec4f(2350.0, 2600.0, 0.86, 0.95);
+        arcs[1] = vec4f(2150.0, 2350.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01);
+      }
       nd[0] = vec4f(dial(P2.x, 0.0, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
       let hb = abs(uv - vec2f(0.0, -0.45)) - vec2f(0.2, 0.065);
       if (max(hb.x, hb.y) < 0.0) { bg = vec3f(0.0); tn = 0.0; ln = 0.0; }
@@ -1180,7 +1520,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       if (kind() == 10u) { arcs[0] = vec4f(15.0, 29.6, 0.86, 0.95); }
       nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
     }
-    case 8u, 9u, 10u, 11u, 12u, 13u, 16u, 18u, 34u: { // small engine gauges, dial low on the face
+    case 8u, 9u, 10u, 11u, 12u, 13u, 16u, 18u, 34u, 70u, 71u: { // small engine gauges, dial low on the face
       a0 = rad(-60.0); a1 = rad(60.0); tn = 10.0; tper = 5.0;
       q = (uv + vec2f(0.0, 0.35)) * 0.78;
       var v = 0.0; var g0 = 0.0; var g1 = 0.0;
@@ -1194,8 +1534,32 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       // (fuel flow, US gal/h: the Bonanza's, game/scene.rs `cockpit_globals` row 3 w)
       if (id == 34u) { v = G.cockpit[3].w; vmax = 30.0; g0 = 6.0; g1 = 27.0; }
       if (id == 18u) { v = select(P3.x * 1.6 + 30.0, G.cockpit[2].x, kind() == 0u || kind() == 10u); vmin = 200.0; vmax = 500.0; g0 = 200.0; g1 = 460.0; }
+      // The 172RG's markings (POH figure 2-3): oil temperature green 100-245 F,
+      // red line 245; oil pressure green 60-90 psi, red lines 25 and 115; CHT
+      // green 200-500 F, red line 500; suction green 4.5-5.4 in Hg.
+      if (kind() == 0u) {
+        if (id == 10u) { vmax = 260.0; g1 = 245.0; redline = 245.0; }
+        if (id == 11u) { vmax = 120.0; redline = 115.0; arcs[1] = vec4f(0.0, 25.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01); }
+        if (id == 18u) { vmax = 520.0; g1 = 500.0; redline = 500.0; }
+        if (id == 13u) { g1 = 5.4; }
+      }
+      // The DR400/180's (aircraft/dr400/cabin.rs): oil in degrees C and bar
+      // (flight manual p. 2.06: 60-118 C green, red line 118; 3.8-6.5 bar
+      // green, red at 1.7 and 7.9); its three tanks in litres, from the one
+      // simulated fuel load: the wings' 40 l each above the main tank's 110 l
+      // (70: the main tank); 71: fuel pressure, mbar (35-550 normal), as the
+      // engine-driven pump delivers it running.
+      if (kind() == 8u) {
+        let litres = (P2.z + P2.w) * 3.785;
+        if (id == 8u || id == 9u) { v = clamp((litres - 110.0) * 0.5, 0.0, 40.0); vmax = 40.0; g1 = 40.0; }
+        if (id == 10u) { v = (P3.x - 32.0) / 1.8; vmin = 40.0; vmax = 140.0; g0 = 60.0; g1 = 118.0; redline = 118.0; }
+        if (id == 11u) { v = P3.y * 0.0689; vmax = 10.0; g0 = 3.8; g1 = 6.5; redline = 7.9; }
+      }
+      if (id == 70u) { v = min((P2.z + P2.w) * 3.785, 110.0); vmax = 110.0; g0 = 10.0; g1 = 110.0; }
+      if (id == 71u) { v = 320.0 * smoothstep(250.0, 700.0, P2.x); vmax = 600.0; g0 = 35.0; g1 = 550.0; }
       arcs[0] = vec4f(g0, g1, 0.86, 0.95); arc_col[0] = green;
-      if (id == 8u || id == 9u) {
+      if (kind() == 8u && id == 11u) { arcs[1] = vec4f(0.0, 1.7, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01); }
+      if (id == 8u || id == 9u || id == 70u) {
         arcs[1] = vec4f(vmin, 2.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01);
         tc = vec2f(-0.55, 0.35); tcode = 0u; tlen = 1u; th = 0.16;
       }
@@ -1239,6 +1603,16 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       let fixed_ = max(max(tri, wing), 1.0 - smoothstep(0.04, 0.04 + px, r));
       col = vec3f(0.75, 0.35, 0.02) * fixed_;
       cov = fixed_;
+      if (kind() == 3u) {
+        // The F-4E's ADI: a ball, light grey above the horizon and black below,
+        // its pitch lines black on the grey; a white miniature aircraft.
+        let sky = smoothstep(hz - px, hz + px, qq.y) * step(r, 0.74);
+        bg = mix(vec3f(0.012), vec3f(0.46, 0.46, 0.43), sky);
+        let dark = ink * sky;
+        ink = ink * (1.0 - sky);
+        col = vec3f(0.85, 0.85, 0.82) * fixed_;
+        cov = max(fixed_, dark);
+      }
       hub = false;
     }
     case 4u: { // heading indicator: the card turns under a fixed lubber line
@@ -1353,44 +1727,73 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
     }
     case 19u, 33u: { // 172RG and DR400 fuel selector plates
       ink = 1.0 - smoothstep(0.0, px, abs(r - 0.92) - 0.02);
-      ink = max(ink, str_at(uv, vec2f(0.0,0.62), select(S_BOTH, S_MAIN, id == 33u), 0.17, px, 0.0));
+      // (The DR400/180's, flight manual p. 2.08: shut-off at the top, the main tank at the bottom.)
+      let flip = select(1.0, -1.0, id == 33u);
+      ink = max(ink, str_at(uv, vec2f(0.0,0.62 * flip), select(S_BOTH, S_MAIN, id == 33u), 0.17, px, 0.0));
       ink = max(ink, str_at(uv, vec2f(-0.62,0.0), S_L, 0.17, px, 0.0));
       ink = max(ink, str_at(uv, vec2f(0.62,0.0), S_R, 0.17, px, 0.0));
-      ink = max(ink, str_at(uv, vec2f(0.0,-0.65), S_OFF, 0.17, px, 0.0));
+      ink = max(ink, str_at(uv, vec2f(0.0,-0.65 * flip), S_OFF, 0.17, px, 0.0));
       hub = false;
     }
     // ---- The C-130H's instruments (aircraft/c130/deck.rs `gauge_id`), all
     // from the one simulated engine (`c130_eng`) and the jet readings
     // game/scene.rs `instruments` sends (row 3.x carries the pitch trim for it).
-    case 40u: { // torquemeter, in-lb x 1000 (T56-A-15: 19,600 the take-off limit)
-      a0 = rad(-150.0); a1 = rad(150.0); vmin = -5.0; vmax = 25.0; tn = 30.0; tper = 5.0;
-      ln = 7.0; lfirst = -5.0; lstep = 5.0; lr = 0.6; lh = 0.16;
-      arcs[0] = vec4f(0.0, 19.6, 0.88, 0.95); arc_col[0] = green;
+    case 40u: { // torquemeter, in-lb x 1000 (T56-A-15: 19,600 the take-off limit), as the HC-130H's:
+      // -5 at 1 o'clock clockwise through 0 at 3 to 25 at 11; no coloured arcs, a red
+      // mark at the limit; the vernier (one turn a thousand) top right.
+      a0 = rad(40.0); a1 = rad(340.0); vmin = -5.0; vmax = 25.0; tn = 30.0; tper = 5.0;
+      ln = 7.0; lfirst = -5.0; lstep = 5.0; lr = 0.62; lh = 0.15;
       redline = 19.6;
-      nd[0] = vec4f(dial(c130_eng().x / 1000.0, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
-      title = S_TORQUE;
+      let tq = c130_eng().x / 1000.0;
+      nd[0] = vec4f(dial(tq, vmin, vmax, a0, a1), 0.86, 0.03, 0.2); nn = 1;
+      ink = max(ink, c130_sub(uv, vec2f(0.30, 0.47), 0.2, fract(tq), px));
+      title = S_TORQUE; tpos = vec2f(0.0, -0.22);
     }
-    case 41u: { // tachometer, percent RPM (100% = 13,820 rpm): the simulated speed, 72% at ground idle (c130_eng)
-      a0 = rad(-150.0); a1 = rad(150.0); vmax = 110.0; tn = 22.0; tper = 2.0;
-      ln = 6.0; lfirst = 0.0; lstep = 20.0; ldiv = 10.0; lr = 0.6; lh = 0.16;
-      arcs[0] = vec4f(98.0, 102.0, 0.86, 0.95); arc_col[0] = green;
+    case 41u: { // tachometer, percent RPM (100% = 13,820 rpm): the simulated speed, 72% at ground idle (c130_eng).
+      // As the HC-130H's: 0 at the top clockwise to 100 at half past nine, the vernier (one
+      // turn ten percent) top left, a red mark at the overspeed limit.
+      a0 = 0.0; a1 = rad(285.0); vmax = 100.0; tn = 50.0; tper = 5.0;
+      ln = 11.0; lfirst = 0.0; lstep = 10.0; lr = 0.63; lh = 0.14;
       redline = 103.5;
-      nd[0] = vec4f(dial(c130_eng().y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
+      let rpm = c130_eng().y;
+      nd[0] = vec4f(a0 + rpm / 100.0 * (a1 - a0), 0.86, 0.03, 0.2); nn = 1;
+      ink = max(ink, c130_sub(uv, vec2f(-0.30, 0.45), 0.19, fract(rpm / 10.0), px));
       title = S_RPM;
     }
-    case 42u: { // turbine inlet temperature, deg C x 100 (1,083 the take-off limit)
-      a0 = rad(-150.0); a1 = rad(150.0); vmax = 1200.0; tn = 24.0; tper = 2.0;
-      ln = 7.0; lfirst = 0.0; lstep = 200.0; ldiv = 100.0; lr = 0.6; lh = 0.16;
-      arcs[0] = vec4f(400.0, 1010.0, 0.88, 0.95); arc_col[0] = green;
+    case 42u: { // turbine inlet temperature, deg C x 100 (1,083 the take-off limit), as the HC-130H's:
+      // 0 at 1 o'clock clockwise to 12 at half past ten, a blue-green band round the
+      // working range, the broad white pointer, the vernier (one turn a hundred) at
+      // the top and the red flag window low (an estimate of its legend: not drawn).
+      a0 = rad(30.0); a1 = rad(315.0); vmax = 1200.0; tn = 24.0; tper = 2.0;
+      ln = 13.0; lfirst = 0.0; lstep = 100.0; ldiv = 100.0; lr = 0.63; lh = 0.14;
+      arcs[0] = vec4f(300.0, 1050.0, 0.79, 0.84); arc_col[0] = vec3f(0.04, 0.42, 0.48);
       redline = 1083.0;
-      nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
-      title = S_TIT;
+      nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.80, 0.055, 0.12); nn = 1;
+      ink = max(ink, c130_sub(uv, vec2f(0.0, 0.46), 0.17, fract(P2.y / 100.0), px));
+      let flag = step(abs(uv.x), 0.11) * step(abs(uv.y + 0.40), 0.045);
+      col += vec3f(0.55, 0.03, 0.02) * flag; cov = max(cov, flag);
+      title = S_TIT; tpos = vec2f(0.0, -0.22);
     }
-    case 43u: { // fuel flow, lb/h x 1000
-      a0 = rad(-150.0); a1 = rad(150.0); vmax = 4.0; tn = 20.0; tper = 5.0;
-      ln = 5.0; lfirst = 0.0; lstep = 1.0; lr = 0.6; lh = 0.17;
-      nd[0] = vec4f(dial(P2.z * 2.20462 / 1000.0, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
-      title = S_FUEL_FLOW;
+    case 43u: { // fuel flow, lb/h x 1000, on the HC-130H's non-linear dial (c130_ff_ang), printed in yellow
+      let ff = P2.z * 2.20462 / 1000.0;
+      nd[0] = vec4f(c130_ff_ang(clamp(ff, 0.0, 10.0)), 0.86, 0.035, 0.18); nn = 1;
+      let ta = unwrap(ang_of(q), -0.05);
+      let hv = c130_ff_val(ta);
+      // Graduations every 100 lb/h to 3,000, every 500 on; long at each thousand.
+      var tk = clamp(round(hv * 10.0) / 10.0, 0.0, 3.0);
+      var major = abs(tk - round(tk)) < 0.01;
+      if (hv > 3.0) { tk = clamp(round(hv * 2.0) / 2.0, 3.0, 10.0); major = abs(tk - round(tk)) < 0.01; }
+      let in_scale = step(ta, rad(302.0));
+      let tlen_ = select(0.085, 0.17, major);
+      let tw = select(0.011, 0.022, major);
+      let dd = abs(wrapa(ta - c130_ff_ang(tk))) * r;
+      ink = max(ink, in_scale * smoothstep(0.95 - tlen_ - px, 0.95 - tlen_ + px, r) * smoothstep(0.95 + px, 0.95 - px, r) * (1.0 - smoothstep(tw - px, tw + px, dd)));
+      let lv = clamp(round(hv), 0.0, 10.0);
+      let la = c130_ff_ang(lv);
+      let nc = num_code(u32(lv));
+      if (in_scale > 0.5 || lv < 0.5) { tp = q; tc = vec2f(sin(la), cos(la)) * 0.62; tcode = nc.x; tlen = nc.y; th = 0.15; }
+      title = S_FUEL_FLOW; tpos = vec2f(0.0, 0.2);
+      ink_c = vec3f(0.80, 0.62, 0.22); ndl_c = vec3f(0.85, 0.66, 0.24);
     }
     case 44u, 45u, 46u, 47u, 48u: { // the oil: temperature, pressure, gearbox pressure, quantity; the oil cooler flap
       a0 = rad(-135.0); a1 = rad(135.0); tn = 20.0; tper = 5.0; lr = 0.6; lh = 0.17;
@@ -1401,8 +1804,13 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       if (id == 45u) { vmax = 100.0; ln = 6.0; lstep = 20.0; arcs[0] = vec4f(50.0, 60.0, 0.88, 0.95); redline = 75.0; v = 55.0 * turn * turn; title = S_OIL_PRESS; }
       if (id == 46u) { vmax = 300.0; tn = 30.0; ln = 4.0; lstep = 100.0; ldiv = 100.0; arcs[0] = vec4f(150.0, 250.0, 0.88, 0.95); v = 210.0 * turn * turn; title = S_GEARBOX_OIL; }
       if (id == 47u) { vmax = 12.0; tn = 12.0; tper = 2.0; ln = 7.0; lstep = 2.0; arcs[0] = vec4f(0.0, 4.0, 0.88, 0.95); arc_col[0] = vec3f(0.6, 0.02, 0.01); v = 9.6; title = S_OIL_QTY; }
-      if (id == 48u) { vmax = 100.0; ln = 6.0; lstep = 20.0; ldiv = 10.0; v = e.z * (15.0 + 55.0 * e.w); title = S_COOLER_FLAP; }
+      if (id == 48u) { a0 = rad(190.0); a1 = rad(340.0); vmax = 100.0; tn = 10.0; ln = 2.0; lstep = 50.0; v = e.z * (15.0 + 55.0 * e.w); title = S_COOLER_FLAP; }
       if (id != 47u) { arc_col[0] = green; }
+      // (As in the HC-130H photograph: the gearbox oil and oil quantity dials
+      // carry blue-green bands; the oil dials are printed in yellow.)
+      if (id == 46u) { arc_col[0] = vec3f(0.04, 0.42, 0.48); }
+      if (id == 47u) { arcs[1] = vec4f(4.0, 12.0, 0.90, 0.96); arc_col[1] = vec3f(0.04, 0.42, 0.48); }
+      if (id != 45u) { ink_c = vec3f(0.80, 0.62, 0.22); ndl_c = vec3f(0.85, 0.66, 0.24); }
       nd[0] = vec4f(dial(v, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
     }
     case 49u: { // radar altimeter, ft x 100, on its non-linear dial (c130_ra_ang); the needle stops at 2,500 ft
@@ -1510,6 +1918,21 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       ln = 6.0; lfirst = 0.0; lstep = 2.0; lr = 0.6; lh = 0.17;
       nd[0] = vec4f(dial(0.0, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
     }
+    // The Phantom's own (aircraft/f4; main.rs `instruments` puts its AOA units and load factor in row 3).
+    case 63u: { // angle of attack, units 0 to 30: the approach (on-speed) index at 19.2
+      a0 = rad(-150.0); a1 = rad(60.0); vmax = 30.0; tn = 30.0; tper = 5.0;
+      ln = 4.0; lfirst = 0.0; lstep = 10.0; lr = 0.62; lh = 0.16;
+      arcs[0] = vec4f(18.7, 19.7, 0.86, 0.97); arc_col[0] = vec3f(0.75, 0.75, 0.72);
+      nd[0] = vec4f(dial(P3.w, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
+      title = S_AOA; tpos = vec2f(0.0, -0.40); tsz = 0.12;
+    }
+    case 64u: { // accelerometer, g: -4 to 10, the limits marked red
+      a0 = rad(-210.0); a1 = rad(210.0); vmin = -4.0; vmax = 10.0; tn = 28.0; tper = 2.0;
+      ln = 8.0; lfirst = -4.0; lstep = 2.0; lr = 0.62; lh = 0.16;
+      arcs[0] = vec4f(8.5, 10.0, 0.86, 0.97); arc_col[0] = vec3f(0.6, 0.02, 0.01);
+      arcs[1] = vec4f(-4.0, -3.0, 0.86, 0.97); arc_col[1] = vec3f(0.6, 0.02, 0.01);
+      nd[0] = vec4f(dial(P3.y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
+    }
     default: {}
   }
   // The dial, drawn once whatever the instrument.
@@ -1554,8 +1977,8 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
     cov = max(cov, hb);
   }
   var c = mix(bg, col / max(cov, 1e-3), sat(cov));
-  c = mix(c, vec3f(0.78, 0.78, 0.74), ink * (1.0 - cov * 0.5));
-  c = mix(c, vec3f(0.82, 0.82, 0.78), ndl);
+  c = mix(c, ink_c, ink * (1.0 - cov * 0.5));
+  c = mix(c, ndl_c, ndl);
   c *= 1.0 - 0.6 * smoothstep(0.8, 1.0, r) * step(r, 1.01) * select(1.0, 0.0, id == 17u);
   return vec4f(c, max(ink, ndl) * 0.8 + cov * 0.2);
 }
@@ -1828,6 +2251,44 @@ fn rocket_plume(in: VOut) -> vec4f {
   return vec4f(col * glow * G.sun_dir.w * mix(0.15, 0.012, night), 0.0);
 }
 
+// The heat haze behind an engine with no plume of its own (heathaze.rs, the
+// plume material's layer 4): three quads crossed along the jet and
+// six discs across it. uv.x how far
+// aft (0 at the nozzle, 1 at the end); col.x the jet's radius at the nozzle
+// (m), col.yz where on its cross-section (-1..1). What lies behind wavers as
+// the hot, turbulent jet bends the light passing through it, more the harder
+// the engines run; the eddies stream aft at the jet's pace.
+fn jet_haze(in: VOut) -> vec4f {
+  let dry = dry_power();
+  let r = max(in.col.x, 0.2);
+  let x = in.uv.x;
+  let ndv = abs(dot(normalize(in.N), normalize(in.P)));
+  var k = (0.35 + 0.65 * dry) * smoothstep(0.0, 0.06, x) * (1.0 - smoothstep(0.35, 1.0, x));
+  // (strongest along the jet's axis, gone at the haze's edge; the long quads
+  // and the discs each fade out as they turn edge-on)
+  k *= 1.0 - smoothstep(0.3, 1.0, length(in.col.yz));
+  k *= smoothstep(0.08, 0.45, ndv);
+  if (k < 0.01) { discard; }
+  let t = G.time.x;
+  let L = in.L / r;
+  let flow = t * (2.0 + 4.0 * dry);
+  // Eddies about the jet's radius across riding on ones three times that,
+  // streaming aft and churning as they go: slow and broad enough that the
+  // temporal anti-aliasing follows them instead of averaging them away.
+  let n1 = nz(vec3f(L.x * 0.06, L.y * 0.06, L.z * 0.03 - flow * 0.03));
+  let n2 = nz(vec3f(L.x * 0.18 + 2.3, L.y * 0.18, L.z * 0.09 - flow * 0.09 + t * 0.05));
+  let w = (vec2f(n1.g, n1.b) - 0.5) + (vec2f(n2.r, n2.a) - 0.5) * 1.2;
+  // In proportion to the jet's size on the screen: some pixels close behind
+  // an airliner, nothing from far off.
+  let off = w * k * 1.5 * r / max(length(in.P), 10.0) * vec2f(G.screen.y * G.screen.z, 1.0);
+  let uv = in.clip.xy * G.screen.zw + off;
+  var seen = textureLoad(t_scene, vec2i(in.clip.xy), 0).rgb;
+  let q = vec2i(clamp(uv * G.screen.xy, vec2f(0.0), G.screen.xy - 1.0));
+  if (textureLoad(t_gdepth, q, 0) <= in.clip.z) { seen = textureSampleLevel(t_scene, s_clamp, uv, 0.0).rgb; }
+  let a = sat(k * 1.4);
+  return vec4f(seen * a, a);
+}
+
 // The exhaust plume (material 17, drawn in the transparent pass): shells and
 // discs round each engine's jet that glow by how squarely they are looked
 // through, so the whole reads as a volume. in.mat.w: 0 the heat haze, 1 the
@@ -1835,6 +2296,7 @@ fn rocket_plume(in: VOut) -> vec4f {
 // jet). Dry, the jet only makes the air shimmer; with the afterburners lit
 // it is a flame five metres long with shock diamonds standing in it.
 fn plume(in: VOut) -> vec4f {
+  if (u32(in.mat.w + 0.5) == 4u) { return jet_haze(in); }
   if (kind() == 5u) { return rocket_plume(in); }
   let layer = u32(in.mat.w + 0.5);
   let ab = burner();
@@ -2183,6 +2645,13 @@ fn surface(in: VOut) -> Shaded {
         // (The Blackbird's in red, as the Phantom's.)
         if (kind() == 7u) { emit *= vec3f(1.0, 0.22, 0.12); }
       }
+      if (pt == 0u && kind() == 1u && in.wear > 0.0) {
+        // The 747's knobs, grips and handles (b747/deck.rs `worn`): polished
+        // smooth and greyed by hands where they are held.
+        let w = in.wear * smoothstep(0.3, 0.75, nz(L * 140.0).r);
+        rough = mix(rough, 0.2, w);
+        albedo = mix(albedo, albedo * vec3f(0.82, 0.80, 0.76) + vec3f(0.004), w * 0.55);
+      }
       if (pt == P_LINING && kind() == 1u) {
         // The flight deck's lining: matte, stippled plastic.
         rough = 0.8 + 0.08 * fine.b;
@@ -2242,6 +2711,8 @@ fn surface(in: VOut) -> Shaded {
         case 5u: { on = P5.w; k = mix(0.3, 2.0, night); }
         case 6u: { on = step(0.999, P4.z) * select(1.0, G.cockpit[2].z, kind() == 0u || kind() == 9u); k = mix(0.05, 0.01, night); }
         case 7u: { on = step(P4.z, 0.001) * select(1.0, G.cockpit[2].z, kind() == 0u || kind() == 9u); k = mix(0.05, 0.01, night); }
+        // The Bonanza's red gear-in-transit light (bonanza/cabin.rs LAMP_GEAR_TRANSIT).
+        case 20u: { on = step(0.001, P4.z) * step(P4.z, 0.999) * G.cockpit[2].z; k = mix(0.05, 0.01, night); }
         // Formation light strips: pale panels by day, a soft green glow with the navigation lights at night.
         case 9u: { on = step(999.0, P5.x); k = 0.012 * night; }
         default: { on = 1.0; k = 0.004; }
@@ -2407,6 +2878,12 @@ fn surface(in: VOut) -> Shaded {
         // The G650's PlaneView displays, SMCs, MCDUs and readouts (deck650.wgsl).
         emit = display650(did, in.uv, duv) * G.sun_dir.w * mix(0.07, 0.01, night);
         albedo = vec3f(0.010, 0.011, 0.013);
+        rough = 0.1;
+        ssr = 0.3;
+      } else if (did >= 40u && did < 48u && kind() == 4u && (KIND == 99u || KIND == 4u)) {
+        // The Raptor's colour LCDs and ICP windows (pit18.wgsl `display22`).
+        emit = display22(did, in.uv, duv) * G.sun_dir.w * mix(0.06, 0.009, night);
+        albedo = vec3f(0.010, 0.011, 0.012);
         rough = 0.1;
         ssr = 0.3;
       } else if (did >= 40u && (KIND == 99u || KIND == 2u || KIND == 3u || KIND == 4u || KIND == 7u)) {
@@ -2881,6 +3358,8 @@ fn tex_glass(in: VOut) -> vec4f {
   // The Hornet's HUD combiner: the symbology, focused at infinity. (The
   // combiner's top is at 1.045; the canopy passes over it from 1.13 up.)
   if (kind() == 2u && in.L.y > 0.86 && in.L.y < 1.06 && abs(in.L.x) < 0.1 && in.L.z > -5.3 && in.L.z < -5.15) { return hud18(in, px); }
+  // The Raptor's (f22/pit.rs HUD_BASE, `F22_HUD`).
+  if (kind() == 4u && abs(in.L.x) < F22_HUD[0] && in.L.y > F22_HUD[1] && in.L.y < F22_HUD[2] && in.L.z > F22_HUD[3] && in.L.z < F22_HUD[4]) { return hud22(in, px); }
   let d = window(in.L);
   let cov = 1.0 - smoothstep(-px, px, d);
   if (cov <= 0.0) { discard; }
@@ -3189,22 +3668,18 @@ fn sd_rbox(p: vec2f, h: vec2f, r: f32) -> f32 {
   let q = abs(p) - h + vec2f(r);
   return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
-// The flight deck windows; matches b747::window.
+// The flight deck windows; matches b747::window (the outlines are explained there).
+// The windshield in the front view (|x|, y), cut off behind by the post to the
+// No. 2 window; the side windows in the side view (d, y); all less 5 cm corners.
 fn window747(p: vec3f) -> f32 {
   let d = p.z + 31.6;
   if (d < 3.9 || d > 6.7 || p.y < 2.0) { return 1.0; }
-  var best = 1.0;
-  if (d < 5.45) {
-    let ws = array<vec2f, 5>(vec2f(0.13, 3.18), vec2f(1.08, 2.94), vec2f(1.20, 3.05), vec2f(0.84, 3.49), vec2f(0.13, 3.81));
-    best = max(sd_poly(vec2f(abs(p.x), p.y), ws, 5) - 0.06, d - 5.26);
-  }
-  let th = atan2(abs(p.x), p.y - 0.3);
-  for (var i = 0; i < 2; i++) {
-    let v = WIN747_BAYS[i];
-    var q = vec2f(abs(d - (v.x + v.y) * 0.5) - (v.y - v.x) * 0.5, (abs(th - (v.z + v.w) * 0.5) - (v.w - v.z) * 0.5) * 3.4);
-    q += vec2f(0.06);
-    best = min(best, length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - 0.06);
-  }
+  let ws = array<vec2f, 5>(vec2f(0.12, 3.34), vec2f(1.60, 3.34), vec2f(1.30, 3.76), vec2f(0.12, 3.76), vec2f(0.0));
+  let post = (d - 5.22 - 0.59 * (p.y - 3.30)) / sqrt(1.0 + 0.59 * 0.59);
+  var best = max(sd_poly(vec2f(abs(p.x), p.y), ws, 4) - 0.05, post);
+  let q = vec2f(d, p.y);
+  best = min(best, sd_poly(q, array<vec2f, 5>(vec2f(5.399, 3.37), vec2f(5.75, 3.37), vec2f(5.75, 3.76), vec2f(5.629, 3.76), vec2f(0.0)), 4) - 0.05);
+  best = min(best, sd_poly(q, array<vec2f, 5>(vec2f(5.92, 3.30), vec2f(6.31, 3.30), vec2f(6.31, 3.76), vec2f(5.92, 3.76), vec2f(0.0)), 4) - 0.05);
   return best;
 }
 // The gear wells; matches b747::well.
@@ -3889,6 +4364,22 @@ fn door_local747(L: vec3f) -> vec3f {
   return vec3f(best, select(0.0, 1.0, inside));
 }
 
+// The wing-to-body fairing's edge on the fuselage side in (d, y), traced from
+// the side view of D6-58326-1 fig. 2.2.1: its rounded nose 16.9 m back, up
+// over the wing root to 5.3 m above the ground, down onto the wing by 26.5 m;
+// and its aft edge behind the wing root (an estimate) down to the belly at
+// 39.8 m. Distance (m) to the seam; matches b747 `FUSE` and `root_fillet`.
+const FAIR747 = array<vec2f, 10>(vec2f(18.6, -2.95), vec2f(17.5, -2.65), vec2f(16.9, -2.15), vec2f(17.2, -1.55), vec2f(18.2, -0.95), vec2f(19.4, -0.3), vec2f(20.7, 0.25), vec2f(23.2, 0.3), vec2f(25.0, 0.15), vec2f(26.5, -0.05));
+const FAIR747_AFT = array<vec2f, 4>(vec2f(36.0, -1.3), vec2f(38.0, -1.8), vec2f(39.3, -2.4), vec2f(39.8, -2.9));
+fn fairing747(L: vec3f) -> f32 {
+  let q = vec2f(L.z + 31.6, L.y);
+  if (abs(L.x) < 1.5 || q.y > 0.6 || q.x < 16.5 || q.x > 40.2 || (q.x > 26.8 && q.x < 35.7)) { return 1e3; }
+  var d = 1e3;
+  for (var i = 0; i < 9; i++) { d = min(d, seg_d(q, FAIR747[i], FAIR747[i + 1])); }
+  for (var i = 0; i < 3; i++) { d = min(d, seg_d(q, FAIR747_AFT[i], FAIR747_AFT[i + 1])); }
+  return d;
+}
+
 // The finish of the 747's paint, after the livery: each skin panel's paint a
 // shade apart, glazed windows, door seams and their markings, the radome's
 // lightning strips, bare leading edges, walkways, grime and soot.
@@ -3931,11 +4422,25 @@ fn skin747(f0: Fin, pt: u32, L: vec3f, Nl: vec3f, uv: vec2f, wear: f32, px: f32)
       f.rough = mix(f.rough, 0.025, pane);
       f.metal *= 1.0 - afill(ws, px);
     }
+    // The flight deck windows' frames: a bare grey retainer about 4.5 cm wide
+    // round each pane (as photographs show it, unpainted whatever the
+    // livery), sealant where it meets the glass and a seam at its outer edge.
+    if (d > 3.8 && d < 6.8 && L.y > 2.9) {
+      let wf = window747(L);
+      if (wf < 0.07) {
+        let band = afill(wf - 0.045, px);
+        f.c = mix(f.c, vec3f(0.40, 0.41, 0.42), band);
+        f.metal = mix(f.metal, 0.5, band);
+        f.rough = mix(f.rough, 0.4, band);
+        f.c *= 1.0 - 0.6 * aline(wf - 0.046, 0.002, px) - 0.75 * afill(wf - 0.005, px);
+      }
+    }
     // Door gaps, and on each main door its handle flap with a red outline
     // and the OPEN arrow; the cargo doors' latch row.
     if (ax > 1.5) {
       let dd = door747(L);
       f.c *= 1.0 - 0.75 * aline(dd, 0.005, px);
+      f.c *= 1.0 - 0.55 * aline(fairing747(L), 0.004, px);
       let dl = door_local747(L);
       if (dl.z > 0.0) {
         let q = dl.xy - vec2f(0.0, 0.08);
@@ -4411,6 +4916,9 @@ fn relief747(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f {
         let dd = door747(L);
         h -= ga * 2.0 * line(dd, gw * 1.3);
         dirt += line(dd, gw * 3.0);
+        let fd = fairing747(L);
+        h -= ga * 1.5 * line(fd, gw);
+        dirt += line(fd, gw * 2.5);
         // The panes sit a little in from the skin, the edge of the opening bevelled.
         let ws = cabin_win_sd747(L);
         h -= 0.006 * smoothstep(0.004, -0.010, ws) * (1.0 - smoothstep(0.004, 0.012, px));

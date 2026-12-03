@@ -18,10 +18,15 @@ impl Game {
             self.quit = true;
             return;
         }
+        // In VR the headset sets the pace: wait for its next frame here, before
+        // the simulation, and step to the time that frame will be shown.
+        self.r.set_vr_prefs(&self.vr.prefs);
+        let xr_dt = self.r.xr_wait();
+        self.vr_focus_pause();
         let now = Instant::now();
         crate::gputime::cpu_begin();
         let raw_dt = (now - self.last).as_secs_f64();
-        let mut dt_real = raw_dt.min(0.25);
+        let mut dt_real = xr_dt.unwrap_or(raw_dt).min(0.25);
         if self.fps_log.0 {
             let l = &mut self.fps_log;
             l.2 += 1;
@@ -81,6 +86,12 @@ impl Game {
             let target = dynamic::target_ms(&self.gfx, if self.gfx.vsync || self.gfx.dyn_fps == 0 { hz } else { None });
             // (vsync or a frame limit at the target holds frames back, hiding any room)
             let paced = self.gfx.vsync || (self.gfx.fps_cap > 0 && (1000.0 / self.gfx.fps_cap as f32 - target).abs() < 0.01);
+            // In VR the headset's frame time is the budget and its runtime holds the frames
+            // back; the GPU clock times the first eye's work, a little over half of both.
+            let (target, paced) = match self.r.xr_period().filter(|_| self.r.xr_active()) {
+                Some(p) => ((p * 1000.0 * 0.5) as f32, true),
+                None => (target, paced),
+            };
             // frame generation shows each drawn frame twice, so half as many are drawn.
             let target = if self.r.fg.is_some() { target * 2.0 } else { target };
             self.dynq.update(raw_dt as f32, self.r.frame_gpu_ms(), target, paced);
@@ -952,6 +963,9 @@ impl Game {
             let shake = DVec3::new(jit() * 0.006, jit() * 0.006, 0.0);
             let wob = DQuat::from_rotation_y(jit() * 0.004) * DQuat::from_rotation_x(jit() * 0.004);
             if self.r.xr_active() {
+                // A shaking view in a headset is a quick way to feel sick: unless asked
+                // for (Settings › VR), the roughness goes to the controllers only.
+                let (shake, wob) = if self.vr.prefs.cockpit_shake { (shake, wob) } else { (DVec3::ZERO, DQuat::IDENTITY) };
                 let (xr_pos, xr_rot) = self.r.xr_head_pose().unwrap_or((Vec3::ZERO, glam::Quat::IDENTITY));
                 self.head.update_adapt(self.spec, dt_real, xr_rot.as_dquat(), self.vr.fov_v.to_radians(), 1.0, day);
                 fov = self.vr.fov_v.to_radians();
@@ -1014,6 +1028,20 @@ impl Game {
                 dir = if rocket { (at - cam).normalize() } else { (self.plane.pos + u * (1.2 * sz) + self.plane.forward() * (6.0 * sz) - cam).normalize() };
                 upv = if rocket { u } else { (u + self.plane.up() * 0.25).normalize() };
             }
+            // (--cam-fixed: a camera standing by the aircraft's path.)
+            if let Some(k) = self.cam_fixed.iter().position(|c| self.real >= c.t0 && self.real < c.t1) {
+                if self.cam_fixed_at.is_none_or(|(i, _)| i != k) {
+                    let c = self.cam_fixed[k];
+                    let ahead = (self.plane.forward() - u * self.plane.forward().dot(u)).normalize_or_zero();
+                    let right = ahead.cross(u);
+                    self.cam_fixed_at = Some((k, self.plane.centre() + ahead * c.at[0] + right * c.at[1] + u * c.at[2]));
+                }
+                if let Some((_, p)) = self.cam_fixed_at {
+                    cam = p;
+                    dir = (self.plane.centre() - cam).normalize();
+                    upv = cam.normalize();
+                }
+            }
             // (--balloon-view: looking at the nearest balloon instead.)
             if let Some([yaw, pitch, dist, h]) = self.balloon_view {
                 if let Some(b) = self.balloons.list.iter().min_by(|a, b| a.p.distance(self.plane.pos).total_cmp(&b.p.distance(self.plane.pos))) {
@@ -1029,17 +1057,27 @@ impl Game {
             self.cam_look = self.plane.pos;
         }
         if self.r.xr_active() && xr_base.is_none() {
-            let f = if self.crashed {
-                let horiz = dir - upv * dir.dot(upv);
+            // Outside views keep the horizon level and follow the heading only
+            // (Settings › VR): a view pitched and rolled by the camera rather
+            // than the head is the surest way to motion sickness. (Not the globe.)
+            let level = (self.crashed || self.vr.prefs.level_outside) && !in_menu;
+            let upw = if level { cam.normalize() } else { upv };
+            let f = if level {
+                let horiz = dir - upw * dir.dot(upw);
                 if horiz.length_squared() > 1e-6 { horiz.normalize().as_vec3() } else { dir.as_vec3().normalize_or_zero() }
             } else {
                 dir.as_vec3().normalize_or_zero()
             };
-            let right = f.cross(upv.as_vec3()).normalize_or_zero();
+            let right = f.cross(upw.as_vec3()).normalize_or_zero();
             let up_o = right.cross(f).normalize_or_zero();
             let cockpit_rot = glam::Quat::from_mat3(&glam::Mat3::from_cols(right, up_o, -f));
             xr_base = Some(vr::XrViewBase { cockpit_rot, head_pos: Vec3::ZERO });
         }
+        // The comfort vignette closes in while the view turns without the head turning it.
+        let vr_vignette = match xr_base {
+            Some(b) if self.r.xr_active() && !in_menu => self.vr.vignette_step(b.cockpit_rot, dt_real),
+            _ => self.vr.vignette_step(glam::Quat::IDENTITY, 0.0),
+        };
         crate::gputime::cpu("audio+camera+misc");
         // Never let the camera sink into the ground.
         let (clat, clon, calt) = geo::pos_to_lla(cam);
@@ -1337,7 +1375,13 @@ impl Game {
             det_hmean: [[0.5; 4]; 4],
             flood: [[0.0; 4]; 16],
             pit_adapt: [dir.x as f32, dir.y as f32, dir.z as f32, if self.cam_mode == 1 && !self.crashed && !in_menu { self.head.adapt } else { 0.0 }],
+            ctr: [[0.0; 4]; 2 * contrails::MAX_SHADOWS],
+            ctr_n: [0.0; 4],
         };
+        if self.gfx.contrails && !in_menu {
+            // (Last frame's trails: they are stepped further on, with the world.)
+            g.ctr_n[0] = self.contrails.shadow_globals(cam, &mut g.ctr) as f32;
+        }
         if !in_menu {
             let cells = self.wx.storm_cells(cam);
             let storm_w = DVec3::new(g.storm[0] as f64, g.storm[1] as f64, g.storm[2] as f64);
@@ -1494,6 +1538,10 @@ impl Game {
                     airframe::Vis::Chute => self.plane.spoilers < 0.02,
                 };
                 if hide || dm.hidden(p) || self.weapons.hides_piece(p.name) {
+                    continue;
+                }
+                // Settings › VR: the yoke or stick out of the way of a physical one.
+                if self.r.xr_active() && seat && !self.vr.prefs.show_yoke && vr_cockpit::on_flight_control(&self.model.pieces, i) {
                     continue;
                 }
                 let tears = dm.tears_for(p);
@@ -1656,7 +1704,7 @@ impl Game {
         let (ui, vr_globe) = if in_menu {
             self.menu_ui(vp, cam, upv, dir.cross(upv).normalize_or_zero(), ww, wh)
         } else {
-            self.ui(agl, cam)
+            self.ui(agl, cam, xr_base)
         };
         crate::gputime::cpu("ui.build(egui)");
         // The smoke volume: a grid around the effects anchor, on its local east/north/up axes.
@@ -1738,6 +1786,11 @@ impl Game {
         if let Some((_, _, Some((y, p, d)))) = self.shots.first() {
             (self.cam_yaw, self.cam_pitch, self.cam_dist) = (y.to_radians(), *p, *d);
         }
+        // ... and scripted moves glide it (the latest begun holds where it ended).
+        if let Some(m) = self.cam_moves.iter().rev().find(|m| self.real >= m.t0) {
+            let (y, p, d) = m.at(self.real);
+            (self.cam_yaw, self.cam_pitch, self.cam_dist) = (y.to_radians(), p, d);
+        }
         let had_shots = shot.is_some() && self.shots.is_empty();
         let (skin_slots, skins) = if in_menu { (Vec::new(), Vec::new()) } else { self.destr.skin_draws() };
         self.r.stats[0] += now.elapsed().as_secs_f64();
@@ -1766,7 +1819,7 @@ impl Game {
         }
         crate::gputime::cpu("sim.contrails");
         let mut vr_orbs = Vec::new();
-        if self.r.xr_active() && self.cam_mode == 1 && !self.crashed && !in_menu {
+        if self.r.xr_active() && self.cam_mode == 1 && !self.crashed && !in_menu && self.vr.prefs.hands == vr::HandStyle::Orbs {
             let plane_base = Mat4::from_rotation_translation(self.plane.rot.as_quat(), (self.plane.model_pos() - cam).as_vec3());
             for info in self.vr_hand_orbs.into_iter().flatten() {
                 let p = plane_base.transform_point3(info.body_pos);
@@ -1783,7 +1836,7 @@ impl Game {
         };
         let rain_drops = if in_menu || (self.cam_rain < 0.002 && self.cam_blow < 0.01) { 0 } else { render::RAIN_DROPS };
         crate::gputime::cpu("shore+fields+misc");
-        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads, xr_base, vr_orbs, vr_overlay, vr_globe });
+        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads, xr_base, vr_orbs, vr_overlay, vr_globe, vr_vignette });
         self.finish_mcp_shots();
         if (had_shots && std::env::args().any(|a| a == "--shot") && self.record.is_none()) || rec_done {
             self.quit_why = "shots or recording done";

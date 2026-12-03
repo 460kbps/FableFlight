@@ -224,7 +224,7 @@ impl Game {
         out
     }
 
-    fn vr_menu_kind(&self) -> Option<vr_menu::MenuKind> {
+    pub(super) fn vr_menu_kind(&self) -> Option<vr_menu::MenuKind> {
         if !self.r.xr_active() {
             return None;
         }
@@ -448,7 +448,23 @@ impl Game {
         self.status_until = self.real + 3.0;
     }
 
+    /// Pauses the flight when the headset loses focus: taken off, or its
+    /// system menu opened (Settings › VR).
+    pub(crate) fn vr_focus_pause(&mut self) {
+        let focused = self.r.xr_focused();
+        if self.vr.was_focused && !focused && self.vr.prefs.auto_pause && self.mode == Mode::Fly && !self.crashed && !self.pause_open {
+            self.set_pause_menu(true);
+            self.status = t!("vr.paused_headset").into();
+            self.status_until = self.real + 5.0;
+        }
+        self.vr.was_focused = focused;
+    }
+
     pub(super) fn vr_controls(&mut self, dt: f64, c: &mut Controls) {
+        if self.vr_cockpit.grab_flight_controls != self.vr.prefs.grab_flight_controls {
+            self.vr_cockpit.grab_flight_controls = self.vr.prefs.grab_flight_controls;
+            self.vr_cockpit.cancel_grabs();
+        }
         if !self.r.xr_active() {
             self.vr_hand_orbs = [None; 2];
             return;

@@ -597,7 +597,8 @@ pub fn sea_state(wclass: f32, sinlat: f32, shore: f32) -> [f32; 3] {
     };
     if wclass > 2.5 {
         [0.0, 0.1, 0.45]
-    } else if wclass > 1.5 {
+    } else if wclass > 1.1 {
+        // lake, or a harbour basin (1.25)
         [0.05, 0.45, 0.85]
     } else {
         let rough = 1.0 + 0.3 * ss(0.55, 0.85, sinlat.abs());
