@@ -2923,7 +2923,7 @@ fn surface(in: VOut) -> Shaded {
   }
   // The A320's finishes (skin320.wgsl).
   if (kind() == 13u) {
-    let m3 = mat320(Finish320(albedo, rough, spec_k, metal), id, pt, L, in.Nl, rel, px);
+    let m3 = mat320(Finish320(albedo, rough, spec_k, metal), in.col.rgb, id, pt, L, in.Nl, rel, px);
     albedo = m3.c;
     rough = m3.rough;
     spec_k = m3.spec_k;

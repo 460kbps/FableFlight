@@ -681,6 +681,25 @@ const fn main_leg(x: f64, name: &'static str, kick: f64) -> Leg {
     }
 }
 
+/// The paint schemes (skin320.wgsl `livery320`), all fictional; style in
+/// `colours[0][3]`:
+/// - 0 "House": the model's own plain white, its fin, nacelles and sharklets navy.
+/// - 1 "Orivante", 2 "Kestralis": the 747's airlines (`b747::LIVERIES`).
+/// - 3 "Pikolo": a low-cost airline: the back half in its colour, cut off
+///   aslant behind two stripes, a huge name across the forward windows.
+/// - 4 "Tamarisso": a holiday airline: a sun's rays over the tail in three colours.
+/// - 5 "Nerevia": dark all over, its line, titles and fin copper.
+/// Colours: main, second, the nacelles' front ring.
+#[rustfmt::skip]
+pub const LIVERIES: &[Livery] = &[
+    Livery { name: "House", colours: [[0.0; 4]; 4], title: "", paint: None, swatch: [[0.80, 0.80, 0.78], [0.010, 0.030, 0.085]], still: include_bytes!("../../../assets/aircraft/liveries/a320_house.png") },
+    Livery { name: "Orivante", colours: [b747::ORIVANTE[0], b747::ORIVANTE[1], b747::ORIVANTE[2], [0.0; 4]], title: "ORIVANTE", paint: None, swatch: [[0.004, 0.10, 0.11], [0.80, 0.24, 0.10]], still: include_bytes!("../../../assets/aircraft/liveries/a320_orivante.png") },
+    Livery { name: "Kestralis", colours: [b747::KESTRALIS[0], b747::KESTRALIS[1], b747::KESTRALIS[1], [0.0; 4]], title: "KESTRALIS", paint: None, swatch: [[0.006, 0.02, 0.10], [0.85, 0.36, 0.02]], still: include_bytes!("../../../assets/aircraft/liveries/a320_kestralis.png") },
+    Livery { name: "Pikolo", colours: [[0.0, 0.27, 0.30, 3.0], [0.85, 0.55, 0.02, 0.0], [0.80, 0.80, 0.78, 0.0], [0.0; 4]], title: "PIKOLO", paint: None, swatch: [[0.0, 0.27, 0.30], [0.85, 0.55, 0.02]], still: include_bytes!("../../../assets/aircraft/liveries/a320_pikolo.png") },
+    Livery { name: "Tamarisso", colours: [[0.30, 0.012, 0.045, 4.0], [0.78, 0.17, 0.02, 0.0], [0.88, 0.50, 0.06, 0.0], [0.0; 4]], title: "TAMARISSO", paint: None, swatch: [[0.30, 0.012, 0.045], [0.88, 0.50, 0.06]], still: include_bytes!("../../../assets/aircraft/liveries/a320_tamarisso.png") },
+    Livery { name: "Nerevia", colours: [[0.010, 0.026, 0.052, 5.0], [0.52, 0.20, 0.075, 0.0], [0.52, 0.20, 0.075, 0.0], [0.0; 4]], title: "NEREVIA", paint: None, swatch: [[0.010, 0.026, 0.052], [0.52, 0.20, 0.075]], still: include_bytes!("../../../assets/aircraft/liveries/a320_nerevia.png") },
+];
+
 /// Its normal law (see `Law`): the A320 family's published figures, as the
 /// A350's, with CONF 1+F's flaps retracting by themselves at 210 kt and its
 /// VFE of 215 kt. α-prot and α-max at about 1.12 and 1.04 times the 1 g stall
@@ -934,6 +953,15 @@ pub static SPEC: Spec = Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schemes_are_drawable() {
+        for (i, l) in LIVERIES.iter().enumerate() {
+            assert_eq!(l.colours[0][3], i as f32, "{}: style", l.name);
+            assert!(l.title.chars().count() <= 15 && l.title.chars().all(|c| c == ' ' || crate::aircraft::b747::deck::glyph(c) != 15), "{}: title {:?}", l.name, l.title);
+            assert!(image::load_from_memory(l.still).is_ok(), "{}: picture", l.name);
+        }
+    }
 
     #[test]
     fn model_builds_whole() {

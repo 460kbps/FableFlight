@@ -30,7 +30,7 @@ The AC is Airbus copyright: its numbers are cited, its drawings are not in this 
 | Captain's eye: aft of the nose, up, out | 2.41, 4.56, 0.53 m [AC] | same |
 | Wing area | 122.6 m² reference (secondary) | 121.1 m² as modelled |
 
-Outlines, doors and windows are traced. Aerofoil sections, incidence, dihedral, twist, the gear bays, the flight deck's depths and the cabin's fittings are estimates from photographs. The livery is a plain house scheme.
+Outlines, doors and windows are traced. Aerofoil sections, incidence, dihedral, twist, the gear bays, the flight deck's depths and the cabin's fittings are estimates from photographs. Six paint schemes, all fictional, are drawn in the shader (`livery320`): the plain house scheme, Orivante and Kestralis (the 747's airlines), and Pikolo (low-cost), Tamarisso (holiday) and Nerevia. They carry no registrations, and the upper wing-root fillets stay white in all of them.
 
 Finishes are drawn in the shader (`src/shaders/skin320.wgsl`), not from photographs or scanned textures: panel joints, rivets and paint wear outside; leather, loop-pile carpet, moulded plastic, painted panels, laminate and brushed metal inside. The joints' stations, the wear and every colour are estimates. The outside's panel lines and rivets are skipped on the Low and Very Low presets, as on the other aircraft; the rest shows on all.
 
