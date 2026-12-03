@@ -24,6 +24,9 @@ struct Tile {
     water: Vec<bool>,
     /// how much of the ocean's long waves the water shows (sources.rs TileData::sea)
     sea: Vec<f32>,
+    /// what covers the ground (sources.rs LC_*, GC_*; 0 unknown) on a
+    /// COVER x COVER grid, from the tile's ground mask (`cover_grid`)
+    cover: Vec<u8>,
     /// any water on the tile, so the ocean fft can idle without it.
     wet: bool,
     last_used: u64,
@@ -31,6 +34,27 @@ struct Tile {
     generation: u32,
     refreshing: bool,
 }
+/// Side of a tile's land cover grid (`Tile::cover`).
+const COVER: usize = 64;
+
+/// The land cover grid of a tile from its full-size ground mask (sources.rs
+/// `ground_mask`: water in R, the class in B's low nibble), every fourth
+/// texel: 15 where it is water.
+fn cover_grid(mask: &[u8]) -> Vec<u8> {
+    let step = crate::sources::MASK / COVER;
+    let mut out = vec![0u8; COVER * COVER];
+    if mask.len() < crate::sources::MASK * crate::sources::MASK * 4 {
+        return out;
+    }
+    for y in 0..COVER {
+        for x in 0..COVER {
+            let i = ((y * step + step / 2) * crate::sources::MASK + x * step + step / 2) * 4;
+            out[y * COVER + x] = if mask[i] > 127 { 15 } else { mask[i + 2] & 15 };
+        }
+    }
+    out
+}
+
 enum Slot {
     Loading,
     Ready(Box<Tile>),
@@ -621,6 +645,22 @@ impl World {
         Some(Ground { h, water: false })
     }
 
+    /// What covers the ground at a lat/lon (sources.rs LC_WOOD .. GC_PITCH;
+    /// 0 none mapped; 15 water), from the most detailed tile loaded there.
+    pub fn cover(&self, lat: f64, lon: f64) -> Option<u8> {
+        let (mx, my) = (geo::lon_to_merc_x(lon).rem_euclid(1.0), geo::lat_to_merc_y(lat));
+        for z in (2..=self.max_zoom).rev() {
+            let id = TileId::at_merc(mx, my, z);
+            if let Some(Slot::Ready(t)) = self.tiles.get(&id) {
+                let n = (1u64 << z) as f64;
+                let (u, v) = (mx * n - id.x as f64, my * n - id.y as f64);
+                let (x, y) = (((u * COVER as f64) as usize).min(COVER - 1), ((v * COVER as f64) as usize).min(COVER - 1));
+                return t.cover.get(y * COVER + x).copied();
+            }
+        }
+        None
+    }
+
     /// Building or bridge deck over a lat/lon.
     pub fn building(&self, lat: f64, lon: f64) -> Option<BHit> {
         if self.hidden(lat, lon) {
@@ -1072,7 +1112,7 @@ impl World {
                                 self.tiles.remove(&id);
                                 continue;
                             };
-                            Slot::Ready(Box::new(Tile { center: td.center, radius: td.radius, gpu, grid: td.verts[..GV * GV].iter().map(|v| v.pos).collect(), heights: td.heights, wet: td.water.iter().any(|w| *w), water: td.water, sea: td.sea, last_used: self.frame, generation: td.imagery_gen, refreshing: false }))
+                            Slot::Ready(Box::new(Tile { center: td.center, radius: td.radius, gpu, grid: td.verts[..GV * GV].iter().map(|v| v.pos).collect(), heights: td.heights, wet: td.water.iter().any(|w| *w), water: td.water, sea: td.sea, cover: cover_grid(&td.mask[0]), last_used: self.frame, generation: td.imagery_gen, refreshing: false }))
                         }
                         Err(e) => {
                             log::debug!("tile {id:?} failed: {e}");

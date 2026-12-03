@@ -337,6 +337,45 @@ impl Boats {
         Some((q, (e * b.head.x + n * b.head.y).normalize(), b.kind.spec().len * b.scale))
     }
 
+    /// The boats within `within` m of `cam` that gulls may follow (birds.rs):
+    /// ferries most, ships and motor boats less, not the yachts, those
+    /// moored or at anchor, or anything too fast for a gull to keep up with.
+    /// (Those stopped a while, a ferry at its terminal, a motor boat
+    /// fishing, are given too: the gulls already with them wait over them.)
+    pub fn lures(&self, cam: DVec3, within: f64, out: &mut Vec<crate::birds::Lure>) {
+        out.clear();
+        for b in &self.list {
+            let pull = match b.kind {
+                Kind::Ferry | Kind::Ropax => 0.85,
+                Kind::Container | Kind::Tanker | Kind::Bulker => 0.3,
+                Kind::Cruiser => 0.2,
+                Kind::Sloop | Kind::Runabout => 0.0,
+            };
+            if pull == 0.0 || b.moored || b.anchored || b.speed >= 13.0 || b.dist > within * 1.2 {
+                continue;
+            }
+            let h = self.hcache.get(&b.seed).map_or(0.0, |c| c.h);
+            let p = geo::lla_to_pos(b.ll.y.to_radians(), b.ll.x.to_radians(), h);
+            if p.distance(cam) > within {
+                continue;
+            }
+            let (e, n, _) = geo::enu(p);
+            let fwd = e * b.head.x + n * b.head.y;
+            out.push(crate::birds::Lure { id: b.seed, p, v: fwd * b.speed, len: b.kind.spec().len * b.scale, pull });
+        }
+    }
+
+    /// The harbours (marinas) within `within` m of `cam`, at sea level.
+    pub fn harbours(&self, cam: DVec3, within: f64, out: &mut Vec<DVec3>) {
+        out.clear();
+        for m in &self.marinas {
+            let p = geo::lla_to_pos(m.at.y.to_radians(), m.at.x.to_radians(), 0.0);
+            if p.distance(cam) < within {
+                out.push(p);
+            }
+        }
+    }
+
     fn ask(&mut self, src: &Arc<Sources>, centre: (u32, u32), ll: DVec2) {
         let loader = self.loader.get_or_insert_with(|| region::Loader::start(src.clone()));
         if self.asked != Some(centre) {

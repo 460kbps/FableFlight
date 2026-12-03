@@ -647,9 +647,11 @@ impl Game {
             }
             // Birds (birds.rs): fly, dive out of the way, now and then strike.
             if !in_menu {
+                crate::gputime::cpu("sim.destruction+birds");
                 for s in self.step_birds(dt) {
                     self.bird_strike(s, &mut femit);
                 }
+                crate::gputime::cpu("birds.step");
                 self.step_balloons(dt);
                 self.step_turbines(dt);
             }
@@ -1085,6 +1087,18 @@ impl Game {
                     let at = p + u * 2.0;
                     cam = at + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
                     dir = (at - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--bird-view: looking at the nearest flock doing something.)
+            if let Some([kind, yaw, pitch, dist]) = self.bird_view {
+                if let Some((p, f)) = self.birds.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let f = (f - u * f.dot(u)).normalize_or(u.any_orthonormal_vector());
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    cam = p + (-f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (p - cam).normalize();
                     upv = u;
                 }
             }
@@ -1686,8 +1700,10 @@ impl Game {
             self.ground_instances(cam, &mut insts);
             let world = &self.world;
             let before = insts.len();
+            crate::gputime::cpu("instances(cars,airport,birds)");
             self.birds.instances(cam, 2.0 * (fov as f64 * 0.5).tan() / h as f64, &|rel, r| world.in_view(rel, r), &mut insts);
             self.bird_insts = insts.len() - before;
+            crate::gputime::cpu("birds.instances");
             self.balloons.instances(cam, self.time, &|rel, r| world.in_view(rel, r), &mut insts, &mut people);
             let wind = self.turbine_wind(cam);
             let before = insts.len();
@@ -1811,6 +1827,9 @@ impl Game {
                 if self.power.counts().0 > 0 {
                     let (w, s, st) = self.power.counts();
                     log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
+                }
+                if self.birds.count() > 0 {
+                    log::info!("birds: {}", self.birds.census());
                 }
                 let (als, alc, alj) = self.airlife.count();
                 if als > 0 {
