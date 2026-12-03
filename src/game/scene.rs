@@ -15,7 +15,7 @@ impl Game {
         // (The navigation lights, beacon and strobes run off the bus.)
         let (lit, pw) = if p.sys.powered() { (1000.0, 1.0) } else { (0.0, 0.0) };
         g[0][1] += self.radios.alt_error_ft(self.wx.qnh) as f32;
-        if matches!(p.spec.id, 9 | 12) && p.sys.powered() {
+        if matches!(p.spec.id, 9 | 12 | 13) && p.sys.powered() {
             // The G650's (and the A350's) attitude and heading come from its inertial reference
             // units, not the vacuum gyro and DG the gauges model: the aircraft's
             // own, as soon as the bus is powered (the IRS alignment is not simulated).
@@ -41,8 +41,9 @@ impl Game {
             // The G650's BR725s show ITT: taken as about 440 C idling and 870 C at take-off
             // power, an estimate (no published figures found).
             // The A350's Trent XWB-84s: taken as about 420 C idling and 850 C
-            // at take-off power, an estimate (the EWD shows EGT without a scale).)
-            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), 12 => (420.0, 430.0), _ => (440.0, 200.0) };
+            // at take-off power, an estimate (the EWD shows EGT without a scale);
+            // the A320neo's LEAP-1A26s as about 450 C and 870 C, likewise.)
+            let (idle_t, rise) = match self.spec.id { 2 | 4 => (400.0, 380.0), 3 => (250.0, 330.0), 6 => (350.0, 400.0), 7 => (80.0, 740.0), 9 => (440.0, 430.0), 12 => (420.0, 430.0), 13 => (450.0, 420.0), _ => (440.0, 200.0) };
             let egt = oat + (idle_t - oat + rise * x.powf(1.4)) * running;
             // (The C-130's T56s show turbine inlet temperature: taken as about 560 C at
             // low-speed ground idle rising to about 1,010 C at take-off power, the
@@ -242,7 +243,7 @@ impl Game {
             let trend = if air.length() > 1.0 { acc.dot(air.normalize()) * 6.0 * 1.943_84 } else { 0.0 };
             data[11] = [p.sys.elec.volts as f32, p.sys.elec.amps as f32, cabin as f32, trend as f32];
         }
-        if p.spec.id == 12 {
+        if matches!(p.spec.id, 12 | 13) {
             self.a350_globals(&mut data, agl);
         }
         data
@@ -272,7 +273,8 @@ impl Game {
             vmax = vmax.min(p.vfe());
         }
         if p.gear > 0.01 {
-            vmax = vmax.min(250.0 / kt);
+            // (VLE)
+            vmax = vmax.min(if s.id == 13 { 280.0 } else { 250.0 } / kt);
         }
         data[12] = [(1.23 * vs1g * kt) as f32, (kp * vs1g * kt) as f32, (km * vs1g * kt) as f32, (vmax * kt) as f32];
         // The flap configuration (0, 1, 1+F, 2, 3, FULL as 0-5; 10 more while

@@ -2940,7 +2940,7 @@ impl Plane {
         };
         let cranking = !self.running && (c.starter || self.auto_start > 0.0 || self.starter_on);
         // (The A350's generators carry its buses with the batteries off: systems::Electrics::gen_bus.)
-        self.sys.elec.gen_bus = spec.id == 12;
+        self.sys.elec.gen_bus = matches!(spec.id, 12 | 13);
         self.sys.update(dt, charging, cranking, true);
 
         // a pushback tug holds the speed it is set to, backwards (body +z is aft).
@@ -6451,7 +6451,7 @@ mod tests {
     #[test]
     fn a_747_settles_on_its_gear() {
         let w = flat_world();
-        for (spec, wind) in [(C172, 0.0), (B747, 0.0), (DR400, 0.0), (C172, 6.0), (B747, 6.0), (DR400, 6.0), (G650, 0.0), (G650, 6.0), (A350, 0.0), (A350, 6.0)] {
+        for (spec, wind) in [(C172, 0.0), (B747, 0.0), (DR400, 0.0), (C172, 6.0), (B747, 6.0), (DR400, 6.0), (G650, 0.0), (G650, 6.0), (A350, 0.0), (A350, 6.0), (A320, 0.0), (A320, 6.0)] {
             let mut p = Plane::spawn_ground(spec, 37.6, -122.37, 0.0, 0.5, 0.0);
             // A tailwind, parked: no airflow worth the name over the wing.
             p.wind = p.forward() * wind;
@@ -7100,6 +7100,235 @@ mod tests {
             assert!(p.step(dt, &Controls::default(), &w).is_none());
         }
         assert!(!p.law.one_f && p.flap_target() == 0.0 && p.airbus_conf() == Some("1") && p.slats > 0.99 && (p.vfe() * KT - 255.0).abs() < 1.0, "{}", p.vfe() * KT);
+    }
+
+    // ---------------------------------------------------------------- the Airbus A320neo
+    // Targets and their sources are in docs/a320-airframe.md.
+
+    const A320: &Spec = &crate::aircraft::a320::SPEC;
+    /// A320-251N weights (kg): maximum take-off and landing weight (Airbus AC).
+    const A320_MTOW: f64 = 79_000.0;
+    const A320_MLW: f64 = 67_400.0;
+
+    fn a320_fuel_for(kg: f64) -> f64 {
+        let fuel = kg - A320.mass + 0.5 * A320.fuel_kg;
+        assert!(fuel >= 0.0 && fuel <= A320.fuel_kg, "{kg} kg needs {fuel} kg of fuel");
+        fuel
+    }
+    fn a320_vs(kg: f64, flaps: f64, slats: f64) -> f64 {
+        let s = A320;
+        let cl = s.cl0 + s.flap_cl * flaps + s.cl_a * (s.stall_alpha - s.stall_flap * flaps + s.stall_slat * slats);
+        (2.0 * kg * 9.81 / (RHO0 * s.wing_area * cl)).sqrt()
+    }
+    fn a320_one_f() -> f64 {
+        crate::aircraft::a320::LAW.auto_flap.as_ref().unwrap().flaps
+    }
+
+    #[test]
+    fn performance_is_an_a320() {
+        let w = empty_world();
+        let s = A320;
+        let dt = 1.0 / 120.0;
+        // Cruise: FL350, Mach 0.78, 65 t.
+        let h = 10_668.0;
+        let v = 0.78 * sound_speed(h);
+        let mut p = Plane::spawn(s, 0.6, -2.1, h, 0.0, v);
+        p.fuel = a320_fuel_for(65_000.0);
+        p.settle_engine(v, h);
+        let drag = p.drag_level(v, h, 0.0, 0.0);
+        let ld = p.mass() * 9.81 / drag;
+        let thr = p.throttle;
+        println!("cruise trim: alpha {:.1} deg, throttle {thr:.2}, N1 {:.0}%", p.trim.to_degrees(), p.n1 * 100.0);
+        let (va, _) = fly(&mut p, &w, 120.0, thr, hold_alt(h));
+        println!("FL350 M{:.3} 65 t: alpha {:.1} deg, N1 {:.0}%, {:.0} kg/h, L/D {ld:.1}, notes {:?}", p.mach(), p.alpha.to_degrees(), p.n1 * 100.0, p.fuel_flow * 3600.0, p.notes);
+        // (about 2.0-2.3 t/h and 17-18 for L/D: estimates)
+        assert!(ld > 16.5 && ld < 19.0 && p.fuel_flow * 3600.0 > 1_700.0 && p.fuel_flow * 3600.0 < 2_400.0, "{ld}");
+        assert!((va / sound_speed(h) - 0.78).abs() < 0.02, "{va}");
+        // Stall speeds: Vapp at MLW; every configuration slower than the last; the strips agree.
+        let f = |n: u8| s.flap_frac(n);
+        let order = [a320_vs(A320_MLW, 0.0, 0.0), a320_vs(A320_MLW, 0.0, 1.0), a320_vs(A320_MLW, a320_one_f(), 1.0), a320_vs(A320_MLW, f(2), 1.0), a320_vs(A320_MLW, f(3), 1.0), a320_vs(A320_MLW, 1.0, 1.0)];
+        println!("1 g stall at 67.4 t, CONF 0, 1, 1+F, 2, 3, FULL: {:?} kt", order.map(|v| (v * KT).round()));
+        assert!(order.windows(2).all(|w| w[1] < w[0]), "{order:?}");
+        // (the AC's 131.5 kt approach speed at the maximum landing weight)
+        assert!((1.23 * order[5] * KT - 131.5).abs() < 3.0, "{}", 1.23 * order[5] * KT);
+        // Flat out, low: held under VMO + 16 kt.
+        let mut p = Plane::spawn(s, 0.6, -2.1, 1500.0, 0.0, 250.0 / KT);
+        let mut top: f64 = 0.0;
+        for _ in 0..(120.0 / dt) as usize {
+            let (_, _, hh) = geo::pos_to_lla(p.pos);
+            let c = Controls { throttle: 1.0, pitch: ((1500.0 - hh) * 0.002 - p.vel.dot(p.pos.normalize()) * 0.02).clamp(-1.0, 1.0), ..Default::default() };
+            assert!(p.step(dt, &c, &w).is_none());
+            top = top.max(p.ias() * KT);
+        }
+        println!("flat out at 1,500 m: {top:.0} kt at most, notes {:?}", p.notes);
+        assert!(top < 368.0 && p.notes.is_empty(), "{top} {:?}", p.notes);
+        // Climb left at Mach 0.78: something at FL350 at MTOW, at FL390 at 65 t.
+        let climb = |kg: f64, alt: f64| {
+            let mut p = Plane::spawn(s, 0.6, -2.1, alt, 0.0, 200.0);
+            p.fuel = a320_fuel_for(kg);
+            let v = 0.78 * sound_speed(alt);
+            (p.thrust(1.0, v, alt) - p.drag_level(v, alt, 0.0, 0.0)) * v / (kg * 9.81) * 196.85
+        };
+        let (c350, c390, c390_light) = (climb(A320_MTOW, 10_668.0), climb(A320_MTOW, 11_887.0), climb(65_000.0, 11_887.0));
+        println!("climb left at M0.78: {c350:.0} fpm at FL350 at MTOW, {c390:.0} at FL390 at MTOW, {c390_light:.0} at FL390 at 65 t");
+        assert!(c350 > 0.0 && c390 < 500.0 && c390_light > 200.0);
+    }
+
+    #[test]
+    fn an_a320_takes_off_and_climbs() {
+        let w = flat_world();
+        let s = A320;
+        let mut p = Plane::spawn_ground(s, 37.6, -122.37, 0.0, 0.5, 0.0);
+        p.hold = false;
+        p.t = 2.0;
+        p.fuel = a320_fuel_for(A320_MTOW);
+        p.flap_set = 1;
+        p.flaps = a320_one_f();
+        p.slats = 1.0;
+        p.law.one_f = true;
+        let v2 = 1.13 * a320_vs(A320_MTOW, a320_one_f(), 1.0) * KT;
+        let vr = v2 - 5.0;
+        let dt = 1.0 / 120.0;
+        let (mut lifted, mut at35, mut gear_up, mut t) = (None, None, false, 0.0);
+        let start = p.pos;
+        let (mut want, mut last, mut most): (f64, f64, f64) = (0.0, 0.0, 0.0);
+        let (mut want_climb, mut last_ias) = (12.0f64, 0.0f64);
+        let (mut fl350, mut one_f_off) = (None, None);
+        while t < 3000.0 && fl350.is_none() {
+            let pitch_now = pitch_deg(&p);
+            let rate = (pitch_now - last) / dt;
+            last = pitch_now;
+            let (_, _, hh) = geo::pos_to_lla(p.pos);
+            let ias = p.ias() * KT;
+            if p.on_ground {
+                most = most.max(pitch_now);
+            }
+            if lifted.is_some() && hh > 460.0 {
+                let target = if hh < 3048.0 { 250.0 } else if p.mach() < 0.78 { 300.0 } else { ias * 0.78 / p.mach() };
+                let accel = (ias - last_ias) / dt;
+                want_climb = (want_climb + ((ias - target) * 0.04 + accel * 0.6) * dt).clamp(1.0, 18.0);
+                want = want_climb;
+            } else if ias > vr {
+                want = (want.max(pitch_now + 2.0) + 3.0 * dt).min(if hh > p.wheel_height() + 2.0 { 15.0 } else { 9.0 });
+                want_climb = want;
+            }
+            last_ias = ias;
+            if ias > 225.0 && lifted.is_some() {
+                p.flap_set = 0;
+            }
+            if one_f_off.is_none() && lifted.is_some() && !p.law.one_f {
+                one_f_off = Some(ias);
+            }
+            let pitch = if ias > vr { ((want - pitch_now) * 0.25 - rate * 0.08).clamp(-1.0, 1.0) } else { 0.0 };
+            let roll_err = -p.right().dot(p.pos.normalize());
+            let c = Controls { throttle: 1.0, pitch, roll: (-roll_err * 3.0 + p.omega.z * 0.5).clamp(-1.0, 1.0), ..Default::default() };
+            assert!(p.step(dt, &c, &w).is_none(), "{:?}", p.notes);
+            if lifted.is_none() && !p.on_ground && t > 5.0 {
+                lifted = Some(((p.pos - start).length(), p.ias() * KT, t));
+            }
+            if lifted.is_some() && !gear_up && p.vel.dot(p.pos.normalize()) > 2.0 && hh > 10.0 {
+                p.toggle_gear();
+                gear_up = true;
+            }
+            if at35.is_none() && hh > 10.67 + p.wheel_height() {
+                at35 = Some(((p.pos - start).length(), p.ias() * KT));
+            }
+            if hh > 10_668.0 {
+                fl350 = Some(t);
+            }
+            t += dt;
+        }
+        let (dist, vlo, tlo) = lifted.expect("it never left the ground");
+        let (d35, v35) = at35.unwrap();
+        println!("take-off at 79 t, CONF 1+F: VR {vr:.0}, V2 {v2:.0} kt; off after {dist:.0} m and {tlo:.0} s at {vlo:.0} kt, at most {most:.1} deg nose up on the runway; 35 ft after {d35:.0} m at {v35:.0} kt (x 1.15: {:.0} m); CONF 1+F retracted at {one_f_off:?} kt", d35 * 1.15);
+        // (a little under 2,100 m, the AC's take-off field length at MTOW, ISA, sea level)
+        assert!(d35 * 1.15 > 1_500.0 && d35 * 1.15 < 2_300.0, "{d35}");
+        assert!(vlo > vr && vlo < vr + 18.0 && v35 > v2 && most < 11.5, "{vlo} {v35} {most}");
+        assert!(one_f_off.is_some_and(|v| (v - 210.0).abs() < 3.0), "{one_f_off:?}");
+        let up = fl350.expect("it never reached FL350");
+        println!("FL350 after {:.1} min, burning {:.0} kg on the way; notes {:?}", up / 60.0, a320_fuel_for(A320_MTOW) - p.fuel, p.notes);
+        assert!(up > 13.0 * 60.0 && up < 32.0 * 60.0, "{}", up / 60.0);
+        assert!(p.notes.is_empty() && p.dmg.gear.iter().all(|g| *g), "{:?}", p.notes);
+    }
+
+    #[test]
+    fn an_a320_approaches_and_lands() {
+        let w = flat_world();
+        let s = A320;
+        let vls = 1.23 * a320_vs(A320_MLW, 1.0, 1.0);
+        let v = vls + 5.0 / KT;
+        let mut p = Plane::spawn(s, 0.6, -2.1, 600.0, 0.0, v);
+        p.fuel = a320_fuel_for(A320_MLW);
+        let sink = v * 3f64.to_radians().sin();
+        p.configure(4, true, sink);
+        let thr = p.throttle;
+        let (va, vs) = fly(&mut p, &w, 60.0, thr, |_| 0.0);
+        let ld = p.mass() * 9.81 / p.drag_level(va, 600.0, p.flaps, 1.0);
+        println!("approach at {:.1} t: {:.0} kt (VLS {:.0}), {:.0} fpm, alpha {:.1} deg, pitch {:.1} deg, N1 {:.0}%, lift over drag {ld:.1}, notes {:?}", p.mass() / 1000.0, va * KT, vls * KT, vs * 196.85, p.alpha.to_degrees(), pitch_deg(&p), p.n1 * 100.0, p.notes);
+        assert!((va - v).abs() < 4.0 && (vs + sink).abs() < 1.0, "{va} {vs}");
+        assert!(p.alpha.to_degrees() > 3.0 && p.alpha.to_degrees() < 8.0 && pitch_deg(&p) > 0.5 && pitch_deg(&p) < 5.0 && !p.stalled && p.notes.is_empty());
+        assert!(p.n1 > 0.40 && p.n1 < 0.68 && ld > 6.5 && ld < 9.5, "{} {ld}", p.n1);
+        // Over the threshold at 50 ft and Vapp, then down: spoilers, brakes and reversers.
+        let mut p = Plane::spawn(s, 37.6, -122.37, 15.24 + 3.6, 0.5, v);
+        p.t = 2.0;
+        p.fuel = a320_fuel_for(A320_MLW);
+        p.configure(4, true, v * 3f64.to_radians().sin());
+        let dt = 1.0 / 120.0;
+        let start = p.pos;
+        let (mut t, mut down, mut vn): (f64, _, f64) = (0.0, None, 0.0);
+        while t < 80.0 {
+            let touched = down.is_some();
+            let (_, _, hh) = geo::pos_to_lla(p.pos);
+            let agl = hh - p.wheel_height();
+            let vs_now = p.vel.dot(p.pos.normalize());
+            let pitch = if touched { -0.1 } else if agl < 10.0 { ((-(0.5 + agl * 0.25) - vs_now) * 0.3).clamp(-0.3, 0.6) } else { 0.0 };
+            let c = Controls { throttle: if agl < 6.0 || touched { -1.0 } else { 0.0 }, brake: touched, reverse: touched, pitch, ..Default::default() };
+            if down.is_none() {
+                vn = vs_now;
+            }
+            assert!(p.step(dt, &c, &w).is_none(), "{:?}", p.notes);
+            if down.is_none() && p.on_ground {
+                down = Some(p.pos);
+            }
+            t += dt;
+        }
+        let down = down.expect("it never touched down");
+        let (air, roll) = ((down - start).length(), (p.pos - down).length());
+        println!("landing at {:.1} t from 50 ft at {:.0} kt: {air:.0} m to touch down at {:.0} fpm, {roll:.0} m on the runway; notes {:?}", p.mass() / 1000.0, v * KT, vn * 196.85, p.notes);
+        assert!(p.vel.length() < 1.0 && air + roll > 600.0 && air + roll < 1_350.0 && vn > -3.05, "{} {air} {roll} {vn}", p.vel.length());
+        assert!(p.notes.is_empty() && p.dmg.gear.iter().all(|g| *g), "{:?}", p.notes);
+    }
+
+    #[test]
+    fn an_a320_is_protected() {
+        let w = empty_world();
+        let s = A320;
+        let dt = 1.0 / 120.0;
+        let level = |p: &Plane| (p.right().dot(p.pos.normalize()) * 3.0 + p.omega.z * 0.5).clamp(-1.0, 1.0);
+        for notch in [0u8, 4] {
+            let mut p = Plane::spawn(s, 0.6, -2.1, 3000.0, 0.0, 180.0 / KT * (RHO0 / density(3000.0)).sqrt());
+            p.configure(notch, notch > 0, 0.0);
+            let (mut worst, mut slowest, mut stalled): (f64, f64, bool) = (-1.0, 1e9, false);
+            for _ in 0..(90.0 / dt) as usize {
+                let c = Controls { throttle: -1.0, pitch: 1.0, roll: level(&p), ..Default::default() };
+                assert!(p.step(dt, &c, &w).is_none());
+                worst = worst.max(p.alpha - p.stall_alpha());
+                slowest = slowest.min(p.ias());
+                stalled |= p.stalled;
+            }
+            println!("CONF {notch}, full back stick, power off: alpha at most {:.1} deg from the stall's, slowest {:.0} kt (1 g stall {:.0} kt), stalled {stalled}", worst.to_degrees(), slowest * KT, p.stall_ias_at(p.flaps) * KT);
+            assert!(!stalled && worst < 0.035 && p.notes.is_empty(), "{worst}");
+        }
+        let mut p = Plane::spawn(s, 0.6, -2.1, 3000.0, 0.0, 250.0 / KT * (RHO0 / density(3000.0)).sqrt());
+        let mut most: f64 = 0.0;
+        let mut hold = hold_alt(3000.0);
+        for _ in 0..(15.0 / dt) as usize {
+            let c = Controls { roll: 1.0, pitch: (hold(&p) * 4.0).clamp(-1.0, 1.0), throttle_set: Some(0.9), ..Default::default() };
+            assert!(p.step(dt, &c, &w).is_none());
+            most = most.max(bank_deg(&p));
+        }
+        println!("full roll stick: {most:.1} deg at most, {:.1} held", bank_deg(&p));
+        assert!(most < 68.5 && bank_deg(&p) > 63.0, "{most}");
     }
 
     #[test]
