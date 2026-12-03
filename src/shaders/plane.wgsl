@@ -709,7 +709,6 @@ fn relief_dr400(pt: u32, uv: vec2f, L: vec3f, px: f32) -> vec3f {
 // Height (m), seam dirt, rivet coverage, for the surface pattern.
 // constant tables live in constant memory, not copied per pixel.
 const FUSE_STATIONS = array<f32, 8>(-1.98, 0.92, 1.52, 2.12, 2.72, 3.32, 3.92, 4.40);
-const WIN747_BAYS = array<vec4f, 2>(vec4f(5.30, 5.86, 0.30, 0.55), vec4f(5.98, 6.40, 0.36, 0.55));
 const LAPS747 = array<f32, 4>(1.7, 3.6, 5.6, 7.7);
 const CHORDS747 = array<f32, 5>(0.44, 1.36, 2.48, 4.94, 6.06);
 fn relief(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f {
@@ -3609,22 +3608,18 @@ fn sd_rbox(p: vec2f, h: vec2f, r: f32) -> f32 {
   let q = abs(p) - h + vec2f(r);
   return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
-// The flight deck windows; matches b747::window.
+// The flight deck windows; matches b747::window (the outlines are explained there).
+// The windshield in the front view (|x|, y), cut off behind by the post to the
+// No. 2 window; the side windows in the side view (d, y); all less 5 cm corners.
 fn window747(p: vec3f) -> f32 {
   let d = p.z + 31.6;
   if (d < 3.9 || d > 6.7 || p.y < 2.0) { return 1.0; }
-  var best = 1.0;
-  if (d < 5.45) {
-    let ws = array<vec2f, 5>(vec2f(0.13, 3.18), vec2f(1.08, 2.94), vec2f(1.20, 3.05), vec2f(0.84, 3.49), vec2f(0.13, 3.81));
-    best = max(sd_poly(vec2f(abs(p.x), p.y), ws, 5) - 0.06, d - 5.26);
-  }
-  let th = atan2(abs(p.x), p.y - 0.3);
-  for (var i = 0; i < 2; i++) {
-    let v = WIN747_BAYS[i];
-    var q = vec2f(abs(d - (v.x + v.y) * 0.5) - (v.y - v.x) * 0.5, (abs(th - (v.z + v.w) * 0.5) - (v.w - v.z) * 0.5) * 3.4);
-    q += vec2f(0.06);
-    best = min(best, length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - 0.06);
-  }
+  let ws = array<vec2f, 5>(vec2f(0.12, 3.34), vec2f(1.60, 3.34), vec2f(1.30, 3.76), vec2f(0.12, 3.76), vec2f(0.0));
+  let post = (d - 5.22 - 0.59 * (p.y - 3.30)) / sqrt(1.0 + 0.59 * 0.59);
+  var best = max(sd_poly(vec2f(abs(p.x), p.y), ws, 4) - 0.05, post);
+  let q = vec2f(d, p.y);
+  best = min(best, sd_poly(q, array<vec2f, 5>(vec2f(5.399, 3.37), vec2f(5.75, 3.37), vec2f(5.75, 3.76), vec2f(5.629, 3.76), vec2f(0.0)), 4) - 0.05);
+  best = min(best, sd_poly(q, array<vec2f, 5>(vec2f(5.92, 3.30), vec2f(6.31, 3.30), vec2f(6.31, 3.76), vec2f(5.92, 3.76), vec2f(0.0)), 4) - 0.05);
   return best;
 }
 // The gear wells; matches b747::well.
@@ -4309,6 +4304,22 @@ fn door_local747(L: vec3f) -> vec3f {
   return vec3f(best, select(0.0, 1.0, inside));
 }
 
+// The wing-to-body fairing's edge on the fuselage side in (d, y), traced from
+// the side view of D6-58326-1 fig. 2.2.1: its rounded nose 16.9 m back, up
+// over the wing root to 5.3 m above the ground, down onto the wing by 26.5 m;
+// and its aft edge behind the wing root (an estimate) down to the belly at
+// 39.8 m. Distance (m) to the seam; matches b747 `FUSE` and `root_fillet`.
+const FAIR747 = array<vec2f, 10>(vec2f(18.6, -2.95), vec2f(17.5, -2.65), vec2f(16.9, -2.15), vec2f(17.2, -1.55), vec2f(18.2, -0.95), vec2f(19.4, -0.3), vec2f(20.7, 0.25), vec2f(23.2, 0.3), vec2f(25.0, 0.15), vec2f(26.5, -0.05));
+const FAIR747_AFT = array<vec2f, 4>(vec2f(36.0, -1.3), vec2f(38.0, -1.8), vec2f(39.3, -2.4), vec2f(39.8, -2.9));
+fn fairing747(L: vec3f) -> f32 {
+  let q = vec2f(L.z + 31.6, L.y);
+  if (abs(L.x) < 1.5 || q.y > 0.6 || q.x < 16.5 || q.x > 40.2 || (q.x > 26.8 && q.x < 35.7)) { return 1e3; }
+  var d = 1e3;
+  for (var i = 0; i < 9; i++) { d = min(d, seg_d(q, FAIR747[i], FAIR747[i + 1])); }
+  for (var i = 0; i < 3; i++) { d = min(d, seg_d(q, FAIR747_AFT[i], FAIR747_AFT[i + 1])); }
+  return d;
+}
+
 // The finish of the 747's paint, after the livery: each skin panel's paint a
 // shade apart, glazed windows, door seams and their markings, the radome's
 // lightning strips, bare leading edges, walkways, grime and soot.
@@ -4351,11 +4362,25 @@ fn skin747(f0: Fin, pt: u32, L: vec3f, Nl: vec3f, uv: vec2f, wear: f32, px: f32)
       f.rough = mix(f.rough, 0.025, pane);
       f.metal *= 1.0 - afill(ws, px);
     }
+    // The flight deck windows' frames: a bare grey retainer about 4.5 cm wide
+    // round each pane (as photographs show it, unpainted whatever the
+    // livery), sealant where it meets the glass and a seam at its outer edge.
+    if (d > 3.8 && d < 6.8 && L.y > 2.9) {
+      let wf = window747(L);
+      if (wf < 0.07) {
+        let band = afill(wf - 0.045, px);
+        f.c = mix(f.c, vec3f(0.40, 0.41, 0.42), band);
+        f.metal = mix(f.metal, 0.5, band);
+        f.rough = mix(f.rough, 0.4, band);
+        f.c *= 1.0 - 0.6 * aline(wf - 0.046, 0.002, px) - 0.75 * afill(wf - 0.005, px);
+      }
+    }
     // Door gaps, and on each main door its handle flap with a red outline
     // and the OPEN arrow; the cargo doors' latch row.
     if (ax > 1.5) {
       let dd = door747(L);
       f.c *= 1.0 - 0.75 * aline(dd, 0.005, px);
+      f.c *= 1.0 - 0.55 * aline(fairing747(L), 0.004, px);
       let dl = door_local747(L);
       if (dl.z > 0.0) {
         let q = dl.xy - vec2f(0.0, 0.08);
@@ -4831,6 +4856,9 @@ fn relief747(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f {
         let dd = door747(L);
         h -= ga * 2.0 * line(dd, gw * 1.3);
         dirt += line(dd, gw * 3.0);
+        let fd = fairing747(L);
+        h -= ga * 1.5 * line(fd, gw);
+        dirt += line(fd, gw * 2.5);
         // The panes sit a little in from the skin, the edge of the opening bevelled.
         let ws = cabin_win_sd747(L);
         h -= 0.006 * smoothstep(0.004, -0.010, ws) * (1.0 - smoothstep(0.004, 0.012, px));
