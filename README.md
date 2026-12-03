@@ -56,36 +56,6 @@ cargo build --release --locked
 
 The release profile uses thin LTO and incremental builds so a change rebuilds quickly. The published downloads are built with `cargo build --profile dist` (full LTO, one codegen unit, into `target/dist`), which takes much longer and runs a few percent faster.
 
-## Features
-
-- **Aircraft:** Cessna 172RG, Robin DR400, Beechcraft A36 Bonanza, Boeing 747, Airbus A320neo, Airbus A350-900, Lockheed C-130H Hercules, Gulfstream G650, F/A-18, F-4, F-22, Concorde, SR-71, Starship, downloadable [FlightGear aircraft](https://wiki.flightgear.org/FGAddon) (or imported from a FlightGear folder on your computer), and your own aircraft from a JSON file and a glTF model, see [docs/custom-aircraft.md](docs/custom-aircraft.md).
-- **Flight systems:** fuel, mass and balance, electrical failures, clickable cockpits, radio navigation, and autopilot.
-- **Flight planner:** on the globe, pick a departure and arrival airport and their runways (each runway as its pair of ends, the one most into the wind marked), then **Create flight plan**: the planner picks a departure procedure for the runway, the airways and VORs on the way, an arrival, and an approach for the arrival runway, all drawn on the globe with their real fix names and listed in a navigation log (course, distance, altitude and speed constraints). US airports use real SIDs, STARs, approaches and airways from the FAA's public domain CIFP (`assets/mkcifp.py` rebuilds it; for the sim only, not real navigation); elsewhere the route goes VOR to VOR, with generated procedures for every runway. The route string can be edited by hand (`SSTIK DCT ENI J3 FMG`), and fixes can be added on the globe.
-- **SimBrief:** enter your SimBrief username or pilot ID in the planner and **Import latest** loads your last OFP: departure and arrival runways, every navlog fix worldwide with its position, the cruise level, block fuel and payload. **Plan this flight on SimBrief** opens SimBrief's dispatch page with the airports filled in. `--simbrief USER` imports at start.
-- **Autopilot:** a mode control panel along the bottom of the screen (and on the flight menu's **Autopilot** page): the master, then heading, the courses (NAV, APR, GPS), altitude, vertical speed, autothrottle and the sim rate, each a mode button over the value it flies to. A mode lights green while it flies and is outlined while armed; each value has minus and plus (hold to repeat), turns with the wheel (Shift for big steps) and takes what the aircraft is doing on a click. Set a new altitude and it climbs or descends to it. Engaged with a flight plan it follows it in GPS, carries on climbing to the cruise level, and on the approach tunes the ILS and arms APR.
-- **Time acceleration:** while the autopilot flies, the **Rate** on its panel runs the sim at 1×, 2×, 4×, 8× or 16×. The physics keeps its fixed step (more steps run each frame, never longer ones) and the autopilot flies as often in sim time as at 1×, so the aircraft behaves the same at any rate. It drops back to 1× when the autopilot lets go.
-- **Pilot profile:** every flight earns experience (take off, each landing by its grade, time and distance in the air, new airports and types, lessons, checkrides, challenges, missions and jobs), with levels and ranks from Cadet to Legend, 29 achievements and the records you set. The pilot sits at the top right of the main menu; what you earn shows at the top of the screen as you fly. Kept in `profile.json`.
-- **Logbook:** one flight log for everything you fly: every flight from take off until parked, its best landing graded Butter to Very hard with a score, hours by aircraft and the airports visited, on the Pilot screen and in the pause menu. Kept in `logbook.json` (flights kept in `profile.json` by older versions move there once).
-- **Career:** start as a student pilot with $15,000 at a home airport, and work up to airline captain and company owner. Licences take lessons, a checkride marked on the landing, hours, pilot level and reputation; type ratings are bought as training. The job board at the airport you are at offers ten kinds of work (ferry flights, sightseeing tours, aerial photography, skydiving drops, passengers, cargo, air ambulance, executive charters, airline service and air displays) in three tiers, each with its own reputation from Newcomer to Elite. Accept a job, pick the aircraft in the briefing, fly its objectives, and the debrief marks the landing, the timing, passenger comfort, procedures and care of the aircraft out of five stars, which set the pay, the reputation and the experience. Rent or buy aircraft (they wear, and can be repaired or sold), move your base by airline ticket, and hire pilots who fly your aircraft and earn for the company while you are away. Only what is flown in the career counts towards its licences: lessons, checkrides and landing challenges flown from its **Training** page, and the hours of its jobs. Kept in `career.json`.
-- **Activities:** six tutorials, three checkrides (private, instrument, commercial), seventeen landing challenges with their own aircraft, runway, wind and hour (Antwerp, Brussels, Courchevel, Lukla, Saba, St Barth, Maho Beach, Gibraltar, Innsbruck, London City, Madeira, Paro, Queenstown...) scored on the touchdown and the aiming point with the best five kept, and missions. On the main menu and in the pause menu. They are free practice: they earn experience and achievements, but not career licences.
-- **ATC:** a COM radio with the airports' real frequencies (OurAirports), ATIS, clearance delivery, ground, tower, departure and approach in text: clearances, taxi, takeoff and landing clearances, handoffs, CTAF calls at uncontrolled fields, and pilot deviations noted. The **ATC** page of the flight menu; subtitles on screen. With **Talk me through** (**Settings → Sound**) the controllers call you at each stage on their own, from the taxi clearance to "taxi to parking", and tune COM 1 for you.
-- **Checklists:** the normal checklists of each type (after the makers' handbooks), on the flight menu's **Checklist**; items the sim can see tick themselves.
-- **Ground services:** start at a stand, then pushback (pick the way the tail goes), a jet bridge that drives to the door or stairs, fuel, boarding and baggage, on the flight menu's **Ground** page.
-- **Saved flights and replay:** save the flight and load it back later, and watch the last half hour again (pause, speeds, scrubbing) and fly on from any moment: the pause menu's **Flights and replay**.
-- **AI traffic:** game-managed airliners, regionals and light aircraft fly between real airports around you, beside the live traffic. On and off in the ATC page.
-- **Icing:** ice builds on the wings and the windshield in cloud or rain below freezing, over the pitot without its heat, and in a piston engine's carburettor in damp air: pitot heat (`F8`), anti ice (`Home`) and carburettor heat (`F7`).
-- **Seasons:** autumn colours, bare winter trees, the spring's fresh green and dormant grass by latitude and date, beside the snow cover.
-- **Contrails:** jets leave ice trails above about FL250 where the air is colder than the contrail threshold (about −40 °C), short in dry air and spreading into lasting cirrus in moist air, drifting with the wind and lit by the low sun at dawn and dusk. Live traffic up high leaves them too.
-- **Mouse yoke:** `\` turns it on: the pointer becomes a dot and its offset from the centre is the stick, the wheel is the throttle.
-- **Head tracking:** run [OpenTrack](https://github.com/opentrack/opentrack) (TrackIR, webcams, phones) with the output set to *UDP over network*, `127.0.0.1` port `4242`, and the cockpit view turns and leans with your head. `FABLE_OPENTRACK_PORT` picks another port.
-- **World:** real METAR weather, seasonal & live snow cover, satellite/road minimap, live ADS-B traffic, and multiplayer.
-- **Controls:** remappable keyboard, joystick, throttle, pedals, and gamepad. Configure them in **Settings → Controls**.
-- **Arcade mode:** optional boosts, missiles, and in-flight respawns. Enable in **Settings → General** or pass `--arcade`.
-- **AI copilot:** optional MCP integration; see [docs/mcp.md](docs/mcp.md).
-- **Upscaling:** bilinear, AMD FSR 1 and FSR 3.1 built in, and AMD FSR 4.1 downloaded from AMD on request (Windows, Radeon RX 6000 or newer), with a suggestion for your GPU. In **Settings → Graphics → Upscaling**; see [docs/upscaling.md](docs/upscaling.md).
-
-The UI supports English (`en`), French (`fr`), and Korean (`ko`). Settings and key bindings are saved automatically.
-
 ## Default Controls
 
 All bindings can be customized in **Settings → Controls**. In cockpit view, hover over switches, levers, and knobs to click, hold, or scroll them directly with the mouse (or the gamepad's aim dot).
@@ -140,13 +110,6 @@ When using optional Google Maps imagery/3D tiles, prefer setting the `FABLE_GOOG
 - **Linux gamepads not detected:** Ensure your user has read access to `/dev/input/event*` (usually the `input` group) and `libudev` is installed.
 - **Invalid command-line flags:** Run `fablegame --help` to see all supported options.
 - **The game stops while starting from the launcher:** the launcher shows the game's last log lines, and the full log of the last run is in the cache folder as `last-run.log` (Home → Open the last game log).
-
-## Not yet
-
-- **In-flight VFR map:** the full-size interactive map is in PR #107.
-- **Turbulence and winds aloft:** in PRs #83 and #85.
-- **VR:** OpenXR needs the renderer to draw both eyes through the headset's swapchain; not started. Head tracking works through OpenTrack (above).
-- **JSBSim inside the game:** see [docs/jsbsim.md](docs/jsbsim.md).
 
 ## Multiplayer
 
