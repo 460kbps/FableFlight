@@ -2248,6 +2248,44 @@ fn rocket_plume(in: VOut) -> vec4f {
   return vec4f(col * glow * G.sun_dir.w * mix(0.15, 0.012, night), 0.0);
 }
 
+// The heat haze behind an engine with no plume of its own (heathaze.rs, the
+// plume material's layer 4): three quads crossed along the jet and
+// six discs across it. uv.x how far
+// aft (0 at the nozzle, 1 at the end); col.x the jet's radius at the nozzle
+// (m), col.yz where on its cross-section (-1..1). What lies behind wavers as
+// the hot, turbulent jet bends the light passing through it, more the harder
+// the engines run; the eddies stream aft at the jet's pace.
+fn jet_haze(in: VOut) -> vec4f {
+  let dry = dry_power();
+  let r = max(in.col.x, 0.2);
+  let x = in.uv.x;
+  let ndv = abs(dot(normalize(in.N), normalize(in.P)));
+  var k = (0.35 + 0.65 * dry) * smoothstep(0.0, 0.06, x) * (1.0 - smoothstep(0.35, 1.0, x));
+  // (strongest along the jet's axis, gone at the haze's edge; the long quads
+  // and the discs each fade out as they turn edge-on)
+  k *= 1.0 - smoothstep(0.3, 1.0, length(in.col.yz));
+  k *= smoothstep(0.08, 0.45, ndv);
+  if (k < 0.01) { discard; }
+  let t = G.time.x;
+  let L = in.L / r;
+  let flow = t * (2.0 + 4.0 * dry);
+  // Eddies about the jet's radius across riding on ones three times that,
+  // streaming aft and churning as they go: slow and broad enough that the
+  // temporal anti-aliasing follows them instead of averaging them away.
+  let n1 = nz(vec3f(L.x * 0.06, L.y * 0.06, L.z * 0.03 - flow * 0.03));
+  let n2 = nz(vec3f(L.x * 0.18 + 2.3, L.y * 0.18, L.z * 0.09 - flow * 0.09 + t * 0.05));
+  let w = (vec2f(n1.g, n1.b) - 0.5) + (vec2f(n2.r, n2.a) - 0.5) * 1.2;
+  // In proportion to the jet's size on the screen: some pixels close behind
+  // an airliner, nothing from far off.
+  let off = w * k * 1.5 * r / max(length(in.P), 10.0) * vec2f(G.screen.y * G.screen.z, 1.0);
+  let uv = in.clip.xy * G.screen.zw + off;
+  var seen = textureLoad(t_scene, vec2i(in.clip.xy), 0).rgb;
+  let q = vec2i(clamp(uv * G.screen.xy, vec2f(0.0), G.screen.xy - 1.0));
+  if (textureLoad(t_gdepth, q, 0) <= in.clip.z) { seen = textureSampleLevel(t_scene, s_clamp, uv, 0.0).rgb; }
+  let a = sat(k * 1.4);
+  return vec4f(seen * a, a);
+}
+
 // The exhaust plume (material 17, drawn in the transparent pass): shells and
 // discs round each engine's jet that glow by how squarely they are looked
 // through, so the whole reads as a volume. in.mat.w: 0 the heat haze, 1 the
@@ -2255,6 +2293,7 @@ fn rocket_plume(in: VOut) -> vec4f {
 // jet). Dry, the jet only makes the air shimmer; with the afterburners lit
 // it is a flame five metres long with shock diamonds standing in it.
 fn plume(in: VOut) -> vec4f {
+  if (u32(in.mat.w + 0.5) == 4u) { return jet_haze(in); }
   if (kind() == 5u) { return rocket_plume(in); }
   let layer = u32(in.mat.w + 0.5);
   let ab = burner();
