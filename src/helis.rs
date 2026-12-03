@@ -730,9 +730,9 @@ impl Helis {
                 self.places = p;
             }
         }
-        // Someone new, now and then (looked at once a second at most).
+        // Someone new, now and then (looked at every ten seconds while none fits).
         if self.time >= self.next_t && self.list.len() < cap.n && dt > 0.0 {
-            self.next_t = self.time + 1.0;
+            self.next_t = self.time + if self.force.is_some() { 1.0 } else { 10.0 };
             if self.spawn(cam, &cap, env) {
                 self.next_t = self.time + if self.force.is_some() { 1e9 } else { 180.0 + 360.0 * self.rand() as f64 };
             }
