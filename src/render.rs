@@ -1166,6 +1166,8 @@ pub struct Frame<'a> {
     pub bolts: Vec<[f32; 8]>,
     /// adaptive-LOD contrail ribbon nodes and segments (contrails.rs)
     pub contrails: &'a crate::contrails::DrawData,
+    /// smoke and steam plumes, by level of detail (smoke.rs)
+    pub smoke: &'a crate::smoke::DrawData,
     /// COVER_N x COVER_N, row by row: how far the building tile there has faded
     /// in (255 = fully drawn, 0 = none), from the corner tile in
     /// `World::cover_base`. The terrain's city glow gives way to it.
@@ -1359,6 +1361,10 @@ pub struct Renderer {
     bg_contrails: wgpu::BindGroup,
     contrail_nodes: wgpu::Buffer,
     contrail_segs: wgpu::Buffer,
+    /// smoke and steam plumes (smoke.wgsl), drawn with the contrails
+    p_smoke: wgpu::RenderPipeline,
+    bg_smoke: wgpu::BindGroup,
+    smoke_buf: wgpu::Buffer,
     /// loose trees; `p_tree_near` draws the rest short of IMP_DIST (with the
     /// outlines of their crowns cut into clumps), `imp` the ones beyond
     p_tree: wgpu::RenderPipeline,
@@ -3205,6 +3211,36 @@ impl Renderer {
                 (p_trans, p_ms, p_sky, p_gtao, p_ao_blur, p_taa, p_down, p_up, p_final, p_final_taa, p_blit, p_xr_blit, p_particles, p_psim, p_vol, p_dres),
             )
         });
+        // Smoke and steam plumes (smoke.rs): blended over the scene like the contrails.
+        let l_smoke = layout(
+            "smoke",
+            &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<crate::smoke::GpuPlume>() as u64) }, count: None },
+                tex_entry(1, wgpu::TextureViewDimension::D3, false),
+                tex_entry(2, wgpu::TextureViewDimension::D3, false),
+            ],
+        );
+        let p_smoke = {
+            let m_smoke = module("smoke", include_str!("shaders/smoke.wgsl"));
+            let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+            let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("smoke"),
+                layout: Some(&d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&l0), Some(&l_cloud_apply), Some(&l_smoke)], immediate_size: 0 })),
+                vertex: wgpu::VertexState { module: &m_smoke, entry_point: Some("vs_smoke"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &m_smoke,
+                    entry_point: Some("fs_smoke"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState { color: over, alpha: keep }), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         crate::progress::step("shaders-done");
         let obj_gen_rx = {
             let (tx, rx) = crossbeam_channel::bounded(2);
@@ -3299,6 +3335,13 @@ impl Renderer {
             layout: &l_contrails,
             entries: &[buf_res(0, &contrail_nodes, 0), buf_res(1, &contrail_segs, 0)],
         });
+        let smoke_buf = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("smoke plumes"),
+            size: (crate::smoke::MAX_PLUMES * std::mem::size_of::<crate::smoke::GpuPlume>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg_smoke = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("smoke"), layout: &l_smoke, entries: &[buf_res(0, &smoke_buf, 0), tex_res(1, &ap_l), tex_res(2, &ap_t)] });
         // (No paint until the aircraft is known: `set_paint`.)
         let paint = paint_texture(d, &queue, None);
         let paint_ub = d.create_buffer(&wgpu::BufferDescriptor { label: Some("paint"), size: PAINT_UB, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -3578,7 +3621,7 @@ impl Renderer {
             vr_ov_eye: None,
             #[cfg(any(windows, target_os = "linux"))]
             vr_globe_eye: None,
-            p_rain, p_veil, p_bolt, bolt_buf, p_contrails, bg_contrails, contrail_nodes, contrail_segs, p_tree, p_tree_near, imp, p_tree_shadow, p_tree_shadow_fixed, p_card, near_buf, p_inst, p_inst_shadow, inst_buf, fall_buf, tree_lib: None, inst_lib: None,
+            p_rain, p_veil, p_bolt, bolt_buf, p_contrails, bg_contrails, contrail_nodes, contrail_segs, p_smoke, bg_smoke, smoke_buf, p_tree, p_tree_near, imp, p_tree_shadow, p_tree_shadow_fixed, p_card, near_buf, p_inst, p_inst_shadow, inst_buf, fall_buf, tree_lib: None, inst_lib: None,
             p_scenery, p_scenery_shadow, l_scenery, scenery_buf, scenery_lib: None, bg_scenery: None,
             people_buf, people_lib: None, bg_people: None, p_wires, wires_buf,
             gpu_timer: crate::gputime::GpuTimer::new(&device, &queue),
@@ -4943,6 +4986,10 @@ impl Renderer {
             q.write_buffer(&self.contrail_nodes, 0, bytemuck::cast_slice(&f.contrails.nodes[..n_cnode]));
             q.write_buffer(&self.contrail_segs, 0, bytemuck::cast_slice(&f.contrails.segs[..n_cseg]));
         }
+        let n_smoke = f.smoke.plumes.len().min(crate::smoke::MAX_PLUMES);
+        if n_smoke > 0 {
+            q.write_buffer(&self.smoke_buf, 0, bytemuck::cast_slice(&f.smoke.plumes[..n_smoke]));
+        }
         let n_dyn = f.lights.len().min(MAX_DYN_LIGHTS);
         if n_dyn > 0 {
             q.write_buffer(&self.dyn_lights, 0, bytemuck::cast_slice(&f.lights[..n_dyn]));
@@ -6032,6 +6079,23 @@ impl Renderer {
             rp.draw(0..6, 0..n_cseg as u32);
         }
         mark(&mut enc, "contrails");
+        if n_smoke > 0 {
+            let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(&t.hdr, false))], None));
+            rp.set_bind_group(0, &self.bg0, &[]);
+            rp.set_bind_group(1, &t.bg_cloud_apply[cf], &[]);
+            rp.set_bind_group(2, &self.bg_smoke, &[]);
+            rp.set_pipeline(&self.p_smoke);
+            // Each level of detail draws its own number of puffs a plume (smoke.rs `DrawData`).
+            let mut first = 0u32;
+            for (k, n) in f.smoke.groups.iter().enumerate() {
+                let end = (first + n).min(n_smoke as u32);
+                if end > first {
+                    rp.draw(0..6 * crate::smoke::PUFFS / crate::smoke::STRIDES[k], first..end);
+                }
+                first = end;
+            }
+        }
+        mark(&mut enc, "smoke");
         if parts {
             let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(&t.hdr, false))], None));
             rp.set_bind_group(0, &self.bg0, &[]);

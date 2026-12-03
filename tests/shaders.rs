@@ -160,6 +160,7 @@ fn shaders_validate() {
         ("lights", include_str!("../src/shaders/lights.wgsl")),
         ("precip", include_str!("../src/shaders/precip.wgsl")),
         ("contrails", include_str!("../src/shaders/contrails.wgsl")),
+        ("smoke", include_str!("../src/shaders/smoke.wgsl")),
         ("scenery", include_str!("../src/shaders/scenery.wgsl")),
         ("vr_hand", include_str!("../src/shaders/vr_hand.wgsl")),
         ("wires", include_str!("../src/shaders/wires.wgsl")),

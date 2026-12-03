@@ -84,6 +84,9 @@ struct BTile {
     fine_t: f32,
     /// distance scale of its tallest height class (buildings::HCLASS)
     tall: f32,
+    /// the houses' chimneys and the yards where a bonfire may be lit (smoke.rs)
+    chimneys: Vec<crate::buildings::Chimney>,
+    yards: Vec<crate::buildings::Yard>,
 }
 /// How far from the camera a floodlight still lights the ground (m).
 const FLOOD_REACH: f64 = 3000.0;
@@ -371,6 +374,30 @@ impl World {
     /// photorealistic 3D mesh inside its zone (buildings included), our own
     /// terrain everywhere else.
     /// Whether a sphere (camera-relative centre, radius) is in this frame's view.
+    /// The building tiles loaded within `reach` of `cam` that have chimneys
+    /// or yards (smoke.rs), into `out` (cleared first).
+    pub fn smoke_tiles(&self, cam: DVec3, reach: f64, out: &mut Vec<TileId>) {
+        out.clear();
+        for (id, s) in &self.builds {
+            if let BSlot::Ready(b) = s
+                && (!b.chimneys.is_empty() || !b.yards.is_empty())
+                && (b.center - cam).length() < reach + b.radius
+            {
+                out.push(*id);
+            }
+        }
+        // (A steady order, so the tiles are gone through in turn.)
+        out.sort_unstable_by_key(|id| (id.y, id.x));
+    }
+
+    /// A loaded building tile's centre (planet frame), its houses' chimneys and its yards.
+    pub fn tile_smoke(&self, id: TileId) -> Option<(DVec3, &[crate::buildings::Chimney], &[crate::buildings::Yard])> {
+        match self.builds.get(&id) {
+            Some(BSlot::Ready(b)) => Some((b.center, &b.chimneys, &b.yards)),
+            _ => None,
+        }
+    }
+
     pub fn in_view(&self, rel: DVec3, r: f64) -> bool {
         self.frustum.as_ref().map(|f| f.sphere(rel, r)).unwrap_or(true)
     }
@@ -1504,7 +1531,7 @@ impl World {
             let main = bd.cls[0];
             let tall = (0..buildings::HCLASS.len()).find(|&c| main[c] > if c == 0 { 0 } else { main[c - 1] }).map_or(1.0, |c| buildings::HCLASS[c].1);
             let cars = cars::spawn(&bd.net, id.x.wrapping_mul(2246822519) ^ id.y.wrapping_mul(3266489917));
-            self.builds.insert(id, BSlot::Ready(Box::new(BTile { center: bd.center, radius: bd.radius, gpu: Some(gpu), footprints: bd.footprints, last_used: self.frame, net: bd.net, cars, parked: bd.parked, trees: bd.trees, tree_var: bd.tree_var, chunks: bd.chunks, under: bd.under, cells: bd.cells, near_idx: bd.near_idx, ax: bd.ax, ay: bd.ay, shown: 0.0, mid_t: 0.0, fine_t: 0.0, tall })));
+            self.builds.insert(id, BSlot::Ready(Box::new(BTile { center: bd.center, radius: bd.radius, gpu: Some(gpu), footprints: bd.footprints, last_used: self.frame, net: bd.net, cars, parked: bd.parked, trees: bd.trees, tree_var: bd.tree_var, chunks: bd.chunks, under: bd.under, cells: bd.cells, near_idx: bd.near_idx, ax: bd.ax, ay: bd.ay, shown: 0.0, mid_t: 0.0, fine_t: 0.0, tall, chimneys: bd.chimneys, yards: bd.yards })));
         }
         bytes
     }
