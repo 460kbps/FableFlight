@@ -11,9 +11,11 @@
 //! places from the `aeroway` helipads within 350 m (rooftop pads too: the
 //! helicopter sets down on the roof the buildings give it), else, for a
 //! hospital's grounds with no pad mapped, a point toward their edge (made
-//! up); incidents beside the trunk roads and motorways and the country
-//! roads away from the towns (`transportation`, `landuse`); the towns from
-//! the large residential areas. Read on a thread of their own, a tile at a
+//! up; hospital grounds under 2 ha without a pad are left out);
+//! incidents in a field (`landcover` farmland) 30 to 42 m beside a main
+//! road out of the built-up areas (`transportation`, `landuse`), checked
+//! clear of buildings and water 25 m round; the towns from the large
+//! residential areas, the motorways from the roads. Read on a thread of their own, a tile at a
 //! time, as the stadiums are (stadiums.rs).
 //!
 //! How they fly: kinematic, as the airfield life's aircraft (airlife/fly.rs),
@@ -102,15 +104,16 @@ pub struct Hospital {
     pub pad: bool,
 }
 
-/// A point on a main road (radians), its heading (rad from north), and
-/// whether it is a motorway or trunk road, out in the country.
+/// A point on a main road (radians), its heading (rad from north), whether
+/// it is a motorway or trunk road, and which side of it (1 right, -1 left,
+/// 0 neither) a field lies 35 m off, out of the built-up areas.
 #[derive(Clone, Copy, Debug)]
 pub struct RoadPt {
     pub lat: f64,
     pub lon: f64,
     pub hdg: f32,
     pub motorway: bool,
-    pub rural: bool,
+    pub field: i8,
 }
 
 #[derive(Default, Debug)]
@@ -140,7 +143,7 @@ fn centroid(r: &[[f32; 2]]) -> [f32; 2] {
 
 fn read_tile(src: &Sources, id: TileId) -> TileFinds {
     let mut out = TileFinds::default();
-    let Ok(mut layers) = src.vector_layers(id, &["landuse", "poi", "aeroway", "transportation"]) else { return out };
+    let Ok(mut layers) = src.vector_layers(id, &["landuse", "landcover", "poi", "aeroway", "transportation"]) else { return out };
     let ll = |p: [f32; 2], ext: f32| id.lat_lon((p[0] / ext) as f64, (p[1] / ext) as f64);
     let inside = |p: [f32; 2], ext: f32| (0.0..ext).contains(&p[0]) && (0.0..ext).contains(&p[1]);
     let w = id.width_m() as f32;
@@ -172,6 +175,23 @@ fn read_tile(src: &Sources, id: TileId) -> TileFinds {
                     built.push(ring.iter().map(|p| [p[0] * k, p[1] * k]).collect());
                 }
                 _ => {}
+            }
+        }
+    }
+    // Farmland (in units of the tile), for incidents beside the road (not the
+    // grass of parks and verges: trees grow there that the map does not show).
+    let mut fields: Vec<Vec<[f32; 2]>> = Vec::new();
+    if let Some(lc) = layers.remove("landcover") {
+        let ext = lc.extent;
+        let unit = w / ext;
+        for f in lc.features {
+            if f.kind != 3 || f.rings.is_empty() || f.rings[0].len() < 3 {
+                continue;
+            }
+            let class = f.props.get("class").and_then(|v| v.str()).unwrap_or("");
+            let ring = &f.rings[0];
+            if class == "farmland" && crate::mvt::signed_area(ring).abs() * unit * unit > 20_000.0 {
+                fields.push(ring.iter().map(|p| [p[0] / ext, p[1] / ext]).collect());
             }
         }
     }
@@ -225,10 +245,20 @@ fn read_tile(src: &Sources, id: TileId) -> TileFinds {
                         let p = [a[0] + d[0] * t, a[1] + d[1] * t];
                         if inside(p, ext) && out.roads.len() < 48 {
                             let q = [p[0] / ext, p[1] / ext];
+                            // (Right of the way along it, in the tile's units: y runs south.)
+                            let dl = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                            let k = 35.0 / w;
+                            let rt = [-d[1] / dl * k, d[0] / dl * k];
+                            let in_field = |s: f32| {
+                                let x = [q[0] + rt[0] * s, q[1] + rt[1] * s];
+                                fields.iter().any(|r| crate::buildings::point_in_ring(x, r))
+                            };
                             let rural = !built.iter().any(|r| crate::buildings::point_in_ring(q, r));
-                            let (lat, lon) = ll(p, ext);
-                            // (Tile y runs south.)
-                            out.roads.push(RoadPt { lat, lon, hdg: d[0].atan2(-d[1]), motorway, rural });
+                            let field = if !rural { 0 } else if in_field(1.0) { 1 } else if in_field(-1.0) { -1 } else { 0 };
+                            if field != 0 || motorway {
+                                let (lat, lon) = ll(p, ext);
+                                out.roads.push(RoadPt { lat, lon, hdg: d[0].atan2(-d[1]), motorway, field });
+                            }
                         }
                         next += 700.0;
                     }
@@ -443,7 +473,7 @@ impl Heli {
         self.gh_t -= dt;
         if self.gh_t <= 0.0 && matches!(self.phase, Phase::Fly | Phase::Orbit) {
             self.gh_t = 1.5;
-            let ahead = self.p + dirv(self.hdg) * self.v * 10.0;
+            let ahead = self.p + dirv(self.hdg) * (self.v * 10.0).max(80.0);
             let mut g = f32::MIN;
             for q in [self.p, ahead] {
                 let (la, lo) = self.ll(q);
@@ -563,7 +593,8 @@ impl Heli {
                     self.phase = Phase::Settle;
                     self.t = 0.0;
                 }
-                (ang(to), v, slope.min(cruise_h))
+                // (Over the roofs and trees on the way in; the last 80 m down steeply.)
+                (ang(to), v, slope.min(cruise_h).max(if d > 80.0 { self.gh + 30.0 } else { stop.h + 12.0 }))
             }
             (What::Exit, _) => {
                 if d < 500.0 {
@@ -771,23 +802,22 @@ impl Helis {
                 if hs.iter().any(|h| h.pad) {
                     hs.retain(|h| h.pad);
                 }
-                // An incident: beside a road out in the country, or a motorway, 30-45 m off it.
-                let cands: Vec<RoadPt> = self.places.roads.iter().copied().filter(|r| (r.rural || r.motorway) && near_cam(r.lat, r.lon, 1500.0, reach * 0.8)).collect();
+                // An incident: in a field beside a road out in the country, 30-45 m off it.
+                let cands: Vec<RoadPt> = self.places.roads.iter().copied().filter(|r| r.field != 0 && near_cam(r.lat, r.lon, 1500.0, reach * 0.8)).collect();
                 let mut incident = None;
                 for _ in 0..12 {
                     if cands.is_empty() {
                         break;
                     }
                     let r = cands[(self.rand() * cands.len() as f32) as usize % cands.len()];
-                    let side = if self.rand() < 0.5 { 1.0 } else { -1.0 };
-                    let off = (30.0 + 15.0 * self.rand()) as f64 * side;
+                    let off = (30.0 + 12.0 * self.rand()) as f64 * r.field as f64;
                     let (e, n, _) = geo::enu(geo::lla_to_pos(r.lat, r.lon, 0.0));
                     let p = geo::lla_to_pos(r.lat, r.lon, 0.0) + (e * (r.hdg as f64).cos() - n * (r.hdg as f64).sin()) * off;
                     let (la, lo, _) = geo::pos_to_lla(p);
-                    // (Open ground: no building within 20 m.)
+                    // (Open ground: no building or water within 25 m.)
                     let (e2, n2, _) = geo::enu(p);
-                    let open = [e2, -e2, n2, -n2].iter().all(|d| {
-                        let (la2, lo2, _) = geo::pos_to_lla(p + *d * 20.0);
+                    let open = [e2, -e2, n2, -n2, (e2 + n2) * 0.7, (e2 - n2) * 0.7, (n2 - e2) * 0.7, -(e2 + n2) * 0.7].iter().all(|d| {
+                        let (la2, lo2, _) = geo::pos_to_lla(p + *d * 25.0);
                         (env.spot)(la2, lo2).is_some_and(|x| !x.1 && !x.2)
                     });
                     if let Some(x) = land(la, lo, false).filter(|x| open && far_from_player(x.0, 2000.0)) {
@@ -1040,7 +1070,7 @@ mod tests {
             }
         }
         let p = gather(&tiles);
-        println!("{} hospitals ({} pads), {} roads ({} motorway, {} rural), {} towns", p.hospitals.len(), p.hospitals.iter().filter(|h| h.pad).count(), p.roads.len(), p.roads.iter().filter(|r| r.motorway).count(), p.roads.iter().filter(|r| r.rural).count(), p.towns.len());
+        println!("{} hospitals ({} pads), {} roads ({} motorway, {} beside fields), {} towns", p.hospitals.len(), p.hospitals.iter().filter(|h| h.pad).count(), p.roads.len(), p.roads.iter().filter(|r| r.motorway).count(), p.roads.iter().filter(|r| r.field != 0).count(), p.towns.len());
         for h in &p.hospitals {
             println!("  {:.5},{:.5} pad {}", h.lat.to_degrees(), h.lon.to_degrees(), h.pad);
         }
