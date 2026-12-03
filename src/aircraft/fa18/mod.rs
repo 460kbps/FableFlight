@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::io::Read;
 
 pub(crate) mod pit;
+mod hotas;
 
 const KT: f64 = 1.0 / 1.94384;
 
@@ -552,6 +553,11 @@ mod tests {
         // 17.07 m long, 12.31 m across the wingtip missiles, 4.66 m tall on its wheels.
         let (len, span, top) = (h.z * 2.0, h.x * 2.0, c.y + h.y + 1.95);
         println!("{} pieces, length {len:.2} m, span {span:.2} m, height {top:.2} m", m.pieces.len());
+        // The cockpit's size (it is drawn every frame from the seat).
+        let mut c = Builder::default();
+        pit::build(&mut c);
+        let (v, t) = c.pieces.iter().fold((0, 0), |(v, t), p| (v + p.mesh.v.len(), t + p.mesh.i.len() / 3));
+        println!("cockpit: {} pieces, {v} vertices, {t} triangles", c.pieces.len());
         assert!((len - 17.07).abs() < 0.3, "{len}");
         assert!((span - 12.31).abs() < 0.3, "{span}");
         assert!((top - 4.66).abs() < 0.3, "{top}");

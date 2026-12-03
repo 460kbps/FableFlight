@@ -11,6 +11,10 @@ struct VrOv {
   quad_c: vec4f,
   quad_r: vec4f,
   quad_u: vec4f,
+  // This eye's field of view as tangents: left, right, down, up.
+  fov_tan: vec4f,
+  // x: comfort vignette strength (0..1).
+  vig: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> OV: VrOv;
@@ -48,6 +52,18 @@ struct QuadOut {
     discard;
   }
   return c;
+}
+
+// The menu on its own OpenXR layer, under the scene: only the hole it shows
+// through is drawn here. The scene is dimmed by the menu's coverage and its
+// alpha zeroed (blend: colour * (1 - a), alpha 0), so the compositor adds the
+// menu's premultiplied image back exactly; the laser drawn after stays on top.
+@fragment fn fs_hole(in: QuadOut) -> @location(0) vec4f {
+  let a = textureSampleLevel(t_ui, s_ui, in.uv, 0.0).a;
+  if (a <= 0.001) {
+    discard;
+  }
+  return vec4f(0.0, 0.0, 0.0, a);
 }
 
 // ---- 2. Classic VR laser pointer beam (camera-facing ribbon) ---------------
@@ -214,4 +230,30 @@ struct DotOut {
     let alpha = clamp(mix(0.32, 0.88, fresnel) + core * 0.25, 0.0, 0.92) * in.color.a;
     return vec4f(col, alpha);
   }
+}
+
+// ---- 4. Comfort vignette ----------------------------------------------------
+// Darkens the edge of the view while it is turned for you (rolls, outside
+// views), round the eye's own forward direction rather than the image centre.
+
+struct VigOut {
+  @builtin(position) clip: vec4f,
+  @location(0) uv: vec2f,
+};
+
+@vertex fn vs_vig(@builtin(vertex_index) vi: u32) -> VigOut {
+  let p = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
+  return VigOut(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
+}
+
+@fragment fn fs_vig(in: VigOut) -> @location(0) vec4f {
+  let s = clamp(OV.vig.x, 0.0, 1.0);
+  let t = vec2f(mix(OV.fov_tan.x, OV.fov_tan.y, in.uv.x), mix(OV.fov_tan.w, OV.fov_tan.z, in.uv.y));
+  let ang = atan(length(t));
+  let clear = mix(radians(62.0), radians(24.0), s);
+  let a = smoothstep(clear, clear + radians(16.0), ang) * min(s * 1.5, 1.0);
+  if (a <= 0.002) {
+    discard;
+  }
+  return vec4f(0.0, 0.0, 0.0, a);
 }

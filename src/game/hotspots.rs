@@ -203,6 +203,8 @@ impl Game {
             }
             "bat_1" | "bat_2" => if p.pair_on(1, id.ends_with('2') as usize) { "AUTO" } else { "OFF" }.into(),
             "eng_mode" => if p.starter_on || p.cranking { "IGN START" } else { "NORM" }.into(),
+            "ap_disc" => format!("AP {}", on_off(self.ap.on)),
+            "athr_disc" => format!("A/THR {}", on_off(self.ap.at)),
             "nd_range_up" => if p.nd_range == 0 { "ZOOM".into() } else { format!("{:.0} NM", ND_RANGES[p.nd_range.min(7) as usize]) },
             "speedbrake" if self.spec.chute.is_none() => if p.speedbrake > 0.0 { t!("game.extended") } else { t!("game.retracted") }.into(),
             "ap" => on_off(self.ap.on).into(),
@@ -242,6 +244,8 @@ impl Game {
             "nav_next" => self.radios.nav.as_ref().map(|s| format!("{} {}", s.freq_text(), s.label())).unwrap_or_else(|| "OFF".into()),
             "adf_next" => self.radios.adf.as_ref().map(|s| format!("{} {}", s.freq_text(), s.label())).unwrap_or_else(|| "OFF".into()),
             "baro_qnh" => format!("{:.0} hPa", self.radios.setting(self.wx.qnh)),
+            // (The Hornet's MASTER ARM switch.)
+            "master_arm" => if self.weapons.armed { "ARM" } else { "SAFE" }.into(),
             _ => return None,
         })
     }
@@ -444,6 +448,12 @@ impl Game {
             "nd_range_up" => self.plane.nd_range = (self.plane.nd_range + 1).min(7),
             "nd_range_down" => self.plane.nd_range = self.plane.nd_range.saturating_sub(1),
             "bat_2" => self.pair_switch("battery_r"),
+            // A yoke's AP DISC button (the G650's), the A350's sidestick
+            // take-over pushbuttons and the A/THR instinctive disconnect
+            // pushbuttons on its thrust levers: they only ever disconnect
+            // (the guidance panel's or FCU's AP and A/THR engage).
+            "ap_disc" => if self.ap.on { self.ap_disconnect(None) },
+            "athr_disc" => self.ap.at = false,
             // The A350's ENG MODE selector: to IGN START the starter (the
             // sim's one for both engines, latched until they idle); back to
             // NORM before light-off stops the crank.

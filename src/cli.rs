@@ -2,6 +2,35 @@
 
 use crate::*;
 
+/// `--cam-move`: the chase camera's yaw (deg), pitch (rad) and distance
+/// eased from `from` to `to` between `t0` and `t1` (s).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CamMove {
+    pub t0: f64,
+    pub t1: f64,
+    pub from: (f64, f64, f64),
+    pub to: (f64, f64, f64),
+}
+
+impl CamMove {
+    /// The camera at `t`, eased in and out (smoothstep).
+    pub fn at(&self, t: f64) -> (f64, f64, f64) {
+        let x = ((t - self.t0) / (self.t1 - self.t0)).clamp(0.0, 1.0);
+        let s = x * x * (3.0 - 2.0 * x);
+        let l = |a: f64, b: f64| a + (b - a) * s;
+        (l(self.from.0, self.to.0), l(self.from.1, self.to.1), l(self.from.2, self.to.2))
+    }
+}
+
+/// `--cam-fixed`: a camera standing still from `t0` to `t1` (s), placed
+/// `at` metres (ahead along the heading, right, up) from the aircraft at `t0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CamFixed {
+    pub t0: f64,
+    pub t1: f64,
+    pub at: [f64; 3],
+}
+
 /// A scripted mouse event (--click, --wheel), for screenshots and checks:
 /// when, where the mouse goes first, and what it does (0 button up, 1 down,
 /// 100 + n the wheel turned n notches).
@@ -177,6 +206,10 @@ pub(crate) struct Args {
     /// how much of the 3D tiles to stream
     pub(crate) photo_detail: Option<gmaps::Detail>,
     pub(crate) cam: Option<(f64, f64, f64)>,
+    /// for scripted shots and recordings: chase camera moves (`--cam-move`)
+    /// and fixed cameras by the aircraft's path (`--cam-fixed`)
+    pub(crate) cam_moves: Vec<CamMove>,
+    pub(crate) cam_fixed: Vec<CamFixed>,
     /// for scripted screenshots: the mouse at (x, y) window pixels, and the
     /// left button pressed and released at these times (s)
     pub(crate) cursor: Option<(f64, f64)>,
@@ -250,7 +283,7 @@ pub(crate) struct Args {
     pub(crate) mcp_port: u16,
 }
 
-pub(crate) const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--balloons off|low|medium|high] [--balloons-at KM,BEARING[,N[,AGL_M]]] [--balloon-view YAW,PITCH,DIST,HEIGHT] [--turbines off|low|medium|high] [--boats off|low|medium|high] [--boat-view KIND,YAW,PITCH,DIST] [--trains off|low|medium|high] [--train-view KIND,YAW,PITCH,DIST] [--bird-view KIND,YAW,PITCH,DIST] [--airlife off|low|medium|high] [--airlife-view KIND,YAW,PITCH,DIST] [--ramp off|low|medium|high] [--ramp-view KIND,YAW,PITCH,DIST] [--heli-view KIND,YAW,PITCH,DIST] [--details off|low|medium|high] [--detail-view KIND,YAW,PITCH,DIST] [--power-lines off|low|medium|high] [--power-data DIR_OR_URL] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures|logbook[@SECONDS]] [--settings general|graphics|sound|camera|controls|map] [--airport CODE [--runway 28L] [--approach | --stand]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--simbrief USER_OR_ID] [--challenge first|crosswind|night|mountain|rain|short|jumbo|paro] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view | --vr] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--gusts | --no-gusts] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--atc-install] [--framegen-install] [--full-map] [--no-scenery] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
+pub(crate) const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--balloons off|low|medium|high] [--balloons-at KM,BEARING[,N[,AGL_M]]] [--balloon-view YAW,PITCH,DIST,HEIGHT] [--turbines off|low|medium|high] [--boats off|low|medium|high] [--boat-view KIND,YAW,PITCH,DIST] [--trains off|low|medium|high] [--train-view KIND,YAW,PITCH,DIST] [--bird-view KIND,YAW,PITCH,DIST] [--airlife off|low|medium|high] [--airlife-view KIND,YAW,PITCH,DIST] [--ramp off|low|medium|high] [--ramp-view KIND,YAW,PITCH,DIST] [--heli-view KIND,YAW,PITCH,DIST] [--details off|low|medium|high] [--detail-view KIND,YAW,PITCH,DIST] [--power-lines off|low|medium|high] [--power-data DIR_OR_URL] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures|logbook[@SECONDS]] [--settings general|graphics|sound|camera|vr|controls|map] [--airport CODE [--runway 28L] [--approach | --stand]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--simbrief USER_OR_ID] [--challenge first|crosswind|night|mountain|rain|short|jumbo|paro] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view | --vr] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--gusts | --no-gusts] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--atc-install] [--framegen-install] [--full-map] [--no-scenery] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
 
 pub(crate) fn parse_args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
@@ -355,6 +388,8 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         photoreal: None,
         photo_detail: None,
         cam: None,
+        cam_moves: Vec::new(),
+        cam_fixed: Vec::new(),
         start_view: None,
         vr: false,
         fov: None,
@@ -789,6 +824,26 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
                 let p = req_nums(flag, i, 3, 3)?;
                 a.cam = Some((p[0], p[1], p[2]));
             }
+            "--cam-move" => {
+                // t0,t1,yaw0,pitch0,dist0,yaw1,pitch1,dist1: the chase camera
+                // eases from one place to the other (as --cam) between t0 and t1 s
+                let p = req_nums(flag, i, 8, 8)?;
+                if p[1] <= p[0] {
+                    return Err(format!("{flag}: the move must end after it starts"));
+                }
+                a.cam_moves.push(CamMove { t0: p[0], t1: p[1], from: (p[2], p[3], p[4]), to: (p[5], p[6], p[7]) });
+                a.cam_moves.sort_by(|x, y| x.t0.total_cmp(&y.t0));
+            }
+            "--cam-fixed" => {
+                // t0,t1,ahead,right,up: from t0 to t1 s the camera stands still
+                // where the aircraft was at t0 plus these metres (along its
+                // heading, to its right, up) and follows it with its eyes
+                let p = req_nums(flag, i, 5, 5)?;
+                if p[1] <= p[0] {
+                    return Err(format!("{flag}: the shot must end after it starts"));
+                }
+                a.cam_fixed.push(CamFixed { t0: p[0], t1: p[1], at: [p[2], p[3], p[4]] });
+            }
             "--cursor" => {
                 // x,y window pixels: the mouse, for scripted screenshots
                 let p = req_nums(flag, i, 2, 2)?;
@@ -1043,6 +1098,15 @@ mod cli_tests {
         assert!(parse_args_from(&s(&["--unknown-flag"])).is_err());
         assert!(parse_args_from(&s(&["--lang", "zz"])).is_err());
         assert!(parse_args_from(&s(&["--cam", "1,2"])).is_err());
+        let a = parse_args_from(&s(&["--cam-move", "10,20,0,0.2,30,180,0.5,60", "--cam-fixed", "5,9,200,-30,10"])).unwrap();
+        let m = a.cam_moves[0];
+        assert_eq!(m.at(5.0), (0.0, 0.2, 30.0));
+        assert_eq!(m.at(25.0), (180.0, 0.5, 60.0));
+        let mid = m.at(15.0);
+        assert!((mid.0 - 90.0).abs() < 1e-9 && (mid.2 - 45.0).abs() < 1e-9);
+        assert_eq!(a.cam_fixed[0], CamFixed { t0: 5.0, t1: 9.0, at: [200.0, -30.0, 10.0] });
+        assert!(parse_args_from(&s(&["--cam-move", "20,10,0,0,30,0,0,30"])).is_err());
+        assert!(parse_args_from(&s(&["--cam-fixed", "1,2,3"])).is_err());
         assert!(parse_args_from(&s(&["--mcp-port", "0"])).is_err());
     }
 

@@ -253,7 +253,9 @@ impl ApplicationHandler for App {
         // Answer tool calls even when redraws are delayed; screenshots wait for a frame.
         g.pump_mcp();
         g.discord_tick();
-        let flow = self.frame_pacer.control_flow(Instant::now(), g.gfx.fps_cap);
+        // (in VR the headset paces the frames, in `xrWaitFrame`: no desktop limit on top)
+        let cap = if g.r.xr_active() { 0 } else { g.gfx.fps_cap };
+        let flow = self.frame_pacer.control_flow(Instant::now(), cap);
         event_loop.set_control_flow(flow);
         if flow != ControlFlow::Poll {
             return;
@@ -268,7 +270,8 @@ impl App {
         let Some(g) = self.game.as_mut() else { return };
         // The OS can also request redraws before our frame deadline.
         let now = Instant::now();
-        if self.frame_pacer.control_flow(now, g.gfx.fps_cap) != ControlFlow::Poll {
+        let cap = if g.r.xr_active() { 0 } else { g.gfx.fps_cap };
+        if self.frame_pacer.control_flow(now, cap) != ControlFlow::Poll {
             return;
         }
         self.frame_pacer.frame_started(now);

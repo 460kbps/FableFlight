@@ -45,6 +45,13 @@ const MAX_TRAFFIC_DIST: f64 = 145_000.0;
 const TRAFFIC_MERGE_DIST: f64 = 5_500.0;
 /// Maximum distance (m) from camera to draw any contrail segment.
 const MAX_DRAW_DIST: f64 = 200_000.0;
+/// How many straight stretches of trail cast shadows (common.wgsl `contrail_shade`).
+pub const MAX_SHADOWS: usize = 24;
+/// Longest stretch (m) a shadow-casting trail is cut into.
+const SHADOW_STRETCH: f64 = 3_000.0;
+/// How far (m) from the camera a trail's shadow can still matter: the cloud
+/// tops and ground it falls on are seen from within about this.
+const SHADOW_DIST: f64 = 60_000.0;
 
 /// GPU node uploaded to `contrails.wgsl` (64 bytes, 16-byte aligned).
 #[repr(C)]
@@ -233,6 +240,84 @@ pub fn wind_aloft(wx: &Weather, pos: DVec3, alt_m: f64) -> DVec3 {
     let low_mult = (alt_m.max(2.0) / 10.0).powf(1.0 / 7.0).min(2.0);
     let jet = 1.0 + 0.75 * smoothstep(3500.0, 10500.0, alt_m) * (1.0 - 0.35 * smoothstep(12500.0, 19000.0, alt_m));
     dir * (wx.wind * low_mult * jet)
+}
+
+/// The aircraft's trailing vortex pair, which takes the young contrail over:
+/// within a few seconds the engine plumes are wound into the two vortices
+/// (so a 747's four trails close into two), and the pair sinks under its own
+/// induced downwash until it decays (Gerz, Holzäpfel & Darracq 2002;
+/// Holzäpfel 2003, the P2P model). Elliptic loading:
+/// `b0 = π/4 · b`, `Γ0 = M g / (ρ V b0)`, `w0 = Γ0 / (2π b0)`, `T* = b0 / w0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wake {
+    /// Vortex spacing b0 (m).
+    pub b0: f32,
+    /// Initial descent speed w0 (m/s).
+    pub w0: f32,
+    /// Reference time T* = b0 / w0 (s).
+    pub t_star: f32,
+}
+
+impl Wake {
+    pub const NONE: Wake = Wake { b0: 0.0, w0: 0.0, t_star: 1.0 };
+
+    /// From mass (kg), wingspan (m), true airspeed (m/s) and air density (kg/m³).
+    pub fn new(mass: f64, span: f64, speed: f64, rho: f64) -> Wake {
+        if mass <= 0.0 || span <= 0.5 || speed <= 5.0 || rho <= 1e-3 {
+            return Wake::NONE;
+        }
+        let b0 = std::f64::consts::FRAC_PI_4 * span;
+        let gamma = mass * 9.81 / (rho * speed * b0);
+        let w0 = (gamma / (std::f64::consts::TAU * b0)).clamp(0.0, 9.0);
+        if w0 < 0.05 {
+            return Wake::NONE;
+        }
+        Wake { b0: b0 as f32, w0: w0 as f32, t_star: (b0 / w0).clamp(0.8, 90.0) as f32 }
+    }
+
+    /// Share (0..1) of the way from the nozzle to the vortex core a plume has
+    /// been wound in after `age` s: mostly within the first T*/3 or so, the
+    /// vortex roll-up and early vortex phase (747 at cruise: ~8 s, 2 km back).
+    #[inline]
+    pub fn wind_in(&self, age: f32) -> f32 {
+        1.0 - (-age / (0.3 * self.t_star)).exp()
+    }
+
+    /// How far (m) the vortex pair, and the ice it carries, has sunk after
+    /// `age` s: w0 at first, slowing as the vortices decay, about 3.5 b0 in all
+    /// (a heavy at cruise: ~150–200 m over two minutes).
+    #[inline]
+    pub fn sunk(&self, age: f32) -> f32 {
+        if self.w0 <= 0.0 {
+            return 0.0;
+        }
+        let tau = 3.5 * self.b0 / (self.w0 * std::f32::consts::FRAC_PI_2);
+        self.w0 * tau * (age / tau).atan()
+    }
+}
+
+/// Estimated mass (kg) of a traffic size class (airmodels::TYPES): light
+/// single, business jet, regional, narrow-body, wide-body; cruise weights [est].
+fn traffic_mass(sz: usize, quad: bool) -> f64 {
+    match sz {
+        0 => 1_000.0,
+        1 => 18_000.0,
+        2 => 32_000.0,
+        3 => 65_000.0,
+        _ if quad => 330_000.0,
+        _ => 230_000.0,
+    }
+}
+
+/// Lateral offset (m) from an engine `x` (m right of the centreline) to where
+/// its plume ends up wound round its side's vortex: most of the way to the
+/// core, not quite into it, so a 747's inner and outer trails stay two strands.
+#[inline]
+fn wake_pull(x: f64, wake: &Wake) -> f64 {
+    if x.abs() < 0.05 || wake.b0 <= 0.0 {
+        return 0.0;
+    }
+    (x.signum() * 0.5 * wake.b0 as f64 - x) * 0.82
 }
 
 /// Evaluate local atmospheric temperature, upper-tropospheric ice humidity (RHi),
@@ -543,6 +628,21 @@ struct Node {
     s_coord: f32,
     /// Soft fade-in factor near the formation gap behind the nozzle (0..1).
     head_fade: f32,
+    /// Planet-frame offset from where the plume left the engine to its side's
+    /// vortex core, which the plume is wound in toward (see `Wake`).
+    pull: Vec3,
+    /// The emitting aircraft's vortex pair, which carries the young trail down.
+    wake: Wake,
+}
+
+impl Node {
+    /// Where the vortex pair has moved this node's air between ages `a0` and `a1`:
+    /// wound in toward the core, and sunk.
+    #[inline]
+    fn wake_move(&self, a0: f32, a1: f32, up: DVec3) -> DVec3 {
+        let w = &self.wake;
+        self.pull.as_dvec3() * (w.wind_in(a1) - w.wind_in(a0)) as f64 - up * (w.sunk(a1) - w.sunk(a0)) as f64
+    }
 }
 
 impl Node {
@@ -630,6 +730,9 @@ struct ActiveEmitter {
     is_player: bool,
     /// Allow back-projecting an initial trail when a cruising live plane first appears.
     preseed: bool,
+    /// Offset to this plume's vortex core (planet frame), and the vortex pair.
+    pull: DVec3,
+    wake: Wake,
 }
 
 pub struct Contrails {
@@ -698,12 +801,14 @@ impl Contrails {
             let wind = wind_aloft(wx, mid, alt);
             let up = mid.normalize();
             for n in &mut trail.nodes {
+                let a0 = n.age;
                 n.age += dt_f;
                 if trail.dust {
                     // (Dust off a field: carried by the wind near the ground, lifted a little.)
                     n.pos += (wind + up * 0.35) * dt_c;
                     continue;
                 }
+                n.pos += n.wake_move(a0, n.age, up);
                 // Ice crystals in spreading contrail cirrus slowly settle (~0.15..0.45 m/s)
                 // creating realistic virga/fallstreaks sheared by wind.
                 let sink = 0.08 + 0.35 * n.supersat * smoothstep_f32(25.0, 180.0, n.age);
@@ -741,6 +846,9 @@ impl Contrails {
                     let base_pos = plane.model_pos();
                     let fwd = plane.forward();
                     let base_env = atmosphere_at(base_pos, wx, doy, mounts[0].eta, mounts[0].ei_h2o);
+                    let alt = (base_pos.length() - geo::R).max(0.0);
+                    let wake = Wake::new(plane.mass(), plane.spec.b, spd, plane::density(alt));
+                    let right = plane.right();
                     for (idx, m) in mounts.iter().enumerate() {
                         // Seized engine or broken-off wing stops emitting cleanly.
                         let wing_gone = (m.group == G_LWING && m.pos.x.abs() > plane.dmg.wing[0])
@@ -773,6 +881,8 @@ impl Contrails {
                             density0,
                             is_player: true,
                             preseed: false,
+                            pull: right * wake_pull(m.pos.x as f64, &wake),
+                            wake,
                         });
                     }
                 }
@@ -815,6 +925,8 @@ impl Contrails {
                 _ => (1.68, 1.15),
             };
             let gap = (18.0 + spd * 0.075).clamp(18.0, 42.0);
+            let alt = (p.pos.length() - geo::R).max(0.0);
+            let wake = Wake::new(traffic_mass(sz, quad), ty.span as f64, spd, plane::density(alt));
             if dist >= TRAFFIC_MERGE_DIST || sz == 0 {
                 // Distant traffic LOD: single merged composite trail (2–4x fewer segments!).
                 let mult = if quad { 1.55 } else if sz >= 1 { 1.30 } else { 1.0 };
@@ -827,6 +939,8 @@ impl Contrails {
                     density0: (d_base * env.strength * if quad { 1.2 } else { 1.08 }).clamp(0.05, 1.55),
                     is_player: false,
                     preseed: true,
+                    pull: DVec3::ZERO,
+                    wake,
                 });
             } else {
                 // Nearby traffic: distinct engine contrails!
@@ -850,6 +964,8 @@ impl Contrails {
                         density0: (d_base * env.strength).clamp(0.05, 1.45),
                         is_player: false,
                         preseed: true,
+                        pull: right * wake_pull(ex, &wake),
+                        wake,
                     });
                 }
             }
@@ -883,6 +999,8 @@ impl Contrails {
                 _ => (1.68, 1.15),
             };
             let gap = (15.0 + spd * 0.07).clamp(15.0, 38.0);
+            let alt = (pos.length() - geo::R).max(0.0);
+            let wake = Wake::new(traffic_mass(sz, false), TYPES[sz].span as f64, spd, plane::density(alt));
             if dist >= TRAFFIC_MERGE_DIST || sz == 0 {
                 emitters.push(ActiveEmitter {
                     key: TrailKey::Airport(apt_idx, mover_id, 0),
@@ -893,6 +1011,8 @@ impl Contrails {
                     density0: (d_base * env.strength).clamp(0.05, 1.45),
                     is_player: false,
                     preseed: false,
+                    pull: DVec3::ZERO,
+                    wake,
                 });
             } else {
                 let ex = match sz {
@@ -911,6 +1031,8 @@ impl Contrails {
                         density0: (d_base * env.strength).clamp(0.05, 1.4),
                         is_player: false,
                         preseed: false,
+                        pull: right * wake_pull(sx * ex, &wake),
+                        wake,
                     });
                 }
             }
@@ -935,6 +1057,9 @@ impl Contrails {
             }
             let fwd = (r.rot * DVec3::NEG_Z).normalize_or_zero();
             let gap = (16.0 + spd * 0.07).clamp(14.0, 42.0);
+            let alt = (r.pos.length() - geo::R).max(0.0);
+            let wake = Wake::new(spec.mass, spec.b, spd, plane::density(alt));
+            let right = (r.rot * DVec3::X).normalize_or_zero();
             if dist >= TRAFFIC_MERGE_DIST {
                 let r_avg = mounts[0].scale * (1.0 + 0.25 * (mounts.len().min(4) as f32 - 1.0));
                 emitters.push(ActiveEmitter {
@@ -946,6 +1071,8 @@ impl Contrails {
                     density0: (0.85 * env.strength).clamp(0.05, 1.45),
                     is_player: false,
                     preseed: false,
+                    pull: DVec3::ZERO,
+                    wake,
                 });
             } else {
                 for (idx, m) in mounts.iter().enumerate() {
@@ -958,6 +1085,8 @@ impl Contrails {
                         density0: (0.8 * (m.scale / 1.4).sqrt() * env.strength).clamp(0.05, 1.4),
                         is_player: false,
                         preseed: false,
+                        pull: right * wake_pull(m.pos.x as f64, &wake),
+                        wake,
                     });
                 }
             }
@@ -973,7 +1102,7 @@ impl Contrails {
             let (e, n, _) = geo::enu(pos);
             let to = (wx.wind_from + 180.0).to_radians();
             let env = ContrailEnv { temp_k: 293.0, pressure_pa: 101_325.0, rhi: 0.0, rhw: 0.6, t_sac: 0.0, strength: 1.0, supersat: 0.0, life: 9.0, spread_rate: 1.6, wind: (e * to.sin() + n * to.cos()) * wx.wind, shear_dir: Vec3::ZERO, shear_strength: 0.0 };
-            emitters.push(ActiveEmitter { key: TrailKey::Spray(key), pos, vel, env, radius0: 2.2, density0: 0.55, is_player: false, preseed: false });
+            emitters.push(ActiveEmitter { key: TrailKey::Spray(key), pos, vel, env, radius0: 2.2, density0: 0.55, is_player: false, preseed: false, pull: DVec3::ZERO, wake: Wake::NONE });
         }
         // 2f. Combine harvesters' dust (harvest.rs): a low, drifting cloud
         //     off the back of the machine, a lot slower than any aircraft.
@@ -984,7 +1113,7 @@ impl Contrails {
             let (e, n, _) = geo::enu(pos);
             let to = (wx.wind_from + 180.0).to_radians();
             let env = ContrailEnv { temp_k: 293.0, pressure_pa: 101_325.0, rhi: 0.0, rhw: 0.4, t_sac: 0.0, strength: 1.0, supersat: 0.0, life: 28.0, spread_rate: 0.9, wind: (e * to.sin() + n * to.cos()) * wx.wind, shear_dir: Vec3::ZERO, shear_strength: 0.0 };
-            emitters.push(ActiveEmitter { key: TrailKey::Dust(key), pos, vel, env, radius0: 2.4, density0: 0.32, is_player: false, preseed: false });
+            emitters.push(ActiveEmitter { key: TrailKey::Dust(key), pos, vel, env, radius0: 2.4, density0: 0.32, is_player: false, preseed: false, pull: DVec3::ZERO, wake: Wake::NONE });
         }
 
         // 3. Emit nodes for each active emitter (with adaptive distance-based spacing & live pre-seeding).
@@ -1030,6 +1159,8 @@ impl Contrails {
                 supersat: em.env.supersat,
                 s_coord,
                 head_fade,
+                pull: em.pull.as_vec3(),
+                wake: em.wake,
             };
 
             match trail.nodes.len() {
@@ -1072,6 +1203,8 @@ impl Contrails {
                         head.shear_dir = em.env.shear_dir;
                         head.shear_strength = em.env.shear_strength;
                         head.supersat = em.env.supersat;
+                        head.pull = em.pull.as_vec3();
+                        head.wake = em.wake;
                         trail.nodes.push(make_node(em.pos, trail.s_total, 0.0));
                         trail.last_dir = dir;
                     } else {
@@ -1083,6 +1216,8 @@ impl Contrails {
                         head.head_fade = 0.0;
                         head.radius0 = em.radius0;
                         head.density0 = em.density0;
+                        head.pull = em.pull.as_vec3();
+                        head.wake = em.wake;
                     }
                 }
             }
@@ -1104,6 +1239,56 @@ impl Contrails {
             decimate_trail(trail, cam);
             true
         });
+    }
+
+    /// The trails' shadows for `Globals::ctr`: the stretches (up to
+    /// `SHADOW_STRETCH` long) that darken most of what is near the camera,
+    /// each one end (camera-relative) + radius, the other end + its optical
+    /// depth across. Returns how many.
+    pub fn shadow_globals(&self, cam: DVec3, out: &mut [[f32; 4]; 2 * MAX_SHADOWS]) -> usize {
+        let mut all: Vec<(f64, [[f32; 4]; 2])> = Vec::new();
+        for t in self.trails.values() {
+            let n = t.nodes.len();
+            if n < 2 {
+                continue;
+            }
+            let mut i = 0;
+            while i + 1 < n {
+                // Run on from node i until the stretch is long enough.
+                let mut j = i + 1;
+                while j + 1 < n && t.nodes[j].pos.distance(t.nodes[i].pos) < SHADOW_STRETCH {
+                    j += 1;
+                }
+                let (a, b) = (&t.nodes[i], &t.nodes[j]);
+                let len = a.pos.distance(b.pos);
+                let mid = (a.pos + b.pos) * 0.5;
+                let d = mid.distance(cam);
+                // Optical depth across the core: about the drawn density (fresh
+                // trails ~0.3-0.5, spreading ones thinner but wider) [est].
+                let k = (j - i + 1) as f32;
+                let (mut r, mut dens) = (0.0, 0.0);
+                for nd in &t.nodes[i..=j] {
+                    r += nd.current_radius();
+                    dens += nd.current_density();
+                }
+                // (The trail as drawn: its billows reach out to about 1.5 times
+                // the core radius, contrails.wgsl.)
+                let (r, tau) = (1.5 * r / k, (dens / k * 0.3).min(0.6));
+                if tau > 0.02 && len > 1.0 && d < SHADOW_DIST + len {
+                    let score = tau as f64 * len * (r as f64 + 40.0) / (1.0 + d / 12_000.0);
+                    let (ra, rb) = ((a.pos - cam).as_vec3(), (b.pos - cam).as_vec3());
+                    all.push((score, [[ra.x, ra.y, ra.z, r], [rb.x, rb.y, rb.z, tau]]));
+                }
+                i = j;
+            }
+        }
+        all.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let n = all.len().min(MAX_SHADOWS);
+        for (k, (_, s)) in all.into_iter().take(n).enumerate() {
+            out[2 * k] = s[0];
+            out[2 * k + 1] = s[1];
+        }
+        n
     }
 
     /// Pack visible contrail nodes & segments for the GPU (frustum-culled, back-to-front
@@ -1271,7 +1456,9 @@ fn preseed_trail(trail: &mut Trail, em: &ActiveEmitter) {
         let shear_drift = em.env.shear_dir.as_dvec3() * (em.env.shear_strength as f64 * (age64 * 0.006).min(2.5) * age64 * 0.5);
         // Where an air parcel emitted `age` seconds ago is now:
         // emitted at `pos - vel * age`, then carried by wind for `age` seconds!
-        let pos = em.pos - em.vel * age64 + em.env.wind * age64 + shear_drift - up * sink;
+        let pos = em.pos - em.vel * age64 + em.env.wind * age64 + shear_drift - up * sink
+            + em.pull * em.wake.wind_in(age) as f64
+            - up * em.wake.sunk(age) as f64;
         let s_coord = ((max_age - age) as f64 * spd) as f32;
         trail.s_total = trail.s_total.max(s_coord);
         // Smooth tail fade on the oldest pre-seeded node so there is no hard cut-off.
@@ -1289,6 +1476,8 @@ fn preseed_trail(trail: &mut Trail, em: &ActiveEmitter) {
             supersat: em.env.supersat,
             s_coord,
             head_fade,
+            pull: em.pull.as_vec3(),
+            wake: em.wake,
         });
     }
     trail.last_dir = em.vel.normalize_or_zero();
@@ -1474,6 +1663,100 @@ mod tests {
         // adaptive LOD should decimate straight distant sections dramatically!
         assert!(t0.nodes.len() < 160, "expected adaptive LOD decimation, still has {} nodes", t0.nodes.len());
         assert!(t0.nodes.len() >= 10, "should keep smooth nodes, got {}", t0.nodes.len());
+    }
+
+    #[test]
+    fn wake_vortices_close_a_747s_four_trails_into_two_and_sink() {
+        // 747-400 at cruise: ~290 t, 64.4 m span, 250 m/s, 11 km (rho ~0.36).
+        let w = Wake::new(290_000.0, 64.4, 250.0, 0.36);
+        assert!((1.5..3.0).contains(&w.w0), "w0 {}", w.w0);
+        assert!((15.0..35.0).contains(&w.t_star), "T* {}", w.t_star);
+        let total = w.sunk(600.0);
+        assert!((120.0..260.0).contains(&total), "sinks {total} m in all");
+        // A fighter's wake is short-lived: T* of a few seconds.
+        let f = Wake::new(30_000.0, 13.6, 250.0, 0.3);
+        assert!(f.t_star < 4.0 && f.w0 > w.w0, "F-22 {f:?}");
+
+        let mut wx = Weather::new(0.6);
+        wx.wind = 0.0;
+        let mut plane = Plane::spawn(&aircraft::b747::SPEC, 47f64.to_radians(), 2f64.to_radians(), 11_000.0, 0.0, 250.0);
+        plane.throttle = 0.8;
+        plane.fuel_flow = plane.spec.fuel_flow[1] * 0.6;
+        let (_, north, up) = geo::enu(plane.pos);
+        plane.vel = north * 250.0;
+        let alt0 = plane.pos.length();
+        let mut ct = Contrails::new();
+        for _ in 0..400 {
+            plane.pos += plane.vel * 0.1;
+            ct.step(0.1, plane.pos, &wx, 172.0, Some((&plane, true)), &[], &[], &[], &[], &[]);
+        }
+        // The oldest air (40 s): each wing's two trails within a few metres, a
+        // wing's span apart from the other pair, and well below the flight level.
+        let old = |e: u8| ct.trails[&TrailKey::Player(e)].nodes[0].pos;
+        let (right, _) = (plane.right(), up);
+        let xs: Vec<f64> = (0..4).map(|e| old(e).dot(right)).collect();
+        let mut sorted = xs.clone();
+        sorted.sort_by(f64::total_cmp);
+        assert!(sorted[1] - sorted[0] < 5.0 && sorted[3] - sorted[2] < 5.0, "pairs not closed: {xs:?}");
+        assert!(sorted[2] - sorted[1] > 35.0, "the two vortices stay apart: {xs:?}");
+        let drop = alt0 - old(0).length();
+        assert!(drop > 50.0, "trail should have sunk, only {drop:.0} m");
+    }
+
+    /// common.wgsl `contrail_shade`, for the tests.
+    fn shade(segs: &[[f32; 4]], n: usize, p: Vec3, u: Vec3) -> f32 {
+        let mut od = 0.0;
+        for i in 0..n {
+            let (a, b) = (segs[2 * i], segs[2 * i + 1]);
+            let (a3, b3) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
+            let v = b3 - a3;
+            let w0 = p - a3;
+            let (bb, c, d, e) = (u.dot(v), v.dot(v), u.dot(w0), v.dot(w0));
+            let s = (e - bb * d) / (c - bb * bb).max(1e-3);
+            if !(0.0..1.0).contains(&s) {
+                continue;
+            }
+            let t = bb * s - d;
+            if t <= 0.0 {
+                continue;
+            }
+            let dist = (w0 + u * t - v * s).length();
+            let wid = a[3] + t * 0.0047;
+            if dist > 3.0 * wid {
+                continue;
+            }
+            od += b[3] * (a[3] / wid) * (-(dist * dist) / (wid * wid)).exp();
+        }
+        (-od.min(0.7)).exp()
+    }
+
+    #[test]
+    fn trails_cast_a_shadow_down_sun_and_none_beside_it() {
+        let mut wx = Weather::new(0.6);
+        wx.wind = 0.0;
+        let mut plane = Plane::spawn(&aircraft::b747::SPEC, 47f64.to_radians(), 2f64.to_radians(), 11_000.0, 0.0, 250.0);
+        plane.throttle = 0.8;
+        plane.fuel_flow = plane.spec.fuel_flow[1] * 0.6;
+        let (east, north, up) = geo::enu(plane.pos);
+        plane.vel = east * 250.0;
+        let mut ct = Contrails::new();
+        for _ in 0..300 {
+            plane.pos += plane.vel * 0.1;
+            ct.step(0.1, plane.pos, &wx, 172.0, Some((&plane, true)), &[], &[], &[], &[], &[]);
+        }
+        let cam = plane.pos - east * 3000.0;
+        let mut g = [[0.0f32; 4]; 2 * MAX_SHADOWS];
+        let n = ct.shadow_globals(cam, &mut g);
+        assert!(n > 0, "no shadow stretches");
+        // Sun from the south-west, 40° up; a point on the cloud tops 9 km below
+        // the trail, back down the sun's ray from 3 km behind the aircraft.
+        let sun = (up * 40f64.to_radians().sin() + (-(east + north).normalize()) * 40f64.to_radians().cos()).normalize();
+        let on = plane.pos - east * 3000.0 - up * 150.0;
+        let p = on - sun * (9000.0 / 40f64.to_radians().sin());
+        let under = shade(&g, n, (p - cam).as_vec3(), sun.as_vec3());
+        let beside = shade(&g, n, (p + north * 2000.0 - cam).as_vec3(), sun.as_vec3());
+        assert!(under < 0.95, "in the shadow: {under}");
+        assert!(beside > 0.999, "beside it: {beside}");
     }
 
     #[test]

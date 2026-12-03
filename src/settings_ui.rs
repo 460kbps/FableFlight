@@ -28,13 +28,14 @@ pub enum Section {
     Graphics,
     Sound,
     Camera,
+    Vr,
     Controls,
     Map,
     Multiplayer,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [Section::General, Section::Graphics, Section::Sound, Section::Camera, Section::Controls, Section::Map, Section::Multiplayer];
+    pub const ALL: [Section; 8] = [Section::General, Section::Graphics, Section::Sound, Section::Camera, Section::Vr, Section::Controls, Section::Map, Section::Multiplayer];
 
     /// The name the command line goes by (`--settings graphics`, `--pause-menu settings:graphics`).
     pub fn name(self) -> &'static str {
@@ -43,6 +44,7 @@ impl Section {
             Section::Graphics => "graphics",
             Section::Sound => "sound",
             Section::Camera => "camera",
+            Section::Vr => "vr",
             Section::Controls => "controls",
             Section::Map => "map",
             Section::Multiplayer => "multiplayer",
@@ -55,6 +57,7 @@ impl Section {
             Section::Graphics => t!("settings.graphics"),
             Section::Sound => t!("settings.sound"),
             Section::Camera => t!("settings.camera_and_view"),
+            Section::Vr => t!("settings.vr"),
             Section::Controls => t!("settings.controls"),
             Section::Map => t!("settings.map_and_data"),
             Section::Multiplayer => t!("settings.multiplayer"),
@@ -67,6 +70,7 @@ impl Section {
             "graphics" | "gfx" | "video" => Section::Graphics,
             "sound" | "audio" => Section::Sound,
             "camera" | "view" | "cam" => Section::Camera,
+            "vr" | "xr" | "headset" | "openxr" => Section::Vr,
             "controls" | "bindings" | "input" | "keys" => Section::Controls,
             "map" | "data" | "imagery" | "google" => Section::Map,
             "multiplayer" | "mp" | "online" | "network" => Section::Multiplayer,
@@ -120,6 +124,16 @@ impl Section {
                 p.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
                 p.line_segment([pos2(c.x - u * 0.35, r.top() - u * 0.2), pos2(c.x + u * 0.35, r.top() - u * 0.2)], st);
                 p.circle_stroke(r.center(), u * 0.38, st);
+            }
+            // a headset: the visor, its two lenses and the strap
+            Section::Vr => {
+                let r = Rect::from_center_size(c, vec2(s * 1.05, s * 0.58));
+                p.rect_stroke(r, u * 0.28, st, egui::StrokeKind::Middle);
+                for dx in [-0.42, 0.42] {
+                    p.circle_stroke(c + vec2(dx * u, u * 0.02), u * 0.24, st);
+                }
+                p.line_segment([pos2(r.left(), c.y - u * 0.05), pos2(r.left() - u * 0.22, c.y - u * 0.05)], st);
+                p.line_segment([pos2(r.right(), c.y - u * 0.05), pos2(r.right() + u * 0.22, c.y - u * 0.05)], st);
             }
             // a gamepad: its outline, a cross and two buttons
             Section::Controls => {
@@ -428,6 +442,7 @@ impl Game {
             Section::Graphics => self.set_graphics(ui),
             Section::Sound => self.set_sound(ui),
             Section::Camera => self.set_camera(ui, in_flight),
+            Section::Vr => self.set_vr(ui),
             Section::Controls => self.set_controls(ui),
             Section::Map => self.set_map(ui),
             Section::Multiplayer => self.set_multiplayer(ui, in_flight),
@@ -662,72 +677,122 @@ impl Game {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             });
         });
-        card(ui, "Virtual Reality", |ui| {
-            row(ui, "OpenXR Headset Mode", "Stereo rendering and 6DOF cockpit tracking (launch with --vr or enable in the launcher; press Home to recenter)", |ui| {
-                if menu::switch(ui, &mut self.vr.enabled).changed() {
-                    if self.vr.enabled {
-                        self.cam_mode = 1;
-                    }
+    }
+
+    /// Settings › VR: the headset, the hands, comfort and how the image reaches the headset.
+    fn set_vr(&mut self, ui: &mut Ui) {
+        use crate::vr::HandStyle;
+        let live = self.r.xr_active();
+        card(ui, t!("settings.vr_headset"), |ui| {
+            row(ui, t!("settings.vr_mode"), t!("settings.vr_mode_hint"), |ui| {
+                if menu::switch(ui, &mut self.vr.enabled).changed() && self.vr.enabled {
+                    self.cam_mode = 1;
                 }
             });
             if self.vr.enabled || self.r.vr_status().is_some() {
                 let status = self.r.vr_status().unwrap_or_else(|| {
                     if self.vr.runtime_detected {
-                        format!("{} detected — restart with --vr to connect", self.vr.runtime_name)
+                        t!("settings.vr_restart_detected", self.vr.runtime_name).to_string()
                     } else {
-                        "Restart with --vr (or enable VR in the launcher) with WiVRn / SteamVR / Monado running".to_string()
+                        t!("settings.vr_restart").to_string()
                     }
                 });
-                row(ui, "Headset status", &status, |ui| {
+                row(ui, t!("settings.vr_status"), &status, |ui| {
                     ui.horizontal(|ui| {
-                        if self.r.xr_active() && ui.button("Recenter").clicked() {
+                        if live && menu::button(ui, t!("settings.vr_recenter")).clicked() {
                             self.r.recenter_vr();
                         }
-                        if self.vr.seat_offset != glam::Vec3::ZERO && ui.button("Reset Seat").clicked() {
+                        if self.vr.seat_offset != glam::Vec3::ZERO && menu::button(ui, t!("settings.vr_reset_seat")).clicked() {
                             self.reset_vr_seat();
                         }
                     });
                 });
+                let cm = |v: f32, plus: &str, minus: &str| {
+                    let n = v.round() as i32;
+                    if n > 0 { format!("+{n} cm {plus}") } else if n < 0 { format!("{} cm {minus}", -n) } else { "0 cm".into() }
+                };
                 let mut fwd_cm = -self.vr.seat_offset.z * 100.0;
-                row(ui, "Seat Fore / Aft", "Shift your seated VR cockpit position forward toward the panel or back toward the tail", |ui| {
-                    if ui
-                        .add(egui::Slider::new(&mut fwd_cm, -35.0..=35.0).step_by(1.0).custom_formatter(|v, _| {
-                            let n = v.round() as i32;
-                            if n > 0 { format!("+{n} cm fwd") } else if n < 0 { format!("{} cm back", -n) } else { "0 cm".into() }
-                        }))
-                        .changed()
-                    {
+                row(ui, t!("settings.vr_seat_fore_aft"), t!("settings.vr_seat_fore_aft_hint"), |ui| {
+                    if ui.add(egui::Slider::new(&mut fwd_cm, -35.0..=35.0).step_by(1.0).custom_formatter(|v, _| cm(v as f32, t!("settings.vr_fwd"), t!("settings.vr_back")))).changed() {
                         self.vr.seat_offset.z = -fwd_cm / 100.0;
                         self.vr.seat_offset = crate::vr::clamp_seat_offset(self.vr.seat_offset);
                     }
                 });
                 let mut up_cm = self.vr.seat_offset.y * 100.0;
-                row(ui, "Seat Height", "Raise or lower your seated VR eye height inside the cockpit", |ui| {
-                    if ui
-                        .add(egui::Slider::new(&mut up_cm, -25.0..=25.0).step_by(1.0).custom_formatter(|v, _| {
-                            let n = v.round() as i32;
-                            if n > 0 { format!("+{n} cm up") } else if n < 0 { format!("{} cm down", -n) } else { "0 cm".into() }
-                        }))
-                        .changed()
-                    {
+                row(ui, t!("settings.vr_seat_height"), t!("settings.vr_seat_height_hint"), |ui| {
+                    if ui.add(egui::Slider::new(&mut up_cm, -25.0..=25.0).step_by(1.0).custom_formatter(|v, _| cm(v as f32, t!("settings.vr_up"), t!("settings.vr_down")))).changed() {
                         self.vr.seat_offset.y = up_cm / 100.0;
                         self.vr.seat_offset = crate::vr::clamp_seat_offset(self.vr.seat_offset);
                     }
                 });
                 let mut right_cm = self.vr.seat_offset.x * 100.0;
-                row(ui, "Seat Left / Right", "Shift your seated VR position left or right across the cockpit", |ui| {
-                    if ui
-                        .add(egui::Slider::new(&mut right_cm, -25.0..=25.0).step_by(1.0).custom_formatter(|v, _| {
-                            let n = v.round() as i32;
-                            if n > 0 { format!("+{n} cm right") } else if n < 0 { format!("{} cm left", -n) } else { "0 cm".into() }
-                        }))
-                        .changed()
-                    {
+                row(ui, t!("settings.vr_seat_side"), t!("settings.vr_seat_side_hint"), |ui| {
+                    if ui.add(egui::Slider::new(&mut right_cm, -25.0..=25.0).step_by(1.0).custom_formatter(|v, _| cm(v as f32, t!("settings.vr_right"), t!("settings.vr_left")))).changed() {
                         self.vr.seat_offset.x = right_cm / 100.0;
                         self.vr.seat_offset = crate::vr::clamp_seat_offset(self.vr.seat_offset);
                     }
                 });
             }
+            // the rates the headset offers, once a session is running and the runtime can change them
+            let rates = self.r.xr_refresh_rates();
+            row_help(ui, t!("settings.vr_refresh"), t!("settings.vr_refresh_hint"), |ui| {
+                if rates.is_empty() {
+                    ui.label(RichText::new(if live { t!("settings.vr_refresh_runtime") } else { t!("settings.vr_refresh_later") }).font(menu::caption()).color(DIM));
+                    return;
+                }
+                let mut hz = crate::vr::nearest_rate(&rates, self.vr.prefs.refresh_hz).filter(|_| self.vr.prefs.refresh_hz > 0.0).unwrap_or(0.0);
+                menu::segments(ui, |ui| {
+                    menu::seg(ui, &mut hz, 0.0, t!("settings.vr_auto"));
+                    for r in &rates {
+                        menu::seg(ui, &mut hz, *r, &format!("{r:.0} Hz"));
+                    }
+                });
+                self.vr.prefs.refresh_hz = hz;
+            });
+        });
+        card(ui, t!("settings.vr_hands"), |ui| {
+            row(ui, t!("settings.vr_hand_orbs"), t!("settings.vr_hand_orbs_hint"), |ui| {
+                let mut on = self.vr.prefs.hands == HandStyle::Orbs;
+                if menu::switch(ui, &mut on).changed() {
+                    self.vr.prefs.hands = if on { HandStyle::Orbs } else { HandStyle::Hidden };
+                }
+            });
+            row_help(ui, t!("settings.vr_grab"), t!("settings.vr_grab_hint"), |ui| {
+                menu::switch(ui, &mut self.vr.prefs.grab_flight_controls);
+            });
+            row(ui, t!("settings.vr_show_yoke"), t!("settings.vr_show_yoke_hint"), |ui| {
+                menu::switch(ui, &mut self.vr.prefs.show_yoke);
+            });
+            row(ui, t!("settings.vr_haptics"), t!("settings.vr_haptics_hint"), |ui| {
+                ui.add(egui::Slider::new(&mut self.vr.prefs.haptics, 0.0..=1.0).custom_formatter(|v, _| if v <= 0.0 { t!("settings.off").to_string() } else { format!("{:.0}%", v * 100.0) }));
+            });
+        });
+        card(ui, t!("settings.vr_comfort"), |ui| {
+            row_help(ui, t!("settings.vr_shake"), t!("settings.vr_shake_hint"), |ui| {
+                menu::switch(ui, &mut self.vr.prefs.cockpit_shake);
+            });
+            row_help(ui, t!("settings.vr_level"), t!("settings.vr_level_hint"), |ui| {
+                menu::switch(ui, &mut self.vr.prefs.level_outside);
+            });
+            row_help(ui, t!("settings.vr_vignette"), t!("settings.vr_vignette_hint"), |ui| {
+                menu::segments(ui, |ui| {
+                    for (v, label) in [(0u8, t!("settings.off")), (1, t!("settings.vr_low")), (2, t!("settings.vr_medium")), (3, t!("settings.vr_high"))] {
+                        menu::seg(ui, &mut self.vr.prefs.vignette, v, label);
+                    }
+                });
+            });
+            row(ui, t!("settings.vr_auto_pause"), t!("settings.vr_auto_pause_hint"), |ui| {
+                menu::switch(ui, &mut self.vr.prefs.auto_pause);
+            });
+        });
+        card(ui, t!("settings.vr_image"), |ui| {
+            row_help(ui, t!("settings.vr_menu_layer"), t!("settings.vr_menu_layer_hint"), |ui| {
+                menu::switch(ui, &mut self.vr.prefs.menu_layer);
+            });
+            let depth_hint = if live && !self.r.xr_has_depth_layer() { t!("settings.vr_depth_unsupported") } else { t!("settings.vr_depth_hint") };
+            row_help(ui, t!("settings.vr_depth"), depth_hint, |ui| {
+                menu::switch(ui, &mut self.vr.prefs.depth_layer);
+            });
         });
     }
 

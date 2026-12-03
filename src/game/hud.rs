@@ -113,40 +113,79 @@ impl Game {
         let Some(prep) = self.r.aircraft_prep() else { return };
         let screen = ctx.content_rect();
         let w = (screen.width() - 80.0).clamp(160.0, 460.0);
+        // (under the heading tape, when the HUD has it)
+        let top = crate::flightui::shown(ctx, "hud_heading", egui::Order::Background).map_or(screen.top(), |r| r.bottom()) + 40.0;
         egui::Area::new(egui::Id::unique("aircraft prep")).order(egui::Order::Foreground).fixed_pos(screen.min).interactable(false).show(ctx, |ui| {
-            draw_prep(ui.painter(), egui::pos2(screen.center().x, screen.top() + 40.0), w, prep, self.real, 1.0, true);
+            draw_prep(ui.painter(), egui::pos2(screen.center().x, top), w, prep, self.real, 1.0, true);
         });
     }
 
-    /// A quiet pill in the bottom-right while background aircraft shader
-    /// compilation is running (cold driver cache), whenever the larger
-    /// `aircraft_prep_overlay` is not already up.
-    pub(crate) fn shader_compile_badge(&self, ctx: &egui::Context) {
-        if !self.r.compiling_shaders() || self.r.aircraft_prep().is_some() {
+    /// The shaders compiling in the background, if long enough to be worth a
+    /// word (a warm cache gets through them in a blink): the run's progress, or
+    /// while the aircraft waits on them and no run is counted, the aircraft's.
+    pub(crate) fn shader_compile(&self) -> Option<render::ShaderProgress> {
+        self.r.shader_progress().filter(|p| p.secs >= 0.4).or_else(|| {
+            self.r.aircraft_prep().map(|a| render::ShaderProgress { done: a.done, total: a.total, secs: a.secs })
+        })
+    }
+
+    /// A card in the bottom-right while the aircraft shaders compile in the
+    /// background, with their progress and a word on the stutters they cause;
+    /// at the foot of the floating panel in VR. Not when `covered`: the
+    /// loading screen or `aircraft_prep_overlay` already tell of them.
+    pub(crate) fn shader_compile_badge(&self, ctx: &egui::Context, covered: bool) {
+        let Some(prog) = self.shader_compile() else { return };
+        if covered {
             return;
         }
         let screen = ctx.content_rect();
-        let floor = crate::flightui::shown(ctx, "attr", egui::Order::Middle).map_or(screen.bottom() - 16.0, |r| r.top() - 10.0);
-        let label = t!("game.compiling_shaders");
-        let font = egui::FontId::new(12.0, egui::FontFamily::Name(menu::MEDIUM.into()));
-        let pulse = (0.45 + 0.55 * (0.5 + 0.5 * (self.real * 3.2).sin())) as f32;
+        let vr = self.r.xr_active();
+        // (above the data credits, and the start menu's foot row: mainmenu.rs)
+        let mut floor = if vr { screen.bottom() - 24.0 } else { Self::credits_top(ctx).map_or(screen.bottom() - 16.0, |t| t - 10.0) };
+        if self.mode == Mode::Menu {
+            floor = floor.min(screen.bottom() - 60.0);
+        }
         egui::Area::new(egui::Id::unique("shader compile badge")).order(egui::Order::Tooltip).fixed_pos(screen.min).interactable(false).show(ctx, |ui| {
             let p = ui.painter();
-            let g = p.layout_no_wrap(label.to_string(), font, menu::TEXT);
-            let pad_x = 11.0;
-            let pad_y = 6.0;
-            let dot_w = 13.0;
-            let w = g.size().x + dot_w + pad_x * 2.0;
-            let h = g.size().y + pad_y * 2.0;
-            let r = egui::Rect::from_min_size(egui::pos2(screen.right() - 16.0 - w, floor - h), egui::vec2(w, h));
-            p.rect_filled(r, 6.0, menu::PANEL);
-            p.rect_stroke(r, 6.0, egui::Stroke::new(1.0, menu::LINE), egui::StrokeKind::Inside);
-            p.circle_filled(egui::pos2(r.left() + pad_x + 3.5, r.center().y), 3.0, menu::ACCENT.gamma_multiply(pulse));
-            p.galley(egui::pos2(r.left() + pad_x + dot_w, r.center().y - g.size().y * 0.5), g, menu::TEXT);
+            let (size, shapes) = compile_card(p, prog, t!("game.compiling_shaders_note"), self.real);
+            let x = if vr { screen.center().x - size.x * 0.5 } else { screen.right() - 16.0 - size.x };
+            let at = egui::vec2(x, floor - size.y);
+            p.extend(shapes.into_iter().map(|mut s| {
+                s.translate(at);
+                s
+            }));
         });
+        ctx.request_repaint();
     }
 
-    pub(crate) fn ui(&mut self, agl: f64, cam: DVec3) -> ((Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32), vr::VrGlobeLabels) {
+    /// The compile card in VR when no floating panel is up (in flight, the 2D
+    /// interface is not shown in the headset): fixed to the head, a little
+    /// below the line of sight, so it is seen wherever the pilot looks. While
+    /// the aircraft waits on its shaders, it says why it is not there.
+    pub(super) fn vr_shader_card(&self, ctx: &egui::Context, base: Option<vr::XrViewBase>) -> Option<(Vec3, Vec3, Vec3, f32, Vec<egui::Shape>)> {
+        if !self.r.xr_active() || self.vr_menu_kind().is_some() {
+            return None;
+        }
+        let prog = self.shader_compile()?;
+        let base = base?;
+        let (head, rot) = self.r.xr_head_pose()?;
+        let note = if self.r.aircraft_prep().is_some() { t!("game.aircraft_shaders_note") } else { t!("game.compiling_shaders_note") };
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let (size, shapes) = compile_card(&painter, prog, note, self.real);
+        let (rel, right, up, scale) = vr::head_card_basis(base, head, rot);
+        // (the card centred on its anchor)
+        let half = egui::vec2(-size.x * 0.5, -size.y * 0.5);
+        let shapes = shapes
+            .into_iter()
+            .map(|mut s| {
+                s.translate(half);
+                s
+            })
+            .collect();
+        Some((rel, right, up, scale, shapes))
+    }
+
+    pub(crate) fn ui(&mut self, agl: f64, cam: DVec3, xr_base: Option<vr::XrViewBase>) -> ((Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32), vr::VrGlobeLabels) {
         let raw = self.egui_input();
         let mut vr_raw_labels = Vec::new();
         let (lat, lon, alt) = geo::pos_to_lla(self.plane.pos);
@@ -176,7 +215,9 @@ impl Game {
             let ctx = &root.ctx().clone();
             self.pad_pass(ctx);
             self.toasts_ui(ctx);
-            self.shader_compile_badge(ctx);
+            // (the loading screen and the aircraft's own panel tell of its
+            // shaders, but not over the pause menu)
+            self.shader_compile_badge(ctx, !self.pause_open && self.r.aircraft_prep().is_some());
             use egui::{Align2, Color32, FontId, RichText};
             let pad = padui::active();
             let white = Color32::from_rgba_unmultiplied(255, 255, 255, 235);
@@ -220,7 +261,10 @@ impl Game {
                 }
             }
             self.hotspot_overlay(ctx);
-            self.atc_subtitles(ctx);
+            // (clean pictures: none in scripted shots and recordings without the HUD)
+            if self.show_hud || (self.shots.is_empty() && self.record.is_none()) {
+                self.atc_subtitles(ctx);
+            }
             if self.replay.is_some() {
                 self.replay_bar(ctx);
             }
@@ -547,6 +591,7 @@ impl Game {
             }
             padui::focus_ring(ctx, menu::ACCENT);
             vr_raw_labels = self.vr_cockpit_labels(ctx, cam);
+            vr_raw_labels.extend(self.vr_shader_card(ctx, xr_base));
             self.vr_ui_finish(ctx);
         });
         self.egui_state.handle_platform_output(&self.window, out.platform_output);

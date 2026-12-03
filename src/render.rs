@@ -291,6 +291,12 @@ pub struct Globals {
     /// ploughing done pass by pass (harvest.rs `globals`, terrain.wgsl
     /// `harvest_slot`): three rows a slot
     pub harvest: [[f32; 4]; 3 * crate::harvest::SLOTS],
+    /// contrails' shadows (contrails.rs `Contrails::shadow_globals`, common.wgsl
+    /// `contrail_shade`), two each: one end (camera-relative) + radius (m); the
+    /// other end + optical depth across the trail
+    pub ctr: [[f32; 4]; 2 * crate::contrails::MAX_SHADOWS],
+    /// x how many of them
+    pub ctr_n: [f32; 4],
 }
 
 /// vec4s of Globals.gust (common.wgsl GUST_*)
@@ -962,6 +968,71 @@ static FAST_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 /// being built and the generic set have (for `Renderer::aircraft_prep`).
 static FAST_STEPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static GEN_STEPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Aircraft pipelines queued on the compile threads and not built yet, and how
+/// many of the current run of them are (`Renderer::shader_progress`). A run
+/// lasts from the first queued while none were left until none are.
+static COMPILE_LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static COMPILE_DONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// When the current run first took `BIG_COMPILE` (None until it does, so a set
+/// still waiting its turn, as the generic one on the start screen, shows nothing).
+static COMPILE_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The background aircraft shader compiles: how far the current run is.
+#[derive(Clone, Copy, Debug)]
+pub struct ShaderProgress {
+    pub done: u32,
+    pub total: u32,
+    pub secs: f64,
+}
+
+/// `FABLE_SLOW_SHADERS=<seconds>`: each aircraft pipeline takes that much
+/// longer, to see the compile indicators without a cold driver cache.
+pub fn slow_shaders() -> Option<f64> {
+    static SLOW: std::sync::LazyLock<Option<f64>> = std::sync::LazyLock::new(|| std::env::var("FABLE_SLOW_SHADERS").ok().and_then(|v| v.parse().ok()).filter(|s: &f64| *s > 0.0));
+    *SLOW
+}
+
+/// `n` pipelines queued on a compile thread, counted down as each is built.
+/// Dropped early (a thread that gives up or panics), the rest leave the count.
+struct CompileJob(u32);
+
+impl CompileJob {
+    fn queue(n: u32) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        if COMPILE_LEFT.fetch_add(n, SeqCst) == 0 {
+            COMPILE_DONE.store(0, SeqCst);
+        }
+        CompileJob(n)
+    }
+    /// Called holding `BIG_COMPILE`: the run is compiling from now on.
+    fn begin(&self) {
+        COMPILE_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(std::time::Instant::now);
+    }
+    /// One pipeline built (held `slow_shaders` longer first).
+    fn step(&mut self) {
+        if let Some(s) = slow_shaders() {
+            std::thread::sleep(std::time::Duration::from_secs_f64(s));
+        }
+        if self.0 > 0 {
+            self.0 -= 1;
+            COMPILE_DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Self::leave(1);
+        }
+    }
+    fn leave(n: u32) {
+        if COMPILE_LEFT.fetch_sub(n, std::sync::atomic::Ordering::SeqCst) == n {
+            *COMPILE_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+}
+
+impl Drop for CompileJob {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            Self::leave(self.0);
+        }
+    }
+}
 
 /// The aircraft not drawn yet, its shaders still being compiled: of the
 /// `total` pipelines it needs, `done`, and since when it has waited.
@@ -1002,21 +1073,26 @@ pub enum ObjGenMsg {
 const A_PART: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2, 4 => Float32x4];
 
 /// The generic `obj` (cut) and `solid` pipelines: what draws the aircraft.
-fn obj_generic_draw(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+fn obj_generic_draw(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, job: &mut CompileJob) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let vb = [Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &A_PART })];
     let geom = |label: &str, mode: u8| geom_pipeline(d, l0, l_casc, label, Some(l_obj), m, &vb, mode);
     use std::sync::atomic::Ordering::Relaxed;
     let obj = geom("obj", 0);
+    job.step();
     GEN_STEPS.store(1, Relaxed);
     let solid = geom("obj solid", 5);
+    job.step();
     GEN_STEPS.store(2, Relaxed);
     (obj, solid)
 }
 
-fn obj_generic_rest(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, l_glass: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule) -> ObjRest {
+fn obj_generic_rest(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::BindGroupLayout, l_casc: &wgpu::BindGroupLayout, l_glass: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, job: &mut CompileJob) -> ObjRest {
     let vb = [Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &A_PART })];
     let geom = |label: &str, mode: u8| geom_pipeline(d, l0, l_casc, label, Some(l_obj), m, &vb, mode);
-    let (shadow, shadow_solid) = (geom("obj shadow", 4), geom("obj shadow solid", 1));
+    let shadow = geom("obj shadow", 4);
+    job.step();
+    let shadow_solid = geom("obj shadow solid", 1);
+    job.step();
     let p_glass = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("glass"),
         layout: Some(&d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(l0), Some(l_obj), Some(l_glass)], immediate_size: 0 })),
@@ -1040,6 +1116,7 @@ fn obj_generic_rest(d: &wgpu::Device, l0: &wgpu::BindGroupLayout, l_obj: &wgpu::
         multiview_mask: None,
         cache: None,
     });
+    job.step();
     ObjRest { shadow, shadow_solid, glass: p_glass }
 }
 
@@ -1206,6 +1283,8 @@ pub struct Frame<'a> {
     pub vr_overlay: crate::vr::VrOverlay,
     /// 3D-anchored globe labels/markers projected per VR eye before the floating UI panel
     pub vr_globe: crate::vr::VrGlobeLabels,
+    /// comfort vignette strength this frame (Settings › VR)
+    pub vr_vignette: f32,
 }
 
 #[repr(C)]
@@ -1216,6 +1295,106 @@ struct VrOvUniform {
     quad_c: [f32; 4],
     quad_r: [f32; 4],
     quad_u: [f32; 4],
+    /// this eye's field of view as tangents: left, right, down, up
+    fov_tan: [f32; 4],
+    /// x: comfort vignette strength
+    vig: [f32; 4],
+}
+
+/// What VR draws besides the eyes' scene: the menu on its own OpenXR layer,
+/// the depth layer and the comfort vignette (Settings › VR).
+struct VrExtras {
+    /// the menu panel cutting its hole in the scene, when the menu is on its own layer
+    p_ui_hole: wgpu::RenderPipeline,
+    p_vignette: wgpu::RenderPipeline,
+    /// the headset blit that keeps alpha (for the scene and the menu layer)
+    p_xr_blit_a: Option<wgpu::RenderPipeline>,
+    /// the scene's depth into the depth layer
+    p_xr_depth: Option<wgpu::RenderPipeline>,
+    /// Settings › VR: menus on their own layer
+    menu_layer: bool,
+    /// this frame's menu is on its own layer
+    layer_now: bool,
+    /// this frame's vignette strength, and the eye being drawn's field of view (tangents)
+    vignette: f32,
+    fov_tan: [f32; 4],
+}
+
+impl VrExtras {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        d: &wgpu::Device,
+        post_layout: &wgpu::PipelineLayout,
+        m_post: &wgpu::ShaderModule,
+        ui_layout: &wgpu::PipelineLayout,
+        m_ui: &wgpu::ShaderModule,
+        ui_fmt: wgpu::TextureFormat,
+        xr_fmt: Option<wgpu::TextureFormat>,
+    ) -> Self {
+        let ui_pipe = |label: &str, vs: &str, fs: &str, blend: wgpu::BlendState| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(ui_layout),
+                vertex: wgpu::VertexState { module: m_ui, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: m_ui,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: ui_fmt, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // the hole: colour * (1 - menu alpha), alpha 0
+        let hole = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
+        };
+        let p_ui_hole = ui_pipe("vr ui hole", "vs_quad", "fs_hole", hole);
+        let p_vignette = ui_pipe("vr vignette", "vs_vig", "fs_vig", wgpu::BlendState::ALPHA_BLENDING);
+        let p_xr_blit_a = xr_fmt.map(|f| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("xr blit alpha"),
+                layout: Some(post_layout),
+                vertex: wgpu::VertexState { module: m_post, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: m_post,
+                    entry_point: Some(if f.is_srgb() { "fs_blit_srgb_a" } else { "fs_blit_a" }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: f, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let p_xr_depth = xr_fmt.map(|_| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("xr depth"),
+                layout: Some(post_layout),
+                vertex: wgpu::VertexState { module: m_post, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: m_post, entry_point: Some("fs_xr_depth"), compilation_options: Default::default(), targets: &[] }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        Self { p_ui_hole, p_vignette, p_xr_blit_a, p_xr_depth, menu_layer: true, layer_now: false, vignette: 0.0, fov_tan: [-1.0, 1.0, -1.0, 1.0] }
+    }
 }
 
 struct Targets {
@@ -1367,6 +1546,7 @@ pub struct Renderer {
     vr_ui_view: wgpu::TextureView,
     bg_vr_ui: wgpu::BindGroup,
     vr_ui_size: [u32; 2],
+    vrx: VrExtras,
     #[cfg(any(windows, target_os = "linux"))]
     vr_ov_eye: Option<([[f32; 4]; 4], [f32; 4])>,
     #[cfg(any(windows, target_os = "linux"))]
@@ -2434,7 +2614,7 @@ impl Renderer {
         let module = |name: &str, src: &str| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(format!("{common}\n{src}").into()) });
         let facade = include_str!("shaders/facade.wgsl");
         let sky = include_str!("shaders/sky.wgsl");
-        let obj_src = format!("{}\n{}\n{}\n{}\n{}\n{}", include_str!("shaders/plane.wgsl"), crate::aircraft::b747::deck::strings_wgsl(), include_str!("shaders/deck747.wgsl"), include_str!("shaders/pit18.wgsl"), include_str!("shaders/deck650.wgsl"), include_str!("shaders/deck350.wgsl"));
+        let obj_src = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}", include_str!("shaders/plane.wgsl"), crate::aircraft::b747::deck::strings_wgsl(), include_str!("shaders/deck747.wgsl"), include_str!("shaders/pit18.wgsl"), include_str!("shaders/deck650.wgsl"), include_str!("shaders/deck350.wgsl"), include_str!("shaders/skin320.wgsl"));
         // Compile shader modules in parallel across threads so startup does not block on one core.
         let (m_obj, (m_lut, m_atmlut, m_terrain, m_photo, m_build), (m_comp, m_cloud, m_post, m_psim, m_pdraw), (m_road, m_field, m_lights, m_tree, m_inst), (m_vol, m_ao, m_taa, m_precip, m_contrails, m_dres)) = std::thread::scope(|s| {
             let t_obj = s.spawn(|| module("plane", &obj_src));
@@ -3059,7 +3239,7 @@ impl Renderer {
                     primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
                     depth_stencil: None,
                     multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState { module: &m_terrain, entry_point: Some("fs_cover"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: PHOTO_MASK_FMT, blend: None, write_mask: wgpu::ColorWrites::RED })] }),
+                    fragment: Some(wgpu::FragmentState { module: &m_terrain, entry_point: Some("fs_cover"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: PHOTO_MASK_FMT, blend: None, write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::BLUE })] }),
                     multiview_mask: None,
                     cache: None,
                 });
@@ -3265,6 +3445,8 @@ impl Renderer {
         let obj_gen_rx = {
             let (tx, rx) = crossbeam_channel::bounded(2);
             let (d, l0, l_obj, l_casc, l_glass, m) = (d.clone(), l0.clone(), l_obj.clone(), l_casc.clone(), l_glass.clone(), m_obj.clone());
+            // (the two that draw the aircraft, then its shadows and glass)
+            let mut job = CompileJob::queue(5);
             // (a roomy stack, as for `want_obj_kind`)
             let spawned = std::thread::Builder::new().name("obj pipelines".into()).stack_size(16 << 20).spawn(move || {
                 // After the kind flown has its own set (it draws the aircraft),
@@ -3277,7 +3459,8 @@ impl Renderer {
                 let t = std::time::Instant::now();
                 let draw = {
                     let _big = BIG_COMPILE.lock().unwrap_or_else(|e| e.into_inner());
-                    obj_generic_draw(&d, &l0, &l_obj, &l_casc, &m)
+                    job.begin();
+                    obj_generic_draw(&d, &l0, &l_obj, &l_casc, &m, &mut job)
                 };
                 log::info!("aircraft draw pipelines ready in {:.1} s", t.elapsed().as_secs_f64());
                 if tx.send(ObjGenMsg::Draw(draw.0, draw.1)).is_err() {
@@ -3290,7 +3473,8 @@ impl Renderer {
                 }
                 let rest = {
                     let _big = BIG_COMPILE.lock().unwrap_or_else(|e| e.into_inner());
-                    obj_generic_rest(&d, &l0, &l_obj, &l_casc, &l_glass, &m)
+                    job.begin();
+                    obj_generic_rest(&d, &l0, &l_obj, &l_casc, &l_glass, &m, &mut job)
                 };
                 log::info!("aircraft pipelines ready in {:.1} s", t.elapsed().as_secs_f64());
                 let _ = tx.send(ObjGenMsg::Rest(rest));
@@ -3632,11 +3816,16 @@ impl Renderer {
         });
         let vr_ui_size = [config.width.max(1), config.height.max(1)];
         let (vr_ui_tex, vr_ui_view, bg_vr_ui) = Self::make_vr_ui_target(d, ui_fmt, vr_ui_size[0], vr_ui_size[1], &l_vr_ui, &vr_ov_ub, &s_vr_ui);
+        #[cfg(any(windows, target_os = "linux"))]
+        let xr_fmt = xr.as_ref().map(|x| x.format());
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let xr_fmt: Option<wgpu::TextureFormat> = None;
+        let vrx = VrExtras::new(d, &pl(&l_post), &m_post, &pl_vr_ui, &m_vr_ui, ui_fmt, xr_fmt);
 
         Ok(Self {
             ground_mats,
             casc_ub, bg_casc, bg_tileu, l_dres, l_ao, p_gtao, p_ao_blur, p_dres, p_road, p_field, p_lights, dyn_lights, p_vr_hand, vr_orb_vbuf, vr_orb_ibuf, vr_orb_nidx, vr_orb_inst,
-            l_vr_ui, s_vr_ui, p_vr_ui_quad, p_vr_beam, p_vr_dot, vr_ov_ub, vr_beam_inst, vr_dot_inst, vr_ui_tex, vr_ui_view, bg_vr_ui, vr_ui_size,
+            l_vr_ui, s_vr_ui, p_vr_ui_quad, p_vr_beam, p_vr_dot, vr_ov_ub, vr_beam_inst, vr_dot_inst, vr_ui_tex, vr_ui_view, bg_vr_ui, vr_ui_size, vrx,
             #[cfg(any(windows, target_os = "linux"))]
             vr_ov_eye: None,
             #[cfg(any(windows, target_os = "linux"))]
@@ -3678,6 +3867,67 @@ impl Renderer {
     pub fn xr_active(&self) -> bool {
         #[cfg(any(windows, target_os = "linux"))]
         { self.xr.as_ref().is_some_and(|x| !x.is_exiting()) }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { false }
+    }
+
+    /// Waits for the headset's next frame (see `OpenXrRuntime::wait`): the
+    /// seconds to step the simulation by so it matches the headset's display
+    /// times, or `None` without a running VR session.
+    pub fn xr_wait(&mut self) -> Option<f64> {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let xr = self.xr.as_mut()?;
+            match xr.wait() {
+                Ok(dt) => dt,
+                Err(e) => {
+                    log::error!("OpenXR frame wait failed: {e}");
+                    self.xr_error = Some(e.to_string());
+                    None
+                }
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { None }
+    }
+
+    /// Settings › VR, as far as drawing and the headset go.
+    pub fn set_vr_prefs(&mut self, p: &crate::vr::VrPrefs) {
+        self.vrx.menu_layer = p.menu_layer;
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(xr) = self.xr.as_mut() {
+            xr.set_prefs(p.depth_layer, p.refresh_hz, p.haptics);
+        }
+    }
+
+    /// The refresh rates the headset can be set to (empty: the runtime decides).
+    pub fn xr_refresh_rates(&self) -> Vec<f32> {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().map(|x| x.refresh_rates().to_vec()).unwrap_or_default() }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { Vec::new() }
+    }
+
+    /// The headset's frame time in seconds, while a VR session runs.
+    pub fn xr_period(&self) -> Option<f64> {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().and_then(|x| x.period()) }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { None }
+    }
+
+    /// Whether the runtime takes each eye's depth.
+    pub fn xr_has_depth_layer(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().is_some_and(|x| x.has_depth_layer()) }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        { false }
+    }
+
+    /// The headset is worn and no system menu covers the game.
+    pub fn xr_focused(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        { self.xr.as_ref().is_some_and(|x| x.focused()) }
         #[cfg(not(any(windows, target_os = "linux")))]
         { false }
     }
@@ -4393,17 +4643,23 @@ impl Renderer {
         use std::sync::atomic::Ordering::Relaxed;
         let _ = FAST_STATE.compare_exchange(0, 1, Relaxed, Relaxed);
         FAST_STEPS.store(0, Relaxed);
+        // (cut, solid and the prepass; a failed spawn drops it, uncounting them)
+        let mut job = CompileJob::queue(3);
         let spawned = std::thread::Builder::new().name("obj shader".into()).stack_size(16 << 20).spawn(move || {
             let t = std::time::Instant::now();
             let f = {
                 let _big = BIG_COMPILE.lock().unwrap_or_else(|e| e.into_inner());
+                job.begin();
                 let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("plane fast"), source: wgpu::ShaderSource::Wgsl(specialise(&src, kind).into()) });
                 let cut = obj_pipeline(&d, &pl, &m, ObjPass::Cut);
+                job.step();
                 FAST_STEPS.store(1, Relaxed);
                 let solid = obj_pipeline(&d, &pl, &m, ObjPass::Solid);
+                job.step();
                 FAST_STEPS.store(2, Relaxed);
                 // (a trivial fragment shader: quick next to the two above)
                 let pre = obj_pipeline(&d, &pl, &m, ObjPass::Pre);
+                job.step();
                 ObjFast { kind, cut, solid, pre }
             };
             FAST_STATE.store(2, Relaxed);
@@ -4436,10 +4692,18 @@ impl Renderer {
     pub fn aircraft_prep(&self) -> Option<AircraftPrep> {
         self.obj_wait.map(|w| w.1)
     }
-    /// True while a background thread is actively compiling aircraft shaders
-    /// (holding `BIG_COMPILE`). Used to show a subtle indicator on cold caches.
-    pub fn compiling_shaders(&self) -> bool {
-        matches!(BIG_COMPILE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    /// The aircraft shaders being compiled in the background (cold driver
+    /// cache: they can stall frames meanwhile), from when the first takes the
+    /// compile lock until every one queued is built. None otherwise.
+    pub fn shader_progress(&self) -> Option<ShaderProgress> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let since = (*COMPILE_SINCE.lock().unwrap_or_else(|e| e.into_inner()))?;
+        let left = COMPILE_LEFT.load(SeqCst);
+        if left == 0 {
+            return None;
+        }
+        let done = COMPILE_DONE.load(SeqCst);
+        Some(ShaderProgress { done, total: done + left, secs: since.elapsed().as_secs_f64() })
     }
     /// Which glass objects are on screen, and the pixels the copy of the scene
     /// behind them needs (x0, y0, x1, y1). The whole frame when a window wraps
@@ -4558,7 +4822,9 @@ impl Renderer {
                 let mut ui = f.egui.take();
                 let vr_globe = std::mem::take(&mut f.vr_globe);
                 let mut drew_vr = false;
+                self.vrx.layer_now = false;
                 if xr_frame.should_render && xr_frame.views.len() == 2 {
+                    self.vrx.vignette = f.vr_vignette;
                     // Upload egui texture deltas once, and rasterize egui into the VR UI
                     // offscreen texture once per frame whenever a 3D VR menu panel is shown.
                     if let Some((_, delta, _)) = &mut ui {
@@ -4583,6 +4849,37 @@ impl Renderer {
                                     .forget_lifetime();
                                 self.egui.render(&mut rp, jobs, &sd);
                             }
+                            // Settings › VR › Sharp menus: the menu goes to the headset as its own
+                            // layer, sampled once by the compositor instead of drawn into each eye.
+                            if self.vrx.menu_layer {
+                                if let (Some(rel), Some(pipe)) = (f.vr_overlay.panel_rel, self.vrx.p_xr_blit_a.as_ref()) {
+                                    let size = self.vr_ui_size;
+                                    if let Some(view) = self.xr.as_mut().and_then(|xr| xr.ui_target(&self.device, size)) {
+                                        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                            label: Some("vr menu layer"),
+                                            layout: &self.l_post,
+                                            entries: &[
+                                                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.vr_ui_view) },
+                                                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.black) },
+                                                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.targets.depth) },
+                                            ],
+                                        });
+                                        {
+                                            let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(&view, true))], None));
+                                            rp.set_pipeline(pipe);
+                                            rp.set_bind_group(0, &self.bg0, &[]);
+                                            rp.set_bind_group(1, &bg, &[]);
+                                            rp.draw(0..3, 0..1);
+                                        }
+                                        let (right, up) = (rel.right.normalize_or(glam::Vec3::X), rel.up.normalize_or(glam::Vec3::Y));
+                                        let rot = glam::Quat::from_mat3(&glam::Mat3::from_cols(right, up, right.cross(up).normalize_or(glam::Vec3::Z)));
+                                        if let Some(xr) = self.xr.as_mut() {
+                                            xr.set_ui_quad(rel.center, rot, rel.half_w * 2.0, rel.half_h * 2.0);
+                                        }
+                                        self.vrx.layer_now = true;
+                                    }
+                                }
+                            }
                             self.queue.submit([enc.finish()]);
                         }
                     }
@@ -4604,6 +4901,7 @@ impl Renderer {
                         let (ov_vp, _) = crate::vr::eye_matrices(base, eye_pos, eye_rot, v.fov, 0.05);
                         let eye_world = base.cockpit_rot * (eye_pos - base.head_pos);
                         self.vr_ov_eye = Some((ov_vp.to_cols_array_2d(), [eye_world.x, eye_world.y, eye_world.z, 1.0]));
+                        self.vrx.fov_tan = [v.fov.angle_left.tan(), v.fov.angle_right.tan(), v.fov.angle_down.tan(), v.fov.angle_up.tan()];
                         self.vr_globe_eye = (!vr_globe.is_empty()).then(|| (vr_globe.project_for_eye(vp, out_w, out_h), vr_globe.pixels_per_point));
                         eye_frame.g.view_proj = vp.to_cols_array_2d();
                         eye_frame.g.inv_view_proj = inv_vp.to_cols_array_2d();
@@ -4648,7 +4946,8 @@ impl Renderer {
                 }
             }
         }
-        if self.headless || self.is_device_lost() {
+        // (a hidden window: nothing to show, and a present could wait for it forever)
+        if self.headless || self.is_device_lost() || self.occluded {
             if let Some((_, delta, _)) = &mut egui_in {
                 for id in delta.free.drain() {
                     self.egui.free_texture(&id);
@@ -4746,7 +5045,8 @@ impl Renderer {
             self.configure_out();
         }
         // a hidden window gets no frame callbacks, so a vsynced present would wait forever (wayland).
-        if self.occluded && !self.headless && !self.scripted {
+        // (a headset's eyes do not go through the window: a minimised mirror must not blank them)
+        if self.occluded && !self.headless && !self.scripted && !in_xr {
             std::thread::sleep(std::time::Duration::from_millis(30));
             if let Some((_, delta, _)) = &mut f.egui {
                 for id in delta.free.drain() {
@@ -6342,7 +6642,8 @@ impl Renderer {
                 let has_panel = f.vr_overlay.panel.is_some();
                 let n_beams = f.vr_overlay.beams.len().min(8);
                 let n_dots = f.vr_overlay.dots.len().min(8);
-                if has_panel || n_beams > 0 || n_dots > 0 {
+                let vignette = self.vrx.vignette;
+                if has_panel || n_beams > 0 || n_dots > 0 || vignette > 0.003 {
                     let (qc, qr, qu) = if let Some(p) = f.vr_overlay.panel {
                         (
                             [p.center.x, p.center.y, p.center.z, p.half_w],
@@ -6352,7 +6653,7 @@ impl Renderer {
                     } else {
                         ([0.0; 4], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, f.vr_overlay.time])
                     };
-                    let ov = VrOvUniform { view_proj: ov_vp, eye_pos: ov_eye, quad_c: qc, quad_r: qr, quad_u: qu };
+                    let ov = VrOvUniform { view_proj: ov_vp, eye_pos: ov_eye, quad_c: qc, quad_r: qr, quad_u: qu, fov_tan: self.vrx.fov_tan, vig: [vignette, 0.0, 0.0, 0.0] };
                     q.write_buffer(&self.vr_ov_ub, 0, bytemuck::bytes_of(&ov));
                     if n_beams > 0 {
                         q.write_buffer(&self.vr_beam_inst, 0, bytemuck::cast_slice(&f.vr_overlay.beams[..n_beams]));
@@ -6363,7 +6664,7 @@ impl Renderer {
                     let mut rp = enc.begin_render_pass(&pass_desc(&[Some(color_att(out, false))], None));
                     rp.set_bind_group(0, &self.bg_vr_ui, &[]);
                     if has_panel {
-                        rp.set_pipeline(&self.p_vr_ui_quad);
+                        rp.set_pipeline(if self.vrx.layer_now { &self.vrx.p_ui_hole } else { &self.p_vr_ui_quad });
                         rp.draw(0..6, 0..1);
                     }
                     if n_beams > 0 {
@@ -6375,6 +6676,10 @@ impl Renderer {
                         rp.set_pipeline(&self.p_vr_dot);
                         rp.set_vertex_buffer(0, self.vr_dot_inst.slice(..));
                         rp.draw(0..6, 0..n_dots as u32);
+                    }
+                    if vignette > 0.003 {
+                        rp.set_pipeline(&self.vrx.p_vignette);
+                        rp.draw(0..3, 0..1);
                     }
                 }
                 mark(&mut enc, "vr_ui_overlay");
@@ -6433,12 +6738,39 @@ impl Renderer {
         mark(&mut enc, "ui");
         if let Some(sview) = sview.filter(|_| direct.is_none() && !blitted_standby) {
             #[cfg(any(windows, target_os = "linux"))]
-            let blit_pipe = if in_xr { self.p_xr_blit.as_ref().unwrap_or(&self.p_blit) } else { &self.p_blit };
+            let blit_pipe = if in_xr {
+                // (with the menu on its own layer, the hole the scene leaves for it must reach the headset)
+                let keep_alpha = if self.vrx.layer_now { self.vrx.p_xr_blit_a.as_ref() } else { None };
+                keep_alpha.or(self.p_xr_blit.as_ref()).unwrap_or(&self.p_blit)
+            } else {
+                &self.p_blit
+            };
             #[cfg(not(any(windows, target_os = "linux")))]
             let blit_pipe = &self.p_blit;
             full(&mut enc, sview, true, blit_pipe, &t.bg_blit);
             mark(&mut enc, "blit");
         }
+        // The eye's depth for the runtime's positional reprojection (Settings › VR).
+        #[cfg(any(windows, target_os = "linux"))]
+        let xr_depth_eye = if in_xr {
+            let depth_view = self.xr_eye.and_then(|eye| Some((eye, self.xr.as_ref()?.depth_target(eye)?.clone())));
+            match (depth_view, self.vrx.p_xr_depth.as_ref()) {
+                (Some((eye, dv)), Some(pipe)) => {
+                    let ds = wgpu::RenderPassDepthStencilAttachment { view: &dv, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None };
+                    let mut rp = enc.begin_render_pass(&pass_desc(&[], Some(ds)));
+                    rp.set_pipeline(pipe);
+                    rp.set_bind_group(0, &self.bg0, &[]);
+                    rp.set_bind_group(1, &t.bg_blit, &[]);
+                    rp.draw(0..3, 0..1);
+                    drop(rp);
+                    mark(&mut enc, "xr_depth");
+                    Some(eye)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let bgra = out_format(&self.config) == wgpu::TextureFormat::Bgra8Unorm;
         let still = f.g.detail[3] < -0.5;
         let shot = f.shot.map(|path| {
@@ -6468,6 +6800,10 @@ impl Renderer {
             enc.transition_resources(std::iter::empty(), [(&t.ldr_tex, wgpu::TextureUses::COPY_SRC), (&fg.ui, wgpu::TextureUses::RESOURCE)].into_iter().map(|(texture, state)| wgpu::TextureTransition { texture, selector: None, state }));
         }
         self.queue.submit([enc.finish()]);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let (Some(eye), Some(xr)) = (xr_depth_eye, self.xr.as_mut()) {
+            xr.depth_written(eye, f.g.misc[0].max(0.01));
+        }
         if !second_eye {
             if let Some(c) = self.frame_clock.as_mut() {
                 c.after_submit();
