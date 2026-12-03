@@ -58,6 +58,13 @@ fn apply_ap(col: vec3f, uv: vec2f, dist: f32) -> vec3f {
   let sc = sample_ap(uv, dist);
   return col * sc.T + sc.L;
 }
+// The valley mist on a cold morning (common.wgsl mist_along), in front of
+// what is at P (camera-relative, dist = |P|); the haze goes over it.
+fn apply_mist(col: vec3f, P: vec3f, dist: f32) -> vec3f {
+  if (!mist_on()) { return col; }
+  let m = mist_along(P, P / max(dist, 1e-3), dist);
+  return col * m.a + m.rgb;
+}
 
 // Wave texture lookup at the mip that matches the pixel footprint (fp, metres).
 fn wtex(uv: vec2f, size: f32, fp: f32) -> vec4f {
@@ -782,6 +789,8 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
     let el = dot(rd, G.up.xyz);
     col += vec3f(0.0004, 0.0008, 0.0019) * night_cam() * (1.0 - 0.4 * max(el, 0.0));
   }
+  // From down in the mist the sky low down is lost in it too.
+  if (mist_on() && G.up.w < G.mist_n.w) { col = apply_mist(col, rd * 20000.0, 20000.0); }
   return vec4f(clamp(col, vec3f(0.0), vec3f(3000.0)), 1.0);
 }
 
@@ -790,13 +799,15 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
   let z = textureLoad(t_depth, px, 0);
   let c0 = textureLoad(t_color, px, 0);
   let cov = c0.a;
-  let dist = length(view_ray(in.uv)) / z;
+  let P = view_ray(in.uv) / z;
+  let dist = length(P);
   var col = c0.rgb / cov;
   let aux_a = textureLoad(t_aux, px, 0).a / cov;
   if (aux_a <= 0.004) {
     let share = clamp(textureLoad(t_amb, px, 0).r / cov, 0.0, 1.0);
     col *= 1.0 - share * (1.0 - textureLoad(t_ao, px, 0).r);
   }
+  col = apply_mist(col, P, dist);
   col = apply_ap(col, in.uv, dist);
   return vec4f(clamp(col, vec3f(0.0), vec3f(3000.0)), select(cov, 1.0, cov >= 0.996));
 }
@@ -823,6 +834,7 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
     let env = env_reflect_fast(P, R, upn, dist < 2500.0);
     col = max(col + (hit.rgb - env) * min(-aux.a, 1.0) * hit.a, vec3f(0.0));
   }
+  col = apply_mist(col, P, dist);
   col = apply_ap(col, in.uv, dist);
   return vec4f(clamp(col, vec3f(0.0), vec3f(3000.0)), select(cov, 1.0, cov >= 0.996));
 }
@@ -838,6 +850,7 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
   let P = ray / z;
   let dist = length(P);
   var col = water_hiz(P, rd, dist, c0.rgb / cov, a0 / cov);
+  col = apply_mist(col, P, dist);
   col = apply_ap(col, in.uv, dist);
   return vec4f(clamp(col, vec3f(0.0), vec3f(3000.0)), 1.0);
 }
@@ -876,7 +889,7 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
       if (!done_water) {
         let P = ray / z;
         let dist = length(P);
-        var wc = water(P, rd, dist, c0.rgb / cov, aux);
+        var wc = apply_mist(water(P, rd, dist, c0.rgb / cov, aux), P, dist);
         if (dist > 150.0) {
           let top = ray_sphere(oc, rd, G.planet.w + ATM_H);
           let t0 = max(top.x, 0.0);
@@ -909,6 +922,7 @@ fn water_hiz(P: vec3f, V: vec3f, dist: f32, tint: vec3f, aux: vec4f) -> vec3f {
         col = max(col + (hit.rgb - env) * min(-aux.a, 1.0) * hit.a, vec3f(0.0));
       }
     }
+    col = apply_mist(col, P, dist);
     if (dist > 150.0) {
       let top = ray_sphere(oc, rd, G.planet.w + ATM_H);
       let t0 = max(top.x, 0.0);
@@ -971,6 +985,7 @@ fn composite_sample(in: FsIn, z: f32, c0: vec4f, a0: vec4f, amb: f32) -> vec3f {
       col = max(col + (hit.rgb - env) * min(-aux.a, 1.0) * hit.a, vec3f(0.0));
     }
   }
+  col = apply_mist(col, P, dist);
   if (dist > 150.0) {
     let top = ray_sphere(oc, rd, G.planet.w + ATM_H);
     let t0 = max(top.x, 0.0);

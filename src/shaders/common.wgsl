@@ -178,6 +178,22 @@ struct Globals {
   // the day of the week (0 Monday .. 6 Sunday), 1 when on (0: every window
   // as on an ordinary evening, as on the start screen).
   life: vec4f,
+  // Cold mornings (morning.rs; frost_at, mist_along below): the frost on
+  // sunlit ground and in shade 0..1, the valley mist's extinction at full
+  // strength in a valley (1/m), its depth's share.
+  morning: vec4f,
+  // The mist's valleys (morning.rs MistMap): the map's centre from the camera
+  // + its cell side (m, 0 = none); its east axis + the lowest floor (m); its
+  // north axis + the highest top the mist reaches (m); the cells, MIST_N x
+  // MIST_N, each a floor (m above the lowest) and how valley-like (-1 open
+  // water .. 1) packed as two halves.
+  mist_c: vec4f,
+  mist_e: vec4f,
+  mist_n: vec4f,
+  // Beyond the map: the region's floor (m), how valley-like it is, and where
+  // the mist ends (m from the map's centre).
+  mist_r: vec4f,
+  mist: array<vec4u, 576>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;
@@ -2810,6 +2826,79 @@ fn snow_track_at(P: vec3f, dist: f32, fw: f32) -> vec4f {
   return vec4f(c.x, c.y, gx, gy);
 }
 
+// ------------------------------------------------------------ cold mornings
+// Hoar frost and valley mist (morning.rs; keep MIST_N, MIST_D0 and MIST_DV
+// the same as there). G.morning: the frost on sunlit ground and in shade,
+// the mist's extinction at full strength in a valley (1/m), its depth's share.
+const MIST_N = 48u;
+const MIST_D0 = 6.0;     // the mist's depth over flat ground (m)
+const MIST_DV = 100.0;   // ... and how much deeper in a valley (v = 1)
+const FROST_C = vec3f(0.56, 0.60, 0.66);
+fn frost_on() -> bool { return max(G.morning.x, G.morning.y) > 0.003; }
+// How white the frost lies on a spot the sun reaches `lit` (0..1) of.
+fn frost_k(lit: f32) -> f32 { return mix(G.morning.y, G.morning.x, clamp(lit, 0.0, 1.0)); }
+// How much a surface facing N gets the sun, with its shadow `sh`: the low
+// morning sun takes the frost first off what faces it.
+fn frost_lit(N: vec3f, sh: f32) -> f32 { return sh * smoothstep(0.02, 0.14, dot(N, G.sun_dir.xyz)); }
+fn mist_on() -> bool { return G.morning.z > 0.0 && G.mist_c.w > 0.0; }
+fn mist_cell(x: u32, y: u32) -> vec2f {
+  let k = y * MIST_N + x;
+  return unpack2x16float(G.mist[k >> 2u][k & 3u]);
+}
+// The valley at P (camera-relative), bilinear between the cells' centres:
+// its floor (m above sea level), how valley-like (-1 open water .. 1), and
+// how much mist there is this far out (1 on the map, fading out beyond it,
+// where the region's level stands in for the valleys).
+fn mist_map_at(P: vec3f) -> vec3f {
+  let n = f32(MIST_N);
+  let q = P - G.mist_c.xyz;
+  let xy = vec2f(dot(q, G.mist_e.xyz), dot(q, G.mist_n.xyz));
+  let g = xy / G.mist_c.w + (0.5 * n - 0.5);
+  let edge = min(min(g.x, n - 1.0 - g.x), min(g.y, n - 1.0 - g.y));
+  var m = G.mist_r.xy;
+  if (edge > 0.0) {
+    let i = min(vec2u(g), vec2u(MIST_N - 2u));
+    let f = g - vec2f(i);
+    let c = mix(mix(mist_cell(i.x, i.y), mist_cell(i.x + 1u, i.y), f.x), mix(mist_cell(i.x, i.y + 1u), mist_cell(i.x + 1u, i.y + 1u), f.x), f.y);
+    m = mix(m, vec2f(c.x + G.mist_e.w, c.y), smoothstep(0.0, 4.0, edge));
+  }
+  return vec3f(m, 1.0 - smoothstep(0.6 * G.mist_r.z, G.mist_r.z, length(xy)));
+}
+// The integral of clamp(u, 0, 1) from 0 to u.
+fn mist_ramp(u: f32) -> f32 { return select(select(u - 0.5, 0.5 * u * u, u < 1.0), 0.0, u < 0.0); }
+// The valley mist between the camera and P (camera-relative, `dist` = |P|,
+// rd = P / dist): rgb the light it sends toward the camera, a what it lets
+// through. Its top is flat over a valley (morning.rs): the valley of the
+// path's lower end sets it, the density ramps up across a soft top and the
+// path's mean density is worked out in closed form (no march).
+fn mist_along(P: vec3f, rd: vec3f, dist: f32) -> vec4f {
+  let hc = G.up.w;
+  let hp = length(P - G.planet.xyz) - G.planet.w;
+  if (min(hc, hp) > G.mist_n.w) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let low = select(P, vec3f(0.0), hc < hp);
+  let m = mist_map_at(low);
+  let v = max(m.y, 0.0);
+  let w = (0.12 + 0.88 * v) * smoothstep(-0.25, 0.0, m.y) * m.z;
+  if (w <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let depth = (MIST_D0 + MIST_DV * v) * G.morning.w;
+  let top = m.x + depth;
+  let soft = 0.35 * depth + 2.0;
+  let u0 = (top - hc) / soft + 0.5;
+  let u1 = (top - hp) / soft + 0.5;
+  var mean = clamp(0.5 * (u0 + u1), 0.0, 1.0);
+  if (abs(u1 - u0) > 1e-3) { mean = (mist_ramp(u1) - mist_ramp(u0)) / (u1 - u0); }
+  let tau = G.morning.z * w * dist * mean;
+  if (tau < 1e-4) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let T = exp(-tau);
+  // Lit like a pale, thick cloud: the sky's light and the sun's, brightest
+  // looking toward a low sun (forward scattering).
+  let l = light_at_nv(low);
+  let mu = max(dot(l.upn, G.sun_dir.xyz), 0.0);
+  let fwd = pow(max(dot(rd, G.sun_dir.xyz), 0.0), 8.0);
+  let L = 0.9 * (l.sun * (0.2 + 0.4 * mu + 1.6 * fwd) / PI + l.amb * 1.2);
+  return vec4f(L * (1.0 - T), T);
+}
+
 fn shade(P: vec3f, N: vec3f, albedo: vec3f) -> vec3f {
   let l = light_at(P);
   let ndl = max(dot(N, G.sun_dir.xyz), 0.0);
@@ -2835,27 +2924,34 @@ fn shade_lit(P: vec3f, N: vec3f, albedo: vec3f, l: Light, sh: f32) -> vec3f {
 }
 
 // the season on the vegetation (season.rs, G.alto.zw): z the broadleaf trees'
-// turn (-1 fresh spring green, 0 summer, 1 full autumn), w dormancy (1 bare
-// and brown). broadleaf greens are told from the conifers' by their hue: the
-// conifers keep their dark blue green all year.
-fn season_leaf(albedo: vec3f, seed: f32) -> vec3f {
+// turn (-1 fresh spring green, 0 summer, 1 full autumn), w dormancy (1 bare).
+// `ever` 1 for the species that keep their leaves (trees.rs `evergreen`: the
+// conifers keep their dark blue green all year), 0 for the others, which
+// turn yellow, orange and red by stand in the autumn, brown as the leaves
+// fall, stand as grey brown twigs through the winter (some oaks and beeches
+// holding on to their dead brown leaves) and bud a fresh yellow green in the
+// spring.
+fn season_leaf(albedo: vec3f, seed: f32, ever: f32) -> vec3f {
   let turn = G.alto.z;
   let dorm = G.alto.w;
-  if (abs(turn) < 0.001 && dorm < 0.001) { return albedo; }
-  let g = max(albedo.g, 1e-4);
-  let broad = smoothstep(0.42, 0.62, albedo.r / g) * (1.0 - smoothstep(0.62, 0.85, albedo.b / g));
+  let broad = 1.0 - ever;
+  if ((abs(turn) < 0.001 && dorm < 0.001) || broad <= 0.0) { return albedo; }
   let lum = dot(albedo, vec3f(0.3, 0.59, 0.11));
   var c = albedo;
   if (turn > 0.0) {
     // yellow, orange and red by stand of trees, browning late on.
     let hue = fract(seed * 7.31);
     let warm = mix(mix(vec3f(1.25, 0.95, 0.18), vec3f(1.45, 0.62, 0.12), smoothstep(0.3, 0.7, hue)), vec3f(1.3, 0.32, 0.12), smoothstep(0.75, 0.95, hue));
-    c = mix(c, warm * lum * 1.6, broad * smoothstep(0.0, 0.6, turn) * (0.55 + 0.45 * fract(seed * 3.7)));
+    let brown = vec3f(0.95, 0.62, 0.30);
+    let t = smoothstep(0.0, 0.6, turn);
+    c = mix(c, mix(warm, brown, dorm) * lum * 1.6, broad * t * (0.55 + 0.45 * fract(seed * 3.7)));
   } else {
     c = mix(c, c * vec3f(1.12, 1.18, 0.75), broad * (-turn) * 0.7);
   }
-  // bare twigs, grey brown.
-  return mix(c, vec3f(0.32, 0.27, 0.22) * max(lum, 0.03) * 1.4, broad * dorm * 0.85);
+  // bare twigs, grey brown; some stands keep their dead leaves, warmer.
+  let held = smoothstep(0.6, 0.9, fract(seed * 5.3)) * 0.6;
+  let bare = mix(vec3f(0.30, 0.27, 0.24), vec3f(0.42, 0.28, 0.16), held) * max(lum, 0.03) * 1.4;
+  return mix(c, bare, broad * dorm * 0.95);
 }
 
 // grass and crops going to straw and olive brown when dormant, and browning a little in autumn.

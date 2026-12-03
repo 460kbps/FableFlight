@@ -161,6 +161,43 @@ impl Game {
         DVec3::new(decl.cos() * lon.cos(), decl.cos() * lon.sin(), decl.sin())
     }
 
+    /// Frost and the valley mist (morning.rs) for the shaders: Globals
+    /// `morning`, and the map of the valleys round the camera while there is
+    /// mist. Off with the World details setting, like the farming year.
+    pub(crate) fn morning_globals(&mut self, g: &mut render::Globals, cam: DVec3, agl: f64, in_menu: bool) {
+        let on = !in_menu && self.details_level() != graphics::Level::Off;
+        let m = if on {
+            let (lat, lon, alt) = geo::pos_to_lla(cam);
+            let ground = alt - agl;
+            let env = morning::Env {
+                lat: lat.to_degrees(),
+                lon: lon.to_degrees(),
+                doy: self.doy,
+                utc: self.utc,
+                ground,
+                wind: self.wx.wind,
+                clouds: self.wx.clouds as f64,
+                alto: self.wx.alto as f64,
+                deck: self.wx.deck as f64,
+                rain: self.wx.rain as f64,
+                // (the live weather's surface temperature, carried in its freezing level)
+                temp: self.wx.freezing.map(|f| (f - ground) * snow::LAPSE),
+                humidity: self.wx.humidity.map(|h| h as f64),
+            };
+            morning::morning(&env)
+        } else {
+            morning::Morning::default()
+        };
+        let misty = m.mist > 0.001;
+        let world = &self.world;
+        let ground = |la: f64, lo: f64| world.terrain_ground(la, lo).map(|g| (g.h, g.water));
+        self.mist_map.step(cam, agl, misty, &ground);
+        g.morning = [m.frost_sun as f32, m.frost_shade as f32, (m.mist * morning::SIGMA) as f32, m.mist_depth as f32];
+        if misty {
+            self.mist_map.globals(cam, g);
+        }
+    }
+
     /// Whether snow lies on flat ground at `p` (for snow spray vs dirt dust).
     pub(crate) fn snowy_at(&self, p: DVec3) -> bool {
         match self.snow {

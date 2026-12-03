@@ -1433,7 +1433,16 @@ impl Game {
                 [local as f32, wd as f32, 1.0, 0.0]
             },
             pit_adapt: [dir.x as f32, dir.y as f32, dir.z as f32, if self.cam_mode == 1 && !self.crashed && !in_menu { self.head.adapt } else { 0.0 }],
+            morning: [0.0; 4],
+            mist_c: [0.0; 4],
+            mist_e: [0.0; 4],
+            mist_n: [0.0; 4],
+            mist_r: [0.0; 4],
+            mist: [[0; 4]; morning::MIST_V4],
         };
+        crate::gputime::cpu("globals");
+        self.morning_globals(&mut g, cam, agl, in_menu);
+        crate::gputime::cpu("morning.frost+mist");
         if !in_menu {
             let cells = self.wx.storm_cells(cam);
             let storm_w = DVec3::new(g.storm[0] as f64, g.storm[1] as f64, g.storm[2] as f64);
