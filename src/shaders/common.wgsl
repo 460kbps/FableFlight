@@ -194,6 +194,9 @@ struct Globals {
   // the mist ends (m from the map's centre).
   mist_r: vec4f,
   mist: array<vec4u, 576>,
+  // The fields the farm machines are at work on (harvest.rs `globals`,
+  // terrain.wgsl `harvest_slot`): three rows a slot, HARVEST_N slots.
+  harvest: array<vec4f, 24>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;

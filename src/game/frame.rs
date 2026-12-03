@@ -668,6 +668,8 @@ impl Game {
             self.step_helis(dt, in_menu);
             crate::gputime::cpu("helis.step");
             self.step_details(dt_real);
+            self.step_harvest(dt);
+            crate::gputime::cpu("harvest.step");
         }
         crate::gputime::cpu("sim.destruction+birds");
         let booms: Vec<f32> = self.destr.booms.drain(..).collect();
@@ -1425,13 +1427,14 @@ impl Game {
             flood: [[0.0; 4]; 16],
             wake: [[0.0; 4]; 4],
             gust: self.gust_globals(in_menu, cam, delta, dt),
-            fields: if in_menu { [0.0; 4] } else { season::fields(geo::pos_to_lla(self.cam_pos).0.to_degrees(), self.doy, self.details_level() != graphics::Level::Off) },
+            fields: if in_menu { [0.0; 4] } else { self.field_year(self.cam_pos) },
             life: if in_menu {
                 [0.0; 4]
             } else {
                 let (wd, local) = calendar::weekday(self.doy, self.utc, clon.to_degrees());
                 [local as f32, wd as f32, 1.0, 0.0]
             },
+            harvest: harvest::EMPTY,
             pit_adapt: [dir.x as f32, dir.y as f32, dir.z as f32, if self.cam_mode == 1 && !self.crashed && !in_menu { self.head.adapt } else { 0.0 }],
             morning: [0.0; 4],
             mist_c: [0.0; 4],
@@ -1732,6 +1735,8 @@ impl Game {
             crate::gputime::cpu("ramp.instances");
             self.heli_instances(cam, sun_up < 0.08, &mut insts, &mut air_lights);
             crate::gputime::cpu("helis.instances");
+            self.harvest_instances(cam, sun_up, &mut insts, &mut air_lights, &mut g.harvest);
+            crate::gputime::cpu("harvest.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1903,7 +1908,7 @@ impl Game {
                     _ => None,
                 })
                 .collect();
-            self.contrails.step(dt, cam, &self.wx, self.doy, Some((&self.plane, !self.crashed)), &self.live.planes, &apt_air, &self.mp_players, &self.airlife.spray);
+            self.contrails.step(dt, cam, &self.wx, self.doy, Some((&self.plane, !self.crashed)), &self.live.planes, &apt_air, &self.mp_players, &self.airlife.spray, &self.harvest.dust);
             self.contrails.build_draw(cam, vp, &mut self.contrail_draw);
         } else {
             if !self.gfx.contrails && self.contrails.trail_count() > 0 {

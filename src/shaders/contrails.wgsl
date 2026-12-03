@@ -287,7 +287,9 @@ fn contrail_density_at(
   let px_w = in.uv.w;
   let k_age = in.props.y;
   let supersat = in.props.z;
-  let seed = in.props.w;
+  // (A negative seed: dust off a field, harvest.rs; earth coloured.)
+  let dust = in.props.w < 0.0;
+  let seed = abs(in.props.w);
   let shear_proj = in.sh.x;
   let stretch = in.sh.y;
   let slant = in.sh.w;
@@ -344,7 +346,7 @@ fn contrail_density_at(
 
   let L_sun = in.sun_c * (ms * 1.25 * powder + silver * 0.35);
   let L_amb = in.amb_c * sky_fac * (0.68 + 0.32 * exp(-od_sun * 0.45));
-  let L_local = (L_sun + L_amb) * vec3f(0.95, 0.97, 1.0);
+  let L_local = (L_sun + L_amb) * select(vec3f(0.95, 0.97, 1.0), vec3f(0.62, 0.52, 0.38), dust);
 
   let L_final = L_local * in.air_t + in.air_l;
 

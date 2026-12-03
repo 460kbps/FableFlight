@@ -287,6 +287,10 @@ pub struct Globals {
     /// where the mist ends (m from the map's centre)
     pub mist_r: [f32; 4],
     pub mist: [[u32; 4]; crate::morning::MIST_V4],
+    /// the fields the farm machines are at work on, the harvest and the
+    /// ploughing done pass by pass (harvest.rs `globals`, terrain.wgsl
+    /// `harvest_slot`): three rows a slot
+    pub harvest: [[f32; 4]; 3 * crate::harvest::SLOTS],
 }
 
 /// vec4s of Globals.gust (common.wgsl GUST_*)

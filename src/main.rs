@@ -21,6 +21,7 @@ mod helis;
 mod turbines;
 mod lighthouses;
 mod smoke;
+mod harvest;
 mod calendar;
 mod carlights;
 mod stadiums;
@@ -908,6 +909,8 @@ struct Game {
     smoke: smoke::Smoke,
     smoke_draw: smoke::DrawData,
     smoke_env: Option<smoke::Env>,
+    /// the harvest and the ploughing on the fields round the camera (harvest.rs)
+    harvest: harvest::Harvest,
     /// the cars' light sprites drawn last frame (carlights.rs)
     night_cars: usize,
     details_level: Option<graphics::Level>,
