@@ -2398,8 +2398,10 @@ fn surface(in: VOut) -> Shaded {
   if (G.quality.x <= 1.5) {
     rel = relief(pt, in.uv, in.L, in.Nl, px);
   }
-  // (The A320's finishes, where they are its own: skin320.wgsl; inside on every preset.)
-  if (kind() == 13u && (G.quality.x <= 1.5 || pt != P_HORNET)) {
+  // (The A320's finishes, where they are its own: skin320.wgsl; inside on every preset.
+  // Only in the shader specialised to the A320: in the generic one this code
+  // grew the pixel shader past what the Windows CI's WARP survives (device lost).)
+  if (KIND == 13u && (G.quality.x <= 1.5 || pt != P_HORNET)) {
     let r = relief320(id, pt, in.uv, in.L, in.Nl, px);
     if (r.x > -0.5) { rel = r; }
   }
@@ -2921,8 +2923,8 @@ fn surface(in: VOut) -> Shaded {
     rough = 0.9;
     ssr = 0.0;
   }
-  // The A320's finishes (skin320.wgsl).
-  if (kind() == 13u) {
+  // The A320's finishes (skin320.wgsl), in its specialised shader only (see relief320 above).
+  if (KIND == 13u) {
     let m3 = mat320(Finish320(albedo, rough, spec_k, metal), in.col.rgb, id, pt, L, in.Nl, rel, px);
     albedo = m3.c;
     rough = m3.rough;
