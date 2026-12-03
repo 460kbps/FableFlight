@@ -15,6 +15,7 @@ mod obstacles;
 mod boats;
 mod trains;
 mod airlife;
+mod helis;
 mod details;
 mod sound;
 mod frame;

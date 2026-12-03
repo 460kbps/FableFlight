@@ -17,6 +17,7 @@ mod boats;
 mod boatwake;
 mod trains;
 mod airlife;
+mod helis;
 mod turbines;
 mod lighthouses;
 mod calendar;
@@ -882,6 +883,9 @@ struct Game {
     airlife_puppets: std::collections::HashMap<u32, Plane>,
     airlife_full: Vec<u32>,
     airlife_pose: Vec<Mat4>,
+    /// air ambulances and police helicopters now and then (helis.rs), --heli-view
+    helis: helis::Helis,
+    heli_view: Option<[f64; 4]>,
     /// the world's smaller touches (game/details.rs): the lighthouses round
     /// the camera (lighthouses.rs), the setting for this run if given, --detail-view
     lighthouses: lighthouses::Lighthouses,
