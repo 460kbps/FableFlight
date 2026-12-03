@@ -385,6 +385,7 @@ impl Game {
             && self.cam_mode == 1
             && !self.crashed
             && !self.pause_open
+            && !self.radial.open
             && !self.info_open
             && !self.goto_open
             && !self.show_help
