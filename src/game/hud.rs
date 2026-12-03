@@ -220,7 +220,10 @@ impl Game {
                 }
             }
             self.hotspot_overlay(ctx);
-            self.atc_subtitles(ctx);
+            // (clean pictures: none in scripted shots and recordings without the HUD)
+            if self.show_hud || (self.shots.is_empty() && self.record.is_none()) {
+                self.atc_subtitles(ctx);
+            }
             if self.replay.is_some() {
                 self.replay_bar(ctx);
             }
