@@ -663,6 +663,8 @@ impl Game {
             crate::gputime::cpu("trains.step");
             self.step_airlife(dt, in_menu);
             crate::gputime::cpu("airlife.step");
+            self.step_helis(dt, in_menu);
+            crate::gputime::cpu("helis.step");
             self.step_details(dt_real);
             crate::gputime::cpu("details.step");
         }
@@ -1059,6 +1061,18 @@ impl Game {
                     let at = p + u * (0.15 * size);
                     cam = at + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
                     dir = (at - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--heli-view: looking at the nearest emergency helicopter of a kind.)
+            if let Some([kind, yaw, pitch, dist]) = self.heli_view {
+                if let Some((p, f)) = self.helis.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let f = (f - u * f.dot(u)).normalize_or(f);
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    cam = p + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (p - cam).normalize();
                     upv = u;
                 }
             }
@@ -1693,6 +1707,8 @@ impl Game {
             crate::gputime::cpu("details.instances");
             self.ramp_instances(cam, sun_up < 0.08, &mut insts, &mut air_lights);
             crate::gputime::cpu("ramp.instances");
+            self.heli_instances(cam, sun_up < 0.08, &mut insts, &mut air_lights);
+            crate::gputime::cpu("helis.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
@@ -1813,6 +1829,7 @@ impl Game {
                 if !rs.is_empty() {
                     log::info!("ramp: {rs}");
                 }
+                self.log_helis();
                 if self.turbines.count() > 0 {
                     let (d, h) = self.turbines.nearest(self.prev_cam);
                     log::info!("wind turbines {} near ({} standing, {} pieces drawn, nearest {:.0} m, its foot at {:.0} m)", self.turbines.count(), self.turbines.standing(), self.turbine_insts, d, h);
