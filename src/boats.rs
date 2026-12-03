@@ -337,9 +337,11 @@ impl Boats {
         Some((q, (e * b.head.x + n * b.head.y).normalize(), b.kind.spec().len * b.scale))
     }
 
-    /// The boats under way within `within` m of `cam` that gulls may follow
-    /// (birds.rs): ferries most, ships and motor boats less, not the yachts
-    /// or anything too fast for a gull to keep up with.
+    /// The boats within `within` m of `cam` that gulls may follow (birds.rs):
+    /// ferries most, ships and motor boats less, not the yachts, those
+    /// moored or at anchor, or anything too fast for a gull to keep up with.
+    /// (Those stopped a while, a ferry at its terminal, a motor boat
+    /// fishing, are given too: the gulls already with them wait over them.)
     pub fn lures(&self, cam: DVec3, within: f64, out: &mut Vec<crate::birds::Lure>) {
         out.clear();
         for b in &self.list {
@@ -349,7 +351,7 @@ impl Boats {
                 Kind::Cruiser => 0.2,
                 Kind::Sloop | Kind::Runabout => 0.0,
             };
-            if pull == 0.0 || b.moored || b.anchored || !(1.5..13.0).contains(&b.speed) || b.dist > within * 1.2 {
+            if pull == 0.0 || b.moored || b.anchored || b.speed >= 13.0 || b.dist > within * 1.2 {
                 continue;
             }
             let h = self.hcache.get(&b.seed).map_or(0.0, |c| c.h);

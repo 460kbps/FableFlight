@@ -202,6 +202,12 @@ pub struct Lure {
     pub pull: f64,
 }
 
+/// Slower than this (m/s) a boat is stopped: gulls take up with none, and
+/// those with it wait over it.
+const UNDER_WAY: f64 = 1.5;
+/// Gulls start out after boats within this of the camera (m).
+const LURE_NEAR: f64 = 4000.0;
+
 // ---------------------------------------------------------------- where and when
 
 /// What a place is like when a flock is wanted there.
@@ -693,7 +699,12 @@ impl Birds {
             n(&|f| f.murmuration),
             if self.flocks.iter().any(|f| f.settle.is_some()) { " (going down to roost)" } else { "" },
             n(&|f| f.migrating),
-        )
+        ) + &self
+            .flocks
+            .iter()
+            .filter(|f| f.follow.is_some() || f.circling || f.murmuration)
+            .map(|f| format!("; {} {} at {:.0} m up, {:.0} m across, {:.0} m/s", f.birds.len(), f.kind.spec().name, alt(f.c) - f.ground, 2.0 * f.radius, f.v.length()))
+            .collect::<String>()
     }
 
     /// Starts a flock of `kind` at `c` (planet frame, at the height wanted).
@@ -809,7 +820,7 @@ impl Birds {
 
     /// Gulls wandering near a boat with none after it take up with it.
     fn join_boats(&mut self, env: &Env) {
-        for l in env.boats.iter().filter(|l| pulls(l)) {
+        for l in env.boats.iter().filter(|l| pulls(l) && l.v.length() >= UNDER_WAY) {
             if self.flocks.iter().any(|f| f.follow == Some(l.id)) {
                 continue;
             }
@@ -822,8 +833,11 @@ impl Birds {
 
     fn try_spawn(&mut self, cam: DVec3, level: Level, plane: &Aircraft, env: &Env) {
         let (max_flocks, max_birds) = caps(level);
-        // (A murmuration has its own allowance.)
-        let used: usize = self.flocks.iter().filter(|f| !f.murmuration).map(|f| f.birds.len()).sum();
+        // (A murmuration, the gulls after the boats and over the harbours
+        // have their own allowances.)
+        let own = |f: &Flock| f.murmuration || f.follow.is_some() || (f.circling && f.circle_left.is_infinite());
+        let used: usize = self.flocks.iter().filter(|f| !own(f)).map(|f| f.birds.len()).sum();
+        let ordinary = self.flocks.iter().filter(|f| !own(f)).count();
         // Flocks asked for: placed as soon as the ground under them is known.
         if let Some(&(kind, km, brg, agl)) = self.forced.first().filter(|_| self.settled > 2.0) {
             // (No bearing: on the aircraft's path, climbing or descending with it.)
@@ -852,22 +866,23 @@ impl Birds {
             }
             return;
         }
-        if self.flocks.len() >= max_flocks || used >= max_birds {
+        if max_flocks == 0 {
             return;
         }
         let day = |p: DVec3| up_at(p).dot(env.sun) > -0.03;
+        let gulls = Kind::Gull.spec().flock.1;
         // Gulls after a boat: out of sight first (no nearer the camera than
         // the flocks are started), then flying in to it.
         let followers = self.flocks.iter().filter(|f| f.follow.is_some()).count();
         if followers < (max_flocks / 3).max(1) {
             for l in env.boats {
-                if !pulls(l) || !day(l.p) || self.flocks.iter().any(|f| f.follow == Some(l.id)) {
+                let (d, way) = flat(cam, l.p);
+                if !pulls(l) || l.v.length() < UNDER_WAY || d > LURE_NEAR || !day(l.p) || self.flocks.iter().any(|f| f.follow == Some(l.id)) {
                     continue;
                 }
-                let (d, way) = flat(cam, l.p);
                 let c = if d < SPAWN_NEAR { l.p + way * (SPAWN_NEAR - d) } else { l.p };
                 let (Some(g), Some(place)) = ((env.ground)(c), (env.place)(c)) else { continue };
-                if let Some(mut f) = self.spawn(Kind::Gull, c, &place, false, g, max_birds - used) {
+                if let Some(mut f) = self.spawn(Kind::Gull, c, &place, false, g, gulls) {
                     follow_boat(&mut f, l, &mut self.rng);
                     // (At the height wanted over the boat's water, whatever the ground where they start.)
                     let goal = f.agl_goal;
@@ -888,11 +903,14 @@ impl Birds {
                 let (d, way) = flat(cam, h);
                 let c = if d < SPAWN_NEAR { h + way * (SPAWN_NEAR - d) } else { h };
                 let (Some(g), Some(place)) = ((env.ground)(c), (env.place)(c)) else { continue };
-                if let Some(f) = self.spawn_circling(c, h, &place, g, max_birds - used, f64::INFINITY) {
+                if let Some(f) = self.spawn_circling(c, h, &place, g, gulls, f64::INFINITY) {
                     self.flocks.push(f);
                     return;
                 }
             }
+        }
+        if ordinary >= max_flocks || used >= max_birds {
+            return;
         }
         let r = &mut self.rng;
         let dist = r.range(SPAWN_NEAR, SPAWN_FAR);
@@ -1092,10 +1110,12 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
     }
     // The flock's centre.
     let climb;
+    let waiting = boat.is_some_and(|l| l.v.length() < UNDER_WAY);
     if let Some(l) = boat {
-        // Over the wake astern, keeping up with the boat.
+        // Over the wake astern, keeping up with the boat (over it, while it is stopped).
         let fwd = l.v.normalize_or_zero();
-        let goal = l.p - fwd * (0.5 * l.len + 15.0) + u * f.agl_goal;
+        let back = if waiting { 0.0 } else { 0.5 * l.len + 15.0 };
+        let goal = l.p - fwd * back + u * f.agl_goal;
         f.v = l.v + ((goal - f.c) * 0.25).clamp_length_max(sp.speed);
         f.heading = fwd.dot(e).atan2(fwd.dot(n));
         climb = 0.0;
@@ -1214,7 +1234,7 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
             if settling {
                 let at = f.anchor.normalize() * (geo::R + f.ground - 3.0);
                 at + e * (0.15 * b.slot.x) + n * (0.15 * b.slot.y)
-            } else if let Some(l) = boat {
+            } else if let Some(l) = boat.filter(|_| !waiting) {
                 // Spread over the wake astern, drifting fore and aft and
                 // from side to side, and now and then dropping to the water.
                 let fwd = l.v.normalize_or_zero();
@@ -1227,7 +1247,7 @@ fn step_flock(f: &mut Flock, dt: f64, t: f64, tick: u64, cam: DVec3, plane: &Air
                 let z = b.slot.z + 3.0 * (t * 0.31 + k * 7.0).sin();
                 let z = z - (f.agl_goal + z - 2.0) * dip;
                 f.c + right * x + fwd * y + u * z
-            } else if f.circling {
+            } else if f.circling || waiting {
                 // Each round its own circle, 18-48 m across, mostly the same way round.
                 let r = 18.0 + 30.0 * b.k;
                 let way = if (f.seed < 0.5) != (b.k > 0.85) { 1.0 } else { -1.0 };
@@ -1790,6 +1810,15 @@ mod tests {
             assert!(alt(bird.p) > 1.0 && alt(bird.p) < 50.0, "{:.1}", alt(bird.p));
             assert!((bird.v.dot(n) - 7.0).abs() < 8.0);
         }
+        // The ferry stops at its pier: they wait, wheeling over it.
+        ferry.v = DVec3::ZERO;
+        for _ in 0..(40.0 / 0.05) as usize {
+            let boats = [ferry];
+            let env = Env { place: &*pl, ground: &*gr, thermal: &*th, wind: &*wi, sun, cover: &farm, boats: &boats, harbours: &[] };
+            b.step(0.05, cam, Level::High, &plane, &env);
+        }
+        let f = b.flocks.iter().find(|f| f.follow == Some(7)).expect("still with the ferry");
+        assert!(f.birds.iter().all(|bird| flat(bird.p, ferry.p).0 < 110.0));
         // A boat that pulls nobody is left alone; the ferry gone, they wheel about and go.
         assert!(!pulls(&Lure { pull: 0.0, ..ferry }));
         let env = Env { place: &*pl, ground: &*gr, thermal: &*th, wind: &*wi, sun, cover: &farm, boats: &[], harbours: &[] };
@@ -1816,6 +1845,18 @@ mod tests {
         assert!(flat(f.c, harbour).0 < 120.0, "{:.0} m off", flat(f.c, harbour).0);
         for bird in &f.birds {
             assert!(flat(bird.p, harbour).0 < 200.0 && alt(bird.p) > 5.0 && alt(bird.p) < 150.0);
+        }
+        // A harbour right by the camera: they start out of sight and fly in.
+        let close = cam.normalize() * geo::R + e * 300.0;
+        let env_c = Env { harbours: &[close], ..env };
+        let mut c = Birds::default();
+        for _ in 0..(300.0 / 0.05) as usize {
+            c.step(0.05, cam, Level::High, &plane, &env_c);
+        }
+        let f = c.flocks.iter().find(|f| f.circling && f.circle_left.is_infinite()).expect("gulls over the near harbour");
+        assert!(flat(f.c, close).0 < 120.0, "{:.0} m off", flat(f.c, close).0);
+        for bird in &f.birds {
+            assert!(bird.p.distance(f.c) < 120.0, "{:.0} m from the centre", bird.p.distance(f.c));
         }
         // Only one flock for the one harbour, and none at night.
         assert_eq!(b.flocks.iter().filter(|f| f.circling && f.circle_left.is_infinite()).count(), 1);

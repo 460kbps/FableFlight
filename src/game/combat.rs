@@ -56,7 +56,7 @@ impl Game {
         // --bird-view the camera rides a flock: the birds keep round the aircraft.)
         let centre = if self.bird_view.is_some() { self.plane.pos } else { self.prev_cam };
         if self.boats_level() != graphics::Level::Off && level != graphics::Level::Off {
-            self.boats.lures(centre, 4000.0, &mut lures);
+            self.boats.lures(centre, 5000.0, &mut lures);
             self.boats.harbours(centre, 4500.0, &mut harbours);
         } else {
             lures.clear();
