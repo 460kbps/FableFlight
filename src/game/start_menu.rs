@@ -604,7 +604,7 @@ impl Game {
                                 } else {
                                     ui.add_space(6.0);
                                     let mut ft = self.menu.start_agl * 3.28084;
-                                    if menu::slider(ui, t!("game.height"), t!("game.above_the_ground"), &mut ft, menu::Scale::new(100.0, 15000.0).log().step(50.0), |v| format!("{:.0} ft", (v / 50.0).round() * 50.0)).changed() {
+                                    if menu::slider(ui, t!("game.height"), t!("game.above_the_ground"), &mut ft, menu::Scale::new(100.0, 60000.0).log().step(50.0), |v| format!("{:.0} ft", (v / 50.0).round() * 50.0)).changed() {
                                         self.menu.start_agl = ft / 3.28084;
                                     }
                                     let mut hd = self.heading.to_degrees().rem_euclid(360.0);
