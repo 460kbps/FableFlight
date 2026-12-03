@@ -1264,8 +1264,10 @@ fn yoke(b: &mut Builder, hub: Vec3, pilot: bool) {
     // and aft with the elevator, and the clamp the wheel is bolted to.
     let base = Vec3::new(hub.x, hub.y, PANEL_Z);
     let mut col = Mesh::default();
+    // (the clamp runs on into the wheel's moulded hub, so that no gap shows
+    // between the column and the wheel)
     col.tube(&CHROME, &[base - Vec3::Z * 0.12, hub - Vec3::Z * 0.030], &|_| 0.0125, 18, false);
-    col.lathe(&BLACK, hub - Vec3::Z * 0.046, Vec3::Z, &[[0.0125, 0.0], [0.0165, 0.002], [0.0165, 0.016], [0.0145, 0.018]], 18, false);
+    col.lathe(&BLACK, hub - Vec3::Z * 0.046, Vec3::Z, &[[0.0125, 0.0], [0.0165, 0.002], [0.0165, 0.040], [0.0145, 0.042]], 18, false);
     col.bolt(&SCREW_STEEL, hub + Vec3::new(0.0, 0.0165, -0.038), Vec3::Y, 0.0028);
     let column = b.add("control column", G_FUSE, col, Anim::slide(Drive::new(Input::Pitch, 0.07), Vec3::Z), base, Vec3::Z, None);
     // Where it comes out of the panel: a chrome escutcheon and its screws.

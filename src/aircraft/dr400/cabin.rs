@@ -366,13 +366,16 @@ fn panel(m: &mut Mesh, b: &mut Builder) {
     }
     let inside = mt(mat::PLASTIC, 0.018, 0.018, 0.02);
     for g in GLOVE_X {
-        let (cx, hx, d) = ((g[0] + g[1]) * 0.5, (g[1] - g[0]) * 0.5, 0.16);
-        let cz = z - d * 0.5;
-        m.rbox(&inside, Vec3::new(cx, GLOVE[0] - 0.003, cz), Vec3::new(hx, 0.003, d * 0.5), 0.0, Quat::IDENTITY);
-        m.rbox(&inside, Vec3::new(cx, GLOVE[1] + 0.003, cz), Vec3::new(hx, 0.003, d * 0.5), 0.0, Quat::IDENTITY);
+        // (the liner starts 1.5 mm behind the panel's face and its floor and
+        // roof stand 1 mm inside the opening, so that none of its faces lies
+        // in the panel's face, the opening's edges or the strip's top)
+        let (cx, hx, d, back) = ((g[0] + g[1]) * 0.5, (g[1] - g[0]) * 0.5, 0.16, 0.0015);
+        let (cz, hz) = (z - (d + back) * 0.5, (d - back) * 0.5);
+        m.rbox(&inside, Vec3::new(cx, GLOVE[0] - 0.002, cz), Vec3::new(hx, 0.003, hz), 0.0, Quat::IDENTITY);
+        m.rbox(&inside, Vec3::new(cx, GLOVE[1] + 0.002, cz), Vec3::new(hx, 0.003, hz), 0.0, Quat::IDENTITY);
         m.rbox(&inside, Vec3::new(cx, (GLOVE[0] + GLOVE[1]) * 0.5, z - d), Vec3::new(hx, (GLOVE[1] - GLOVE[0]) * 0.5, 0.003), 0.0, Quat::IDENTITY);
         for x in g {
-            m.rbox(&inside, Vec3::new(x, (GLOVE[0] + GLOVE[1]) * 0.5, cz), Vec3::new(0.003, (GLOVE[1] - GLOVE[0]) * 0.5, d * 0.5), 0.0, Quat::IDENTITY);
+            m.rbox(&inside, Vec3::new(x, (GLOVE[0] + GLOVE[1]) * 0.5, cz), Vec3::new(0.003, (GLOVE[1] - GLOVE[0]) * 0.5, hz), 0.0, Quat::IDENTITY);
         }
     }
     m.rbox(&mt(mat::PLASTIC, 0.03, 0.05, 0.12), Vec3::new(0.25, GLOVE[0] + 0.008, z - 0.075), Vec3::new(0.10, 0.005, 0.07), 0.003, Quat::from_rotation_y(0.08));
