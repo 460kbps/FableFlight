@@ -137,6 +137,7 @@ fn shaders_validate() {
     ok &= check("csmix", include_str!("../src/shaders/csmix.wgsl"));
     ok &= check("detail", include_str!("../src/shaders/detail.wgsl"));
     ok &= check("ocean", include_str!("../src/shaders/ocean.wgsl"));
+    ok &= check("boatwake", include_str!("../src/shaders/boatwake.wgsl"));
     ok &= check("shore", include_str!("../src/shaders/shore.wgsl"));
     ok &= check("hiz", include_str!("../src/shaders/hiz.wgsl"));
     ok &= check("vr_ui", include_str!("../src/shaders/vr_ui.wgsl"));
@@ -159,6 +160,7 @@ fn shaders_validate() {
         ("lights", include_str!("../src/shaders/lights.wgsl")),
         ("precip", include_str!("../src/shaders/precip.wgsl")),
         ("contrails", include_str!("../src/shaders/contrails.wgsl")),
+        ("smoke", include_str!("../src/shaders/smoke.wgsl")),
         ("scenery", include_str!("../src/shaders/scenery.wgsl")),
         ("vr_hand", include_str!("../src/shaders/vr_hand.wgsl")),
         ("wires", include_str!("../src/shaders/wires.wgsl")),

@@ -155,6 +155,48 @@ struct Globals {
   // Cockpit gaze-adaptive luminance (main.rs, cockpit.rs, plane.wgsl):
   // xyz = pilot gaze forward (world space, unit), w = eye dark-adaptation 0..1 (0 outside cockpit).
   pit_adapt: vec4f,
+  // Boat wakes (boatwake.rs, t_wake): the field's east axis + 1 when on; its
+  // north axis + which trail layer to read (0, 1); the camera from the near
+  // and the far square's centres (m, on those axes); their half sides (m).
+  wake: array<vec4f, 4>,
+  // Gusts drawn on the ground and water (game/scene.rs gust_globals, gust_band
+  // below): the surface wind's direction (planet frame, toward) + 1 when on;
+  // its speed (m/s), gustiness 0..1; where the air carrying the crops' small
+  // waves has got to (along, across the wind, m, wrapped at GUST_WRAP); then
+  // GUST_WAVES waves of the gust field the aircraft flies through (gust.rs
+  // `visible`): wavevector (rad/m) + phase at the camera, shell by shell from
+  // the longest, GUST_PER to a shell; then their weights, two rows a shell.
+  gust: array<vec4f, 123>,
+  // The farming year on the cropland (season.rs `fields`, terrain.wgsl
+  // `farm_year`): the day of the farming year (the north's calendar, the
+  // south's half a year on), how much the seasons show 0..1 (none in the
+  // tropics), the days the spring comes late here (and the autumn early),
+  // 1 when on.
+  fields: vec4f,
+  // People's day, for the lights in the windows (game/frame.rs, calendar.rs;
+  // `life_home` and the others below): the local hour at the camera (0..24),
+  // the day of the week (0 Monday .. 6 Sunday), 1 when on (0: every window
+  // as on an ordinary evening, as on the start screen).
+  life: vec4f,
+  // Cold mornings (morning.rs; frost_at, mist_along below): the frost on
+  // sunlit ground and in shade 0..1, the valley mist's extinction at full
+  // strength in a valley (1/m), its depth's share.
+  morning: vec4f,
+  // The mist's valleys (morning.rs MistMap): the map's centre from the camera
+  // + its cell side (m, 0 = none); its east axis + the lowest floor (m); its
+  // north axis + the highest top the mist reaches (m); the cells, MIST_N x
+  // MIST_N, each a floor (m above the lowest) and how valley-like (-1 open
+  // water .. 1) packed as two halves.
+  mist_c: vec4f,
+  mist_e: vec4f,
+  mist_n: vec4f,
+  // Beyond the map: the region's floor (m), how valley-like it is, and where
+  // the mist ends (m from the map's centre).
+  mist_r: vec4f,
+  mist: array<vec4u, 576>,
+  // The fields the farm machines are at work on (harvest.rs `globals`,
+  // terrain.wgsl `harvest_slot`): three rows a slot, HARVEST_N slots.
+  harvest: array<vec4f, 24>,
   // Contrails' shadows (contrails.rs shadow_globals, contrail_shade), two each:
   // one end (camera-relative) + radius (m); the other end + optical depth.
   ctr: array<vec4f, 48>,
@@ -202,6 +244,10 @@ struct Globals {
 // Dynamic snow tracks and crash trails around the aircraft (snowtrack.rs):
 // R cleared/compressed snow trough, G displaced snow berm along the rims.
 @group(0) @binding(22) var t_snowtrack: texture_2d<f32>;
+// Boat wakes (boatwake.rs): per square (near, far) two trail layers (foam,
+// aerated water, bow-wave foam), read the one G.wake[1].w names, then the
+// Kelvin waves' slope (east, north of the field's axes).
+@group(0) @binding(23) var t_wake: texture_2d_array<f32>;
 
 // GPU particles (explosions, smoke, dust, spray) and their simulation constants.
 struct Particle {
@@ -244,6 +290,77 @@ fn ign(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.0671105
 fn hash1(p: f32) -> f32 { return fract(sin(p * 127.1) * 43758.5453); }
 fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
 fn hash3(p: vec3f) -> f32 { return fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453); }
+// ------------------------------------------------------------ people's day
+// The lit windows follow the day of the people behind them (Globals `life`):
+// homes through the evening, a few after midnight (more on Friday and
+// Saturday nights), the early risers' kitchens before work; shops while open
+// and their window displays into the evening, shut on Sundays; offices
+// through the working day, going dark a floor at a time after it, a few late
+// workers' and the cleaners' floors on into the evening, empty at weekends.
+// Shares are relative to an ordinary evening's (1 = what the facades drew
+// before the hour mattered), except where said. Each window has its own
+// threshold (a stable hash) that the share passes as the clock turns, so
+// windows switch on and off one by one and never flicker. The hours are made
+// up from everyday life, not from survey data; `dh` moves a building's clock
+// so that not every household keeps the same hours.
+fn bump(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return smoothstep(a, b, x) * (1.0 - smoothstep(c, d, x)); }
+// The local hour moved on by dh (0..24) and the day of the week then.
+fn life_clock(dh: f32) -> vec2f {
+  let t = G.life.x + dh;
+  let d = floor(t / 24.0);
+  return vec2f(t - d * 24.0, (G.life.y + d + 14.0) % 7.0);
+}
+// Homes: the evening's lights (x) and the early risers' (y).
+fn life_home(dh: f32) -> vec2f {
+  if (G.life.z < 0.5) { return vec2f(1.0, 0.0); }
+  let c = life_clock(dh);
+  let h = c.x;
+  // The evening runs past midnight: hours from the noon of the day it began.
+  let pm = h >= 12.0;
+  let t = select(h + 24.0, h, pm);
+  let ewd = select((c.y + 6.0) % 7.0, c.y, pm);
+  let late = ewd > 3.5 && ewd < 5.5;  // Friday and Saturday nights
+  let bed = select(22.0, 23.3, late);
+  var e = mix(0.22, 1.25, smoothstep(15.5, 19.5, t));
+  e = mix(e, select(0.14, 0.34, late), smoothstep(bed, bed + 3.0, t));
+  e = mix(e, 0.05, smoothstep(bed + 3.0, 29.5, t));
+  // Day again: a few lamps on in the dark of a winter's morning or afternoon.
+  e = mix(e, 0.22, smoothstep(31.5, 35.0, t));
+  let wkend = c.y > 4.5;
+  let m = select(0.6 * bump(h, 5.3, 6.6, 7.4, 8.7), 0.42 * bump(h, 6.8, 8.6, 9.6, 11.2), wkend);
+  return vec2f(e, m);
+}
+// Offices (and works): the share after hours (x, relative), and the share of
+// floors at work in the working day (y, absolute).
+fn life_office(dh: f32) -> vec2f {
+  if (G.life.z < 0.5) { return vec2f(1.0, 0.0); }
+  let c = life_clock(dh);
+  let h = c.x;
+  if (c.y > 4.5) {
+    // A few on a Saturday, the security lights.
+    return vec2f(0.22 + select(0.0, 0.5 * bump(h, 8.5, 10.0, 15.0, 17.5), c.y < 5.5), 0.0);
+  }
+  let fri = select(0.0, 0.8, c.y > 3.5);
+  let day = smoothstep(6.3, 8.7, h) * (1.0 - smoothstep(16.4 - fri, 19.6 - fri, h));
+  let late = bump(h, 16.0, 18.5, 20.3 - fri, 23.0 - fri);
+  return vec2f(0.22 + 1.3 * late, 0.92 * day);
+}
+// Shop fronts: the share lit (absolute; open, or their windows dressed). On
+// Sundays only some bakeries in the morning and the restaurants at night. (In
+// France shop window lights must be out from 1 to 7 am; elsewhere many stay
+// on, so a few here.)
+fn life_shop(dh: f32) -> f32 {
+  if (G.life.z < 0.5) { return 0.8; }
+  let c = life_clock(dh);
+  let h = c.x;
+  let sun = c.y > 5.5;
+  let open = select(bump(h, 7.3, 9.0, 19.0, 20.6), 0.3 * bump(h, 7.0, 8.0, 12.5, 13.5), sun);
+  let evening = select(0.45, 0.2, sun) * bump(h, 15.0, 17.0, 21.5, 23.8);
+  return max(0.92 * open, 0.1 + evening);
+}
+// A window whose own threshold is u (0..1) with a share p of windows lit: on
+// or off, easing over the couple of minutes the share takes to pass it.
+fn life_switch(p: f32, u: f32) -> f32 { return clamp((u - 1.0 + p) * 300.0 + 0.5, 0.0, 1.0); }
 fn remap(v: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return c + (v - a) / (b - a) * (d - c); }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 // The sky and bounce light in the colour being shaded, set by the lighting
@@ -1985,6 +2102,54 @@ fn water_class(g: f32) -> f32 {
 fn wave_coord(p: vec3f) -> vec2f {
   return vec2f(dot(p, G.east.xyz) + G.east.w, dot(p, G.north.xyz) + G.north.w);
 }
+// ------------------------------------------------------------------- gusts
+// The gusts drawn on the ground and water (G.gust, game/scene.rs gust_globals):
+// the waves of the aircraft's own gust field (gust.rs `visible`), 1.5 km down
+// to 31 m long, GUST_PER to a shell.
+const GUST_WAVES = 90;
+const GUST_PER = 6;
+// Where the crops' small waves wrap (m, game/scene.rs GUST_WRAP).
+const GUST_WRAP = 6144.0;
+// A cosine good to a couple of per cent, on the arithmetic units: a triangle
+// wave rounded off. (Per pixel the hardware cosine, a quarter or less of the
+// rate, would be most of the cost.)
+fn gust_cos(x: f32) -> f32 {
+  let y = abs(fract(x * 0.15915494) - 0.5) * 4.0 - 1.0;
+  return y * (1.5 - 0.5 * y * y);
+}
+// Nothing is drawn beyond this (m): what is left of the bands there is a few
+// pixels across, deep in the haze. They fade out from GUST_FADE.
+const GUST_FAR = 6000.0;
+const GUST_FADE = 3500.0;
+fn gust_on() -> bool { return G.gust[0].w > 0.0; }
+// The surface wind's direction (east, north on the camera's tangent plane).
+fn gust_dir() -> vec2f {
+  return normalize(vec2f(dot(G.gust[0].xyz, G.east.xyz), dot(G.gust[0].xyz, G.north.xyz)) + vec2f(1e-6, 0.0));
+}
+// The gust along the surface wind at P (camera-relative), in units of its RMS:
+// the field the aircraft flies through. Waves shorter than 2 minw (m) fade out
+// and those shorter than minw are left out, so nothing smaller than a dozen
+// pixels is drawn to shimmer, and far away only the long bands cost anything.
+fn gust_band(P: vec3f, minw: f32) -> f32 {
+  let kmax = 6.2831853 / minw;
+  var u = 0.0;
+  for (var s = 0; s < GUST_WAVES / GUST_PER; s++) {
+    let i0 = s * GUST_PER;
+    let fade = 1.0 - smoothstep(0.5 * kmax, kmax, length(G.gust[3 + i0].xyz));
+    if (fade <= 0.0) { break; }
+    let ca = G.gust[3 + GUST_WAVES + 2 * s];
+    let cb = G.gust[4 + GUST_WAVES + 2 * s];
+    var w = G.gust[3 + i0];
+    var su = ca.x * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[4 + i0]; su += ca.y * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[5 + i0]; su += ca.z * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[6 + i0]; su += ca.w * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[7 + i0]; su += cb.x * gust_cos(dot(w.xyz, P) + w.w);
+    w = G.gust[8 + i0]; su += cb.y * gust_cos(dot(w.xyz, P) + w.w);
+    u += su * fade;
+  }
+  return u;
+}
 // Position in the ocean's own coordinates (m, east and north), which wrap at a
 // multiple of every cascade's size (ocean.rs WRAP).
 fn ocean_coord(p: vec3f) -> vec2f {
@@ -2709,6 +2874,79 @@ fn snow_track_at(P: vec3f, dist: f32, fw: f32) -> vec4f {
   return vec4f(c.x, c.y, gx, gy);
 }
 
+// ------------------------------------------------------------ cold mornings
+// Hoar frost and valley mist (morning.rs; keep MIST_N, MIST_D0 and MIST_DV
+// the same as there). G.morning: the frost on sunlit ground and in shade,
+// the mist's extinction at full strength in a valley (1/m), its depth's share.
+const MIST_N = 48u;
+const MIST_D0 = 6.0;     // the mist's depth over flat ground (m)
+const MIST_DV = 100.0;   // ... and how much deeper in a valley (v = 1)
+const FROST_C = vec3f(0.56, 0.60, 0.66);
+fn frost_on() -> bool { return max(G.morning.x, G.morning.y) > 0.003; }
+// How white the frost lies on a spot the sun reaches `lit` (0..1) of.
+fn frost_k(lit: f32) -> f32 { return mix(G.morning.y, G.morning.x, clamp(lit, 0.0, 1.0)); }
+// How much a surface facing N gets the sun, with its shadow `sh`: the low
+// morning sun takes the frost first off what faces it.
+fn frost_lit(N: vec3f, sh: f32) -> f32 { return sh * smoothstep(0.02, 0.14, dot(N, G.sun_dir.xyz)); }
+fn mist_on() -> bool { return G.morning.z > 0.0 && G.mist_c.w > 0.0; }
+fn mist_cell(x: u32, y: u32) -> vec2f {
+  let k = y * MIST_N + x;
+  return unpack2x16float(G.mist[k >> 2u][k & 3u]);
+}
+// The valley at P (camera-relative), bilinear between the cells' centres:
+// its floor (m above sea level), how valley-like (-1 open water .. 1), and
+// how much mist there is this far out (1 on the map, fading out beyond it,
+// where the region's level stands in for the valleys).
+fn mist_map_at(P: vec3f) -> vec3f {
+  let n = f32(MIST_N);
+  let q = P - G.mist_c.xyz;
+  let xy = vec2f(dot(q, G.mist_e.xyz), dot(q, G.mist_n.xyz));
+  let g = xy / G.mist_c.w + (0.5 * n - 0.5);
+  let edge = min(min(g.x, n - 1.0 - g.x), min(g.y, n - 1.0 - g.y));
+  var m = G.mist_r.xy;
+  if (edge > 0.0) {
+    let i = min(vec2u(g), vec2u(MIST_N - 2u));
+    let f = g - vec2f(i);
+    let c = mix(mix(mist_cell(i.x, i.y), mist_cell(i.x + 1u, i.y), f.x), mix(mist_cell(i.x, i.y + 1u), mist_cell(i.x + 1u, i.y + 1u), f.x), f.y);
+    m = mix(m, vec2f(c.x + G.mist_e.w, c.y), smoothstep(0.0, 4.0, edge));
+  }
+  return vec3f(m, 1.0 - smoothstep(0.6 * G.mist_r.z, G.mist_r.z, length(xy)));
+}
+// The integral of clamp(u, 0, 1) from 0 to u.
+fn mist_ramp(u: f32) -> f32 { return select(select(u - 0.5, 0.5 * u * u, u < 1.0), 0.0, u < 0.0); }
+// The valley mist between the camera and P (camera-relative, `dist` = |P|,
+// rd = P / dist): rgb the light it sends toward the camera, a what it lets
+// through. Its top is flat over a valley (morning.rs): the valley of the
+// path's lower end sets it, the density ramps up across a soft top and the
+// path's mean density is worked out in closed form (no march).
+fn mist_along(P: vec3f, rd: vec3f, dist: f32) -> vec4f {
+  let hc = G.up.w;
+  let hp = length(P - G.planet.xyz) - G.planet.w;
+  if (min(hc, hp) > G.mist_n.w) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let low = select(P, vec3f(0.0), hc < hp);
+  let m = mist_map_at(low);
+  let v = max(m.y, 0.0);
+  let w = (0.12 + 0.88 * v) * smoothstep(-0.25, 0.0, m.y) * m.z;
+  if (w <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let depth = (MIST_D0 + MIST_DV * v) * G.morning.w;
+  let top = m.x + depth;
+  let soft = 0.35 * depth + 2.0;
+  let u0 = (top - hc) / soft + 0.5;
+  let u1 = (top - hp) / soft + 0.5;
+  var mean = clamp(0.5 * (u0 + u1), 0.0, 1.0);
+  if (abs(u1 - u0) > 1e-3) { mean = (mist_ramp(u1) - mist_ramp(u0)) / (u1 - u0); }
+  let tau = G.morning.z * w * dist * mean;
+  if (tau < 1e-4) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let T = exp(-tau);
+  // Lit like a pale, thick cloud: the sky's light and the sun's, brightest
+  // looking toward a low sun (forward scattering).
+  let l = light_at_nv(low);
+  let mu = max(dot(l.upn, G.sun_dir.xyz), 0.0);
+  let fwd = pow(max(dot(rd, G.sun_dir.xyz), 0.0), 8.0);
+  let L = 0.9 * (l.sun * (0.2 + 0.4 * mu + 1.6 * fwd) / PI + l.amb * 1.2);
+  return vec4f(L * (1.0 - T), T);
+}
+
 fn shade(P: vec3f, N: vec3f, albedo: vec3f) -> vec3f {
   let l = light_at(P);
   let ndl = max(dot(N, G.sun_dir.xyz), 0.0);
@@ -2734,27 +2972,34 @@ fn shade_lit(P: vec3f, N: vec3f, albedo: vec3f, l: Light, sh: f32) -> vec3f {
 }
 
 // the season on the vegetation (season.rs, G.alto.zw): z the broadleaf trees'
-// turn (-1 fresh spring green, 0 summer, 1 full autumn), w dormancy (1 bare
-// and brown). broadleaf greens are told from the conifers' by their hue: the
-// conifers keep their dark blue green all year.
-fn season_leaf(albedo: vec3f, seed: f32) -> vec3f {
+// turn (-1 fresh spring green, 0 summer, 1 full autumn), w dormancy (1 bare).
+// `ever` 1 for the species that keep their leaves (trees.rs `evergreen`: the
+// conifers keep their dark blue green all year), 0 for the others, which
+// turn yellow, orange and red by stand in the autumn, brown as the leaves
+// fall, stand as grey brown twigs through the winter (some oaks and beeches
+// holding on to their dead brown leaves) and bud a fresh yellow green in the
+// spring.
+fn season_leaf(albedo: vec3f, seed: f32, ever: f32) -> vec3f {
   let turn = G.alto.z;
   let dorm = G.alto.w;
-  if (abs(turn) < 0.001 && dorm < 0.001) { return albedo; }
-  let g = max(albedo.g, 1e-4);
-  let broad = smoothstep(0.42, 0.62, albedo.r / g) * (1.0 - smoothstep(0.62, 0.85, albedo.b / g));
+  let broad = 1.0 - ever;
+  if ((abs(turn) < 0.001 && dorm < 0.001) || broad <= 0.0) { return albedo; }
   let lum = dot(albedo, vec3f(0.3, 0.59, 0.11));
   var c = albedo;
   if (turn > 0.0) {
     // yellow, orange and red by stand of trees, browning late on.
     let hue = fract(seed * 7.31);
     let warm = mix(mix(vec3f(1.25, 0.95, 0.18), vec3f(1.45, 0.62, 0.12), smoothstep(0.3, 0.7, hue)), vec3f(1.3, 0.32, 0.12), smoothstep(0.75, 0.95, hue));
-    c = mix(c, warm * lum * 1.6, broad * smoothstep(0.0, 0.6, turn) * (0.55 + 0.45 * fract(seed * 3.7)));
+    let brown = vec3f(0.95, 0.62, 0.30);
+    let t = smoothstep(0.0, 0.6, turn);
+    c = mix(c, mix(warm, brown, dorm) * lum * 1.6, broad * t * (0.55 + 0.45 * fract(seed * 3.7)));
   } else {
     c = mix(c, c * vec3f(1.12, 1.18, 0.75), broad * (-turn) * 0.7);
   }
-  // bare twigs, grey brown.
-  return mix(c, vec3f(0.32, 0.27, 0.22) * max(lum, 0.03) * 1.4, broad * dorm * 0.85);
+  // bare twigs, grey brown; some stands keep their dead leaves, warmer.
+  let held = smoothstep(0.6, 0.9, fract(seed * 5.3)) * 0.6;
+  let bare = mix(vec3f(0.30, 0.27, 0.24), vec3f(0.42, 0.28, 0.16), held) * max(lum, 0.03) * 1.4;
+  return mix(c, bare, broad * dorm * 0.95);
 }
 
 // grass and crops going to straw and olive brown when dormant, and browning a little in autumn.

@@ -33,6 +33,14 @@ const K_MAX: f64 = std::f64::consts::TAU / 2.0;
 /// Waves per shell: two orthogonal triads.
 const PER: usize = 6;
 const WAVES: usize = SHELLS * PER;
+/// The shells drawn on the ground and water (`GustField::visible`): from
+/// 1.5 km down to 31 m, the gusts a pilot can see coming across a field or
+/// a lake. (Shorter ones are left to the shader's own ripple near the camera.)
+pub const VIS_FIRST: usize = 5;
+pub const VIS_SHELLS: usize = 15;
+pub const VIS_WAVES: usize = VIS_SHELLS * PER;
+/// rows of four `visible` writes: the waves, then their weights, two rows a shell
+pub const VIS_ROWS: usize = VIS_WAVES + 2 * VIS_SHELLS;
 
 /// The waves, one array per quantity (so the sampling loop vectorises),
 /// shell by shell: wave `n` is in shell `n / PER`.
@@ -226,6 +234,36 @@ impl GustField {
         vh - up * vh.dot(up) + up * vw.dot(up)
     }
 
+    /// The same field for drawing (common.wgsl `gust_band`): the waves of
+    /// shells `VIS_FIRST..VIS_FIRST + VIS_SHELLS` (1.5 km down to 31 m), each
+    /// wavevector (planet frame) with its phase at `cam` (planet frame), the
+    /// field sampled at `cam - slip`, and the weight of each wave in the
+    /// component of the gust along `along` (unit), shared out over the shells
+    /// as a von Kármán spectrum of length scale `len` (m) asks and scaled so
+    /// the sum has unit RMS. Written to `out` from index 0: the waves, then
+    /// their weights, a shell's six in two rows (`VIS_ROWS` rows in all). The waves are the
+    /// ones `at` sums, where they are, so what is drawn is the gust the
+    /// aircraft flies into (in that band of sizes; its strength is left to
+    /// the shader).
+    pub fn visible(&self, cam: DVec3, slip: DVec3, along: DVec3, len: f64, out: &mut [[f32; 4]]) {
+        let sh = shares(&self.k, &self.dk, len);
+        let x = cam - self.drift - slip;
+        let w = &*self.waves;
+        let mut c = [0.0f64; VIS_WAVES];
+        let mut var = 0.0;
+        for j in 0..VIS_WAVES {
+            let n = VIS_FIRST * PER + j;
+            let ph = (w.kx[n] * x.x + w.ky[n] * x.y + w.kz[n] * x.z + w.phase[n]).rem_euclid(std::f64::consts::TAU);
+            out[j] = [w.kx[n] as f32, w.ky[n] as f32, w.kz[n] as f32, ph as f32];
+            c[j] = sh[n / PER].sqrt() * w.pol[n].dot(along);
+            var += 0.5 * c[j] * c[j];
+        }
+        let s = 1.0 / var.max(1e-12).sqrt();
+        for j in 0..VIS_WAVES {
+            out[VIS_WAVES + 2 * (j / PER) + (j % PER) / 4][(j % PER) % 4] = (c[j] * s) as f32;
+        }
+    }
+
     /// Whether there is any turbulence to sample.
     pub fn calm(&self) -> bool {
         self.amp_h.iter().chain(self.amp_w.iter()).all(|a| *a == 0.0)
@@ -402,6 +440,54 @@ mod tests {
         let (a, b) = (f.at(p, DVec3::Z), f.at(p + DVec3::X * 0.002, DVec3::Z));
         assert!(a.is_finite() && (a - b).length() < 1e-2);
         assert!(f.at(DVec3::splat(4.0e7), DVec3::Z).is_finite());
+    }
+
+    /// What the shader makes of `visible`'s rows at `p` (camera-relative, f32 as on the GPU).
+    fn drawn(rows: &[[f32; 4]], p: glam::Vec3) -> f64 {
+        let mut u = 0.0f32;
+        for j in 0..VIS_WAVES {
+            let w = rows[j];
+            u += rows[VIS_WAVES + 2 * (j / PER) + (j % PER) / 4][(j % PER) % 4] * (w[0] * p.x + w[1] * p.y + w[2] * p.z + w[3]).cos();
+        }
+        u as f64
+    }
+
+    #[test]
+    fn the_drawn_gusts_are_the_field_the_aircraft_flies_through() {
+        // The along-wind gust drawn on the ground follows the field's own,
+        // well away from the camera, after the field has drifted, and on
+        // the planet's surface millions of metres out.
+        let mut f = GustField::new(21);
+        f.set(2.0, 150.0, 1.0, 150.0);
+        f.advance(500.0, DVec3::new(6.0, -3.0, 0.5), 2.0);
+        let cam = DVec3::new(4.1e6, 1.2e6, 4.6e6);
+        let up = cam.normalize();
+        let along = DVec3::new(0.3, 1.0, 0.0);
+        let along = (along - up * along.dot(up)).normalize();
+        let mut rows = vec![[0f32; 4]; VIS_ROWS];
+        f.visible(cam, DVec3::ZERO, along, 150.0, &mut rows);
+        let (mut sxy, mut sxx, mut syy, mut n) = (0.0, 0.0, 0.0, 0.0);
+        for i in 0..2000 {
+            let p = DVec3::new(((i * 37) % 101) as f64 - 50.0, ((i * 53) % 103) as f64 - 51.0, ((i * 29) % 97) as f64 - 48.0) * 30.0;
+            let (a, b) = (f.at(cam + p, up).dot(along), drawn(&rows, p.as_vec3()));
+            sxy += a * b;
+            sxx += a * a;
+            syy += b * b;
+            n += 1.0;
+        }
+        let r = sxy / (sxx * syy).sqrt();
+        let rms = (syy / n).sqrt();
+        println!("drawn vs field correlation {r:.3}, drawn RMS {rms:.2}");
+        assert!(r > 0.85, "{r}");
+        assert!((0.6..1.5).contains(&rms), "{rms}");
+    }
+
+    #[test]
+    fn the_shader_has_room_for_the_drawn_waves() {
+        // common.wgsl: Globals.gust is array<vec4f, 123>, GUST_WAVES = 90, GUST_PER = 6.
+        assert_eq!((crate::render::GUST_G, VIS_WAVES, PER), (123, 90, 6));
+        let wgsl = include_str!("shaders/common.wgsl");
+        assert!(wgsl.contains("gust: array<vec4f, 123>") && wgsl.contains("const GUST_WAVES = 90;") && wgsl.contains("const GUST_PER = 6;"));
     }
 
     #[test]

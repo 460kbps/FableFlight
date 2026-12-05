@@ -33,6 +33,21 @@ pub fn at(lat: f64, doy: f64) -> (f32, f32) {
     ((turn * k) as f32, (dormant * k) as f32)
 }
 
+/// The farming year on the cropland (Globals `fields`, terrain.wgsl
+/// `farm_year`): the day of the farming year, its fraction the time of day
+/// (local solar time at `lon` degrees; the north's calendar, the south's
+/// half a year on), how much the seasons show (none in the tropics, where
+/// the crops follow the rains instead), and how many days later than at 45
+/// degrees the spring comes (and earlier the autumn: as `at`), 1 when `on`
+/// (the World details setting). `doy` the day of the year (UTC), `utc` hours.
+pub fn fields(lat: f64, lon: f64, doy: f64, utc: f64, on: bool) -> [f32; 4] {
+    let k = smooth(20.0, 35.0, lat.abs());
+    let x = doy.floor() + (utc + lon / 15.0) / 24.0;
+    let d = if lat < 0.0 { (x + 182.0).rem_euclid(365.0) } else { x.rem_euclid(365.0) };
+    let shift = (lat.abs() - 45.0).clamp(-15.0, 20.0) * 1.2;
+    [d as f32, k as f32, shift as f32, if on { 1.0 } else { 0.0 }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::at;

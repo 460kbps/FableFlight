@@ -658,12 +658,29 @@ impl Game {
             }
             // Birds (birds.rs): fly, dive out of the way, now and then strike.
             if !in_menu {
+                crate::gputime::cpu("sim.destruction+birds");
                 for s in self.step_birds(dt) {
                     self.bird_strike(s, &mut femit);
                 }
+                crate::gputime::cpu("birds.step");
                 self.step_balloons(dt);
                 self.step_turbines(dt);
             }
+        }
+        // (Paused too: the ferries keep to the clock, and the boats are placed.)
+        if !in_menu {
+            crate::gputime::cpu("sim.destruction+birds");
+            self.step_boats(dt);
+            crate::gputime::cpu("boats.step");
+            self.step_trains(dt);
+            crate::gputime::cpu("trains.step");
+            self.step_airlife(dt, in_menu);
+            crate::gputime::cpu("airlife.step");
+            self.step_helis(dt, in_menu);
+            crate::gputime::cpu("helis.step");
+            self.step_details(dt_real);
+            self.step_harvest(dt);
+            crate::gputime::cpu("harvest.step");
         }
         crate::gputime::cpu("sim.destruction+birds");
         let booms: Vec<f32> = self.destr.booms.drain(..).collect();
@@ -1053,6 +1070,75 @@ impl Game {
                     upv = u;
                 }
             }
+            // (--boat-view: looking at the nearest boat of a kind.)
+            if let Some([kind, yaw, pitch, dist]) = self.boat_view {
+                if let Some((p, f, len)) = self.boats.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    let at = p + u * (0.08 * len);
+                    cam = at + (-f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (at - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--airlife-view: looking at the nearest of a kind at the small airfields.)
+            if let Some([kind, yaw, pitch, dist]) = self.airlife_view {
+                if let Some((p, f, size)) = self.airlife.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let f = (f - u * f.dot(u)).normalize_or(f);
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    let at = p + u * (0.15 * size);
+                    cam = at + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (at - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--heli-view: looking at the nearest emergency helicopter of a kind.)
+            if let Some([kind, yaw, pitch, dist]) = self.heli_view {
+                if let Some((p, f)) = self.helis.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let f = (f - u * f.dot(u)).normalize_or(f);
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    cam = p + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (p - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--train-view: looking at the nearest moving train of a kind.)
+            if let Some([kind, yaw, pitch, dist]) = self.train_view {
+                if let Some((p, f, _)) = self.trains.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    let at = p + u * 2.0;
+                    cam = at + (f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (at - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--bird-view: looking at the nearest flock doing something.)
+            if let Some([kind, yaw, pitch, dist]) = self.bird_view {
+                if let Some((p, f)) = self.birds.view_target(kind as i32, self.plane.pos) {
+                    let u = p.normalize();
+                    let f = (f - u * f.dot(u)).normalize_or(u.any_orthonormal_vector());
+                    let r = f.cross(u).normalize();
+                    let (y, pt) = (yaw.to_radians(), pitch.to_radians());
+                    cam = p + (-f * y.cos() * pt.cos() + r * y.sin() * pt.cos() + u * pt.sin()) * dist;
+                    dir = (p - cam).normalize();
+                    upv = u;
+                }
+            }
+            // (--detail-view: looking at the nearest lighthouse, stadium, signalled junction.)
+            if let Some((c, d, u)) = self.detail_view_target() {
+                (cam, dir, upv) = (c, d, u);
+            }
+            // (--ramp-view: looking at the nearest ramp vehicle of a kind.)
+            if let Some((c, d, u)) = self.ramp_view_target() {
+                (cam, dir, upv) = (c, d, u);
+            }
             self.cam_pos = cam;
             self.cam_look = self.plane.pos;
         }
@@ -1171,10 +1257,13 @@ impl Game {
         }
         crate::gputime::cpu("world.photo3d_stream");
         if dt > 0.0 {
-            self.world.update_traffic(dt as f32, focus_abs);
-            let local = (self.utc + geo::pos_to_lla(focus_abs).1.to_degrees() / 15.0).rem_euclid(24.0);
+            self.world.update_traffic(dt as f32, focus_abs, self.time as f32);
+            let (weekday, local) = calendar::weekday(self.doy, self.utc, geo::pos_to_lla(focus_abs).1.to_degrees());
             let player = (!self.crashed && !in_menu).then_some(self.plane.pos);
-            self.world.update_airports(dt as f32, self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32, (cars::activity(local as f32) * 1.2).clamp(0.25, 1.0), player, focus_abs);
+            self.world.update_airports(dt as f32, self.wx.wind_from as f32, (self.wx.wind * 1.94384) as f32, (cars::activity(local as f32, weekday) * 1.2).clamp(0.25, 1.0), player, focus_abs);
+            crate::gputime::cpu("world.traffic+airports_sim");
+            self.step_ramps(dt as f32, focus_abs, in_menu);
+            crate::gputime::cpu("ramp.step");
         }
 
         crate::gputime::cpu("world.traffic+airports_sim");
@@ -1374,7 +1463,23 @@ impl Game {
             det_mean: [[1.0 / 0.35, 1.0 / 0.35, 1.0 / 0.35, 1.0]; 16],
             det_hmean: [[0.5; 4]; 4],
             flood: [[0.0; 4]; 16],
+            wake: [[0.0; 4]; 4],
+            gust: self.gust_globals(in_menu, cam, delta, dt),
+            fields: if in_menu { [0.0; 4] } else { self.field_year(self.cam_pos) },
+            life: if in_menu {
+                [0.0; 4]
+            } else {
+                let (wd, local) = calendar::weekday(self.doy, self.utc, clon.to_degrees());
+                [local as f32, wd as f32, 1.0, 0.0]
+            },
+            harvest: harvest::EMPTY,
             pit_adapt: [dir.x as f32, dir.y as f32, dir.z as f32, if self.cam_mode == 1 && !self.crashed && !in_menu { self.head.adapt } else { 0.0 }],
+            morning: [0.0; 4],
+            mist_c: [0.0; 4],
+            mist_e: [0.0; 4],
+            mist_n: [0.0; 4],
+            mist_r: [0.0; 4],
+            mist: [[0; 4]; morning::MIST_V4],
             ctr: [[0.0; 4]; 2 * contrails::MAX_SHADOWS],
             ctr_n: [0.0; 4],
         };
@@ -1382,6 +1487,9 @@ impl Game {
             // (Last frame's trails: they are stepped further on, with the world.)
             g.ctr_n[0] = self.contrails.shadow_globals(cam, &mut g.ctr) as f32;
         }
+        crate::gputime::cpu("globals");
+        self.morning_globals(&mut g, cam, agl, in_menu);
+        crate::gputime::cpu("morning.frost+mist");
         if !in_menu {
             let cells = self.wx.storm_cells(cam);
             let storm_w = DVec3::new(g.storm[0] as f64, g.storm[1] as f64, g.storm[2] as f64);
@@ -1631,9 +1739,17 @@ impl Game {
         let mut fall = Vec::new();
         let mut air_lights = if no_aircraft() { Vec::new() } else { own_lights };
         if !in_menu {
-            let local = (self.utc + clon.to_degrees() / 15.0).rem_euclid(24.0);
+            let (weekday, local) = calendar::weekday(self.doy, self.utc, clon.to_degrees());
             let sun_up = geo::enu(cam).2.dot(self.sun_dir());
-            self.world.car_instances(cam, cars::activity(local as f32), sun_up, &mut insts, &mut air_lights);
+            self.world.car_instances(cam, cars::activity(local as f32, weekday), sun_up, &mut insts, &mut air_lights);
+            self.night_cars = 0;
+            crate::gputime::cpu("cars.instances");
+            if sun_up < 0.06 {
+                let before = air_lights.len();
+                self.world.car_lights(cam, cars::activity(local as f32, weekday), self.time, self.details_level(), &mut air_lights);
+                self.night_cars = air_lights.len() - before;
+                crate::gputime::cpu("cars.lights");
+            }
             self.n_cars = insts.len();
             self.destr.instances(cam, &mut insts, &mut fall);
             self.destr.skin_frame(cam);
@@ -1643,8 +1759,10 @@ impl Game {
             self.ground_instances(cam, &mut insts);
             let world = &self.world;
             let before = insts.len();
+            crate::gputime::cpu("instances(cars,airport,birds)");
             self.birds.instances(cam, 2.0 * (fov as f64 * 0.5).tan() / h as f64, &|rel, r| world.in_view(rel, r), &mut insts);
             self.bird_insts = insts.len() - before;
+            crate::gputime::cpu("birds.instances");
             self.balloons.instances(cam, self.time, &|rel, r| world.in_view(rel, r), &mut insts, &mut people);
             let wind = self.turbine_wind(cam);
             let before = insts.len();
@@ -1653,11 +1771,25 @@ impl Game {
             let before = insts.len();
             self.power.instances(cam, self.power_level.unwrap_or(self.gfx_eff.power), &|rel, r| world.in_view(rel, r), &mut insts, &mut wires);
             self.power_drawn = (insts.len() - before, wires.len());
+            crate::gputime::cpu("instances(cars,airport,birds)");
+            g.wake = self.boat_instances(cam, dt, sun_up < -0.02, &mut insts, &mut air_lights);
+            crate::gputime::cpu("boats.instances");
+            self.train_instances(cam, sun_up < 0.02, &mut insts, &mut air_lights);
+            crate::gputime::cpu("trains.instances");
+            self.airlife_instances(cam, dt, sun_up < 0.08, &mut insts, &mut air_lights, &mut people, &mut objs);
+            crate::gputime::cpu("airlife.instances");
+            self.detail_instances(cam, sun_up, dt, 2.0 * (fov as f64 * 0.5).tan() / h as f64, &mut insts, &mut air_lights);
+            self.ramp_instances(cam, sun_up < 0.08, &mut insts, &mut air_lights);
+            crate::gputime::cpu("ramp.instances");
+            self.heli_instances(cam, sun_up < 0.08, &mut insts, &mut air_lights);
+            crate::gputime::cpu("helis.instances");
+            self.harvest_instances(cam, sun_up, &mut insts, &mut air_lights, &mut g.harvest);
+            crate::gputime::cpu("harvest.instances");
             self.n_scenery = scenery.len();
             // The apron floodlights are on from dusk to dawn.
             let on = 1.0 - ((sun_up as f32 + 0.08) / 0.18).clamp(0.0, 1.0);
-            if on > 0.0 {
-                self.world.flood_globals(cam, on, &mut g.flood);
+            if on > 0.0 || !self.stadium_floods.is_empty() {
+                self.world.flood_globals(cam, on, &self.stadium_floods, &mut g.flood);
             }
             self.world.photo_beacons(cam, &mut air_lights);
         }
@@ -1756,6 +1888,27 @@ impl Game {
                     let (w, s, st) = self.power.counts();
                     log::info!("power lines {w} near ({s} supports, {st} standing; {} drawn, {} spans of wire)", self.power_drawn.0, self.power_drawn.1);
                 }
+                if self.birds.count() > 0 {
+                    log::info!("birds: {}", self.birds.census());
+                }
+                let (als, alc, alj) = self.airlife.count();
+                if als > 0 {
+                    log::info!("airfield life: {als} fields, {alc} aircraft, {alj} parachutists ({} drawn in {} pieces, {} as full models, nearest {:.0} m)", self.airlife.drawn.0, self.airlife.drawn.1, self.airlife_full.len(), self.airlife.nearest);
+                    log::info!("airfield life: {}", self.airlife.summary(cam));
+                }
+                if self.trains.count() > 0 {
+                    let (near, moving, held) = self.trains.census();
+                    log::info!("trains {} ({} drawn in {} pieces, nearest {:.0} m; {near} within 3 km, {moving} running, {held} held up)", self.trains.count(), self.trains.drawn.0, self.trains.drawn.1, self.trains.nearest);
+                }
+                if self.boats.count() > 0 {
+                    log::info!("boats {} ({} drawn in {} pieces, nearest {:.0} m)", self.boats.count(), self.boats.drawn.0, self.boats.drawn.1, self.boats.nearest);
+                }
+                self.log_details();
+                let rs = self.world.ramp_summary();
+                if !rs.is_empty() {
+                    log::info!("ramp: {rs}");
+                }
+                self.log_helis();
                 if self.turbines.count() > 0 {
                     let (d, h) = self.turbines.nearest(self.prev_cam);
                     log::info!("wind turbines {} near ({} standing, {} pieces drawn, nearest {:.0} m, its foot at {:.0} m)", self.turbines.count(), self.turbines.standing(), self.turbine_insts, d, h);
@@ -1808,7 +1961,7 @@ impl Game {
                     _ => None,
                 })
                 .collect();
-            self.contrails.step(dt, cam, &self.wx, self.doy, Some((&self.plane, !self.crashed)), &self.live.planes, &apt_air, &self.mp_players);
+            self.contrails.step(dt, cam, &self.wx, self.doy, Some((&self.plane, !self.crashed)), &self.live.planes, &apt_air, &self.mp_players, &self.airlife.spray, &self.harvest.dust);
             self.contrails.build_draw(cam, vp, &mut self.contrail_draw);
         } else {
             if !self.gfx.contrails && self.contrails.trail_count() > 0 {
@@ -1836,7 +1989,7 @@ impl Game {
         };
         let rain_drops = if in_menu || (self.cam_rain < 0.002 && self.cam_blow < 0.01) { 0 } else { render::RAIN_DROPS };
         crate::gputime::cpu("shore+fields+misc");
-        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads, xr_base, vr_orbs, vr_overlay, vr_globe, vr_vignette });
+        self.r.render(Frame { rain_drops, bolts, contrails: &self.contrail_draw, smoke: &self.smoke_draw, wake: if in_menu { None } else { self.boats.wake.frame() }, g, tiles, tess, details, photo, skins, skin_slots, fields, lights: air_lights, objs, insts, scenery, people, wires, fall, near, casc_vp, casc_skip, shore: sf.step, shore_c, shore_tiles, psim, sim_steps: dt > 0.0, fluid, ocean: self.world.water_in_view().then(|| self.world.ocean.uniform()), egui: Some(ui), shot, cover, glow: glow_px, snow: snow_px, snow_tracks: snow_tr_uploads, xr_base, vr_orbs, vr_overlay, vr_globe, vr_vignette });
         self.finish_mcp_shots();
         if (had_shots && std::env::args().any(|a| a == "--shot") && self.record.is_none()) || rec_done {
             self.quit_why = "shots or recording done";

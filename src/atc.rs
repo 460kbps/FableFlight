@@ -311,6 +311,9 @@ pub struct Ctx {
     pub runway_busy: bool,
     /// a jet: the departure clearance climbs higher.
     pub jet: bool,
+    /// the small-airfield life (airlife.rs) at the field nearest the player:
+    /// its index, aircraft in the circuit, gliders flying, parachutists dropping.
+    pub life: Option<(u32, usize, bool, bool)>,
 }
 
 /// a reply due: when, who, the station, the words shown. a call from the
@@ -687,7 +690,24 @@ impl Atc {
             }
             Req::Advisory => {
                 self.say(c.now, Who::Pilot, &st, format!("{st}, {you}, request airport advisory."));
-                self.reply(later, &st, format!("{you}, {}, {wind}, favoured runway {}, {qnh}, no reported traffic.", place_name(a), say_rwy(&rwy)));
+                // (What is known of the circuit: the airfield life there.)
+                let traffic = match c.life.filter(|l| l.0 == f.apt) {
+                    Some((_, n, glide, para)) if n > 0 || glide || para => {
+                        let mut parts = Vec::new();
+                        if n > 0 {
+                            parts.push(if n == 1 { "one aircraft in the pattern".to_string() } else { format!("{n} aircraft in the pattern") });
+                        }
+                        if glide {
+                            parts.push("glider flying in progress".into());
+                        }
+                        if para {
+                            parts.push("parachute dropping in progress".into());
+                        }
+                        parts.join(", ")
+                    }
+                    _ => "no reported traffic".into(),
+                };
+                self.reply(later, &st, format!("{you}, {}, {wind}, favoured runway {}, {qnh}, {traffic}.", place_name(a), say_rwy(&rwy)));
             }
             Req::AnnounceTaxi | Req::AnnounceDeparture | Req::AnnounceInbound | Req::AnnounceFinal | Req::AnnounceClear => {
                 let p = place_name(a);
@@ -898,6 +918,8 @@ impl Game {
         let busy = self.world.airfield_near(self.plane.pos, 6_000.0).is_some_and(|f| {
             f.traffic.movers.iter().any(|m| matches!(m.phase, crate::traffic::Phase::Final | crate::traffic::Phase::Roll | crate::traffic::Phase::Rollout))
         });
+        let life = self.airlife.near_field(self.plane.pos, 20_000.0);
+        let busy = busy || life.is_some_and(|(_, d, l)| l.3 && d < 6_000.0);
         let db = Db::get();
         let dest = self.plan.destination().and_then(|w| db.find(&w.ident));
         Ctx {
@@ -916,6 +938,7 @@ impl Game {
             cruise_ft: (dest.is_some() && self.plan.cruise_ft > 0.0).then_some(self.plan.cruise_ft),
             runway_busy: busy,
             jet: self.spec.is_jet(),
+            life: life.map(|(i, _, l)| (i, l.0, l.1, l.2)),
         }
     }
 
@@ -1233,7 +1256,7 @@ mod tests {
         let db = Db::get();
         let sfo = &db.apts[db.find("KSFO").expect("sfo") as usize];
         let gnd = stations(db.find("KSFO").unwrap()).into_iter().find(|f| f.kind == Kind::Gnd).expect("ground");
-        let c = Ctx { now: 100.0, lat: sfo.lat, lon: sfo.lon, alt_ft: 13.0, agl_ft: 0.0, on_ground: true, kt: 0.0, wind_from: 280.0, wind_kt: 10.0, qnh: 1013.0, utc: 12.0, dest: None, cruise_ft: None, runway_busy: false, jet: false };
+        let c = Ctx { now: 100.0, lat: sfo.lat, lon: sfo.lon, alt_ft: 13.0, agl_ft: 0.0, on_ground: true, kt: 0.0, wind_from: 280.0, wind_kt: 10.0, qnh: 1013.0, utc: 12.0, dest: None, cruise_ft: None, runway_busy: false, jet: false, life: None };
         let mut a = Atc { com: gnd.mhz, ..Default::default() };
         let said = "San Francisco Ground, Fable 123, at the ramp, request taxi with information alpha.";
         a.heard(said, "FABLE 123", &c);
@@ -1260,7 +1283,7 @@ mod tests {
         let db = Db::get();
         let sfo = db.find("KSFO").expect("sfo");
         let a = &db.apts[sfo as usize];
-        let c = |now: f64| Ctx { now, lat: a.lat, lon: a.lon, alt_ft: 13.0, agl_ft: 0.0, on_ground: true, kt: 0.0, wind_from: 290.0, wind_kt: 9.0, qnh: 1013.0, utc: 12.0, dest: None, cruise_ft: None, runway_busy: false, jet: false };
+        let c = |now: f64| Ctx { now, lat: a.lat, lon: a.lon, alt_ft: 13.0, agl_ft: 0.0, on_ground: true, kt: 0.0, wind_from: 290.0, wind_kt: 9.0, qnh: 1013.0, utc: 12.0, dest: None, cruise_ft: None, runway_busy: false, jet: false, life: None };
         let mut atc = Atc::with_auto(true);
         let field = controller::Field { idx: sfo, runway: Some("28R".into()), ..Default::default() };
         let mut s = controller::Situation { lat: a.lat, lon: a.lon, alt_ft: 13.0, on_ground: true, engine: true, field: Some(field), wind_from: 290.0, wind_kt: 9.0, qnh: 1013.0, ..Default::default() };

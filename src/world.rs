@@ -24,6 +24,9 @@ struct Tile {
     water: Vec<bool>,
     /// how much of the ocean's long waves the water shows (sources.rs TileData::sea)
     sea: Vec<f32>,
+    /// what covers the ground (sources.rs LC_*, GC_*; 0 unknown) on a
+    /// COVER x COVER grid, from the tile's ground mask (`cover_grid`)
+    cover: Vec<u8>,
     /// any water on the tile, so the ocean fft can idle without it.
     wet: bool,
     last_used: u64,
@@ -31,6 +34,27 @@ struct Tile {
     generation: u32,
     refreshing: bool,
 }
+/// Side of a tile's land cover grid (`Tile::cover`).
+const COVER: usize = 64;
+
+/// The land cover grid of a tile from its full-size ground mask (sources.rs
+/// `ground_mask`: water in R, the class in B's low nibble), every fourth
+/// texel: 15 where it is water.
+fn cover_grid(mask: &[u8]) -> Vec<u8> {
+    let step = crate::sources::MASK / COVER;
+    let mut out = vec![0u8; COVER * COVER];
+    if mask.len() < crate::sources::MASK * crate::sources::MASK * 4 {
+        return out;
+    }
+    for y in 0..COVER {
+        for x in 0..COVER {
+            let i = ((y * step + step / 2) * crate::sources::MASK + x * step + step / 2) * 4;
+            out[y * COVER + x] = if mask[i] > 127 { 15 } else { mask[i + 2] & 15 };
+        }
+    }
+    out
+}
+
 enum Slot {
     Loading,
     Ready(Box<Tile>),
@@ -60,6 +84,9 @@ struct BTile {
     fine_t: f32,
     /// distance scale of its tallest height class (buildings::HCLASS)
     tall: f32,
+    /// the houses' chimneys and the yards where a bonfire may be lit (smoke.rs)
+    chimneys: Vec<crate::buildings::Chimney>,
+    yards: Vec<crate::buildings::Yard>,
 }
 /// How far from the camera a floodlight still lights the ground (m).
 const FLOOD_REACH: f64 = 3000.0;
@@ -78,6 +105,8 @@ pub struct Field {
     /// floodlights that light the ground: lamp (relative to `geo.center`), beam direction
     floods: Vec<(Vec3, Vec3)>,
     pub traffic: crate::traffic::Traffic,
+    /// the ramp's vehicles, out while the camera is near (ramp.rs)
+    pub ramp: Option<Box<crate::ramp::Ramp>>,
     last_used: u64,
 }
 enum FSlot {
@@ -345,6 +374,30 @@ impl World {
     /// photorealistic 3D mesh inside its zone (buildings included), our own
     /// terrain everywhere else.
     /// Whether a sphere (camera-relative centre, radius) is in this frame's view.
+    /// The building tiles loaded within `reach` of `cam` that have chimneys
+    /// or yards (smoke.rs), into `out` (cleared first).
+    pub fn smoke_tiles(&self, cam: DVec3, reach: f64, out: &mut Vec<TileId>) {
+        out.clear();
+        for (id, s) in &self.builds {
+            if let BSlot::Ready(b) = s
+                && (!b.chimneys.is_empty() || !b.yards.is_empty())
+                && (b.center - cam).length() < reach + b.radius
+            {
+                out.push(*id);
+            }
+        }
+        // (A steady order, so the tiles are gone through in turn.)
+        out.sort_unstable_by_key(|id| (id.y, id.x));
+    }
+
+    /// A loaded building tile's centre (planet frame), its houses' chimneys and its yards.
+    pub fn tile_smoke(&self, id: TileId) -> Option<(DVec3, &[crate::buildings::Chimney], &[crate::buildings::Yard])> {
+        match self.builds.get(&id) {
+            Some(BSlot::Ready(b)) => Some((b.center, &b.chimneys, &b.yards)),
+            _ => None,
+        }
+    }
+
     pub fn in_view(&self, rel: DVec3, r: f64) -> bool {
         self.frustum.as_ref().map(|f| f.sphere(rel, r)).unwrap_or(true)
     }
@@ -619,6 +672,22 @@ impl World {
         Some(Ground { h, water: false })
     }
 
+    /// What covers the ground at a lat/lon (sources.rs LC_WOOD .. GC_PITCH;
+    /// 0 none mapped; 15 water), from the most detailed tile loaded there.
+    pub fn cover(&self, lat: f64, lon: f64) -> Option<u8> {
+        let (mx, my) = (geo::lon_to_merc_x(lon).rem_euclid(1.0), geo::lat_to_merc_y(lat));
+        for z in (2..=self.max_zoom).rev() {
+            let id = TileId::at_merc(mx, my, z);
+            if let Some(Slot::Ready(t)) = self.tiles.get(&id) {
+                let n = (1u64 << z) as f64;
+                let (u, v) = (mx * n - id.x as f64, my * n - id.y as f64);
+                let (x, y) = (((u * COVER as f64) as usize).min(COVER - 1), ((v * COVER as f64) as usize).min(COVER - 1));
+                return t.cover.get(y * COVER + x).copied();
+            }
+        }
+        None
+    }
+
     /// Building or bridge deck over a lat/lon.
     pub fn building(&self, lat: f64, lon: f64) -> Option<BHit> {
         if self.hidden(lat, lon) {
@@ -886,8 +955,9 @@ impl World {
         self.craters.push((pos, radius));
     }
 
-    /// Drive the traffic on the tiles around a point.
-    pub fn update_traffic(&mut self, dt: f32, focus: DVec3) {
+    /// Drive the traffic on the tiles around a point; `time`: the clock
+    /// the traffic signals keep (Globals time.x).
+    pub fn update_traffic(&mut self, dt: f32, focus: DVec3, time: f32) {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let mut exits: Vec<(TileId, cars::Exit, glam::Vec3)> = Vec::new();
@@ -898,7 +968,7 @@ impl World {
             }
             let up = b.center.normalize().as_vec3();
             let mut cs = std::mem::take(&mut b.cars);
-            for e in cars::step(&b.net, &mut cs, dt, up, tick) {
+            for e in cars::step(&b.net, &mut cs, dt, up, tick, time) {
                 let was = cars::pose(&b.net, &e.car, up).0;
                 exits.push((*id, e, was));
             }
@@ -932,6 +1002,64 @@ impl World {
                 b.cars.push(c);
             }
         }
+    }
+
+    /// At night, the cars' lights as the air sees them (carlights.rs): the
+    /// simulated cars' own on the tiles where they are drawn, streams of
+    /// lights on the main roads of the tiles beyond (out to the setting's
+    /// reach). Not where the 3D tiles hide our cars (`photo_car_light`).
+    pub fn car_lights(&self, cam: DVec3, activity: f32, time: f64, level: crate::graphics::Level, lights: &mut Vec<crate::airfield::Light>) {
+        let (stream_far, budget) = crate::carlights::caps(level);
+        if budget == 0 {
+            return;
+        }
+        let (share, car_far, _) = self.cars;
+        let fr = self.frustum.as_ref();
+        let photo = self.photo.as_deref();
+        // Nearest first, in three rings, so the budget runs out far away.
+        for ring in 0..3 {
+            for id in &self.draw_b {
+                let Some(BSlot::Ready(b)) = self.builds.get(id) else { continue };
+                let rel = b.center - cam;
+                let d = rel.length() - b.radius;
+                let near = share > 0.0 && d < car_far;
+                let r = if near { 0 } else if d < stream_far * 0.5 { 1 } else { 2 };
+                if r != ring || d >= stream_far.max(car_far) || !fr.map(|f| f.sphere(rel, b.radius)).unwrap_or(true) {
+                    continue;
+                }
+                let up = b.center.normalize().as_vec3();
+                if near {
+                    if !photo.is_some_and(|p| p.covers(b.center)) {
+                        crate::carlights::near(&b.net, &b.cars, b.center, up, cam, activity * share, stream_far.max(car_far * 2.0), budget, lights);
+                    }
+                } else {
+                    crate::carlights::streams(&b.net, b.center, up, cam, activity, time, d.max(0.0) + b.radius, budget, lights);
+                }
+            }
+        }
+    }
+
+    /// The nearest stop line at traffic signals to `from`: where it is, and
+    /// the road's direction there (--detail-view).
+    pub fn nearest_signal(&self, from: DVec3) -> Option<(DVec3, glam::Vec3)> {
+        let mut best: Option<(f64, DVec3, glam::Vec3)> = None;
+        for slot in self.builds.values() {
+            let BSlot::Ready(b) = slot else { continue };
+            if (b.center - from).length() - b.radius > 3000.0 {
+                continue;
+            }
+            for p in &b.net.paths {
+                for (s, _, _) in &p.signals {
+                    let (q, d) = p.sample(*s);
+                    let at = b.center + q.as_dvec3();
+                    let dd = at.distance(from);
+                    if best.as_ref().is_none_or(|x| dd < x.0) {
+                        best = Some((dd, at, d));
+                    }
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
     }
 
     /// Instances for every visible moving and parked car; and, at night
@@ -1011,7 +1139,7 @@ impl World {
                                 self.tiles.remove(&id);
                                 continue;
                             };
-                            Slot::Ready(Box::new(Tile { center: td.center, radius: td.radius, gpu, grid: td.verts[..GV * GV].iter().map(|v| v.pos).collect(), heights: td.heights, wet: td.water.iter().any(|w| *w), water: td.water, sea: td.sea, last_used: self.frame, generation: td.imagery_gen, refreshing: false }))
+                            Slot::Ready(Box::new(Tile { center: td.center, radius: td.radius, gpu, grid: td.verts[..GV * GV].iter().map(|v| v.pos).collect(), heights: td.heights, wet: td.water.iter().any(|w| *w), water: td.water, sea: td.sea, cover: cover_grid(&td.mask[0]), last_used: self.frame, generation: td.imagery_gen, refreshing: false }))
                         }
                         Err(e) => {
                             log::debug!("tile {id:?} failed: {e}");
@@ -1057,7 +1185,7 @@ impl World {
                             };
                             let traffic = crate::traffic::Traffic::new(&geo, i.wrapping_mul(2654435761) ^ 0x5bd1e995);
                             log::info!("airfield {} ready: {} runways, {} stands, {} lights", geo.apt().ident, geo.runways.len(), geo.stands.len(), mesh.lights.len());
-                            self.fields.insert(i, FSlot::Ready(Box::new(Field { geo, gpu, props: mesh.props, socks: mesh.socks, scenery: mesh.scenery, floods: mesh.floods, traffic, last_used: self.frame })));
+                            self.fields.insert(i, FSlot::Ready(Box::new(Field { geo, gpu, props: mesh.props, socks: mesh.socks, scenery: mesh.scenery, floods: mesh.floods, traffic, ramp: None, last_used: self.frame })));
                         }
                         Err(e) => {
                             log::debug!("airfield {i} failed: {e}");
@@ -1403,7 +1531,7 @@ impl World {
             let main = bd.cls[0];
             let tall = (0..buildings::HCLASS.len()).find(|&c| main[c] > if c == 0 { 0 } else { main[c - 1] }).map_or(1.0, |c| buildings::HCLASS[c].1);
             let cars = cars::spawn(&bd.net, id.x.wrapping_mul(2246822519) ^ id.y.wrapping_mul(3266489917));
-            self.builds.insert(id, BSlot::Ready(Box::new(BTile { center: bd.center, radius: bd.radius, gpu: Some(gpu), footprints: bd.footprints, last_used: self.frame, net: bd.net, cars, parked: bd.parked, trees: bd.trees, tree_var: bd.tree_var, chunks: bd.chunks, under: bd.under, cells: bd.cells, near_idx: bd.near_idx, ax: bd.ax, ay: bd.ay, shown: 0.0, mid_t: 0.0, fine_t: 0.0, tall })));
+            self.builds.insert(id, BSlot::Ready(Box::new(BTile { center: bd.center, radius: bd.radius, gpu: Some(gpu), footprints: bd.footprints, last_used: self.frame, net: bd.net, cars, parked: bd.parked, trees: bd.trees, tree_var: bd.tree_var, chunks: bd.chunks, under: bd.under, cells: bd.cells, near_idx: bd.near_idx, ax: bd.ax, ay: bd.ay, shown: 0.0, mid_t: 0.0, fine_t: 0.0, tall, chimneys: bd.chimneys, yards: bd.yards })));
         }
         bytes
     }
@@ -1505,6 +1633,85 @@ impl World {
         }
     }
 
+    /// Bring the ramp's vehicles out at the big airports nearest `focus`
+    /// (`cap.fields` of them, within a few km), put them away at the others,
+    /// and move them on. `player`: the player's aircraft and how far round it
+    /// to keep clear (m).
+    pub fn update_ramps(&mut self, dt: f32, cap: &crate::ramp::Caps, player: Option<(DVec3, f32)>, focus: DVec3) {
+        // The nearest airports with a ramp network (a couple at most).
+        let mut near: [(f64, u32); 4] = [(f64::MAX, u32::MAX); 4];
+        for (idx, s) in &self.fields {
+            let FSlot::Ready(f) = s else { continue };
+            if f.geo.ramp.is_empty() {
+                continue;
+            }
+            let d = (f.geo.center - focus).length() - f.geo.radius as f64;
+            let reach = if f.ramp.is_some() { 4000.0 } else { 2500.0 };
+            if d < reach {
+                if let Some(k) = (0..near.len()).find(|k| d < near[*k].0) {
+                    near[k..].rotate_right(1);
+                    near[k] = (d, *idx);
+                }
+            }
+        }
+        let keep = &near[..cap.fields.min(near.len())];
+        for (idx, s) in self.fields.iter_mut() {
+            let FSlot::Ready(f) = s else { continue };
+            if !keep.iter().any(|k| k.1 == *idx) {
+                if f.ramp.take().is_some() {
+                    f.traffic.ramp_off();
+                    log::info!("ramp at {}: vehicles put away", f.geo.apt().ident);
+                }
+                continue;
+            }
+            let g = &f.geo;
+            let pl = player.map(|(p, r)| {
+                let lp = g.local(p);
+                crate::ramp::Player { pos: lp, radius: r, h: geo::pos_to_lla(p).2 as f32 - g.h(lp) }
+            });
+            if f.ramp.is_none() {
+                // (Tried again only when it changes: a field without room for them stays without.)
+                f.ramp = crate::ramp::Ramp::new(g, &mut f.traffic, cap, pl, g.local(focus)).map(Box::new);
+                if f.ramp.is_none() {
+                    continue;
+                }
+            }
+            if let Some(r) = f.ramp.as_mut() {
+                r.step(g, &mut f.traffic, dt, pl, g.local(focus));
+            }
+        }
+    }
+
+    /// The ramp's vehicles in view and their lights.
+    pub fn ramp_instances(&self, cam: DVec3, t: f64, night: bool, cap: &crate::ramp::Caps, out: &mut Vec<(u32, Inst)>, lights: &mut Vec<crate::airfield::Light>) {
+        for s in self.fields.values() {
+            let FSlot::Ready(f) = s else { continue };
+            if let Some(r) = &f.ramp {
+                r.draw(&f.geo, cam, t, night, cap, &|rel, rad| self.in_view(rel, rad), out, lights);
+            }
+        }
+    }
+
+    /// The nearest ramp vehicle of a kind (ramp.rs `view_target`).
+    pub fn ramp_view_target(&self, kind: i32, p: DVec3) -> Option<(DVec3, DVec3, f64)> {
+        self.fields
+            .values()
+            .filter_map(|s| if let FSlot::Ready(f) = s { f.ramp.as_ref().and_then(|r| r.view_target(&f.geo, kind, p)) } else { None })
+            .min_by(|a, b| (a.0 - p).length().total_cmp(&(b.0 - p).length()))
+    }
+
+    /// What the ramps are doing, for the log.
+    pub fn ramp_summary(&self) -> String {
+        let mut s = String::new();
+        for f in self.fields.values() {
+            let FSlot::Ready(f) = f else { continue };
+            if let Some(r) = &f.ramp {
+                s += &format!("{}: {} vehicles, {}; ", f.geo.apt().ident, r.count(), r.summary());
+            }
+        }
+        s
+    }
+
     /// The airborne aircraft at nearby airports, as missile targets.
     pub fn air_targets(&self, near: DVec3) -> Vec<Target> {
         let mut out = Vec::new();
@@ -1545,25 +1752,29 @@ impl World {
     /// `scenery` takes the hand-made scenery packs' objects (scenery.rs).
     /// `wind`: where it blows from (degrees) and how hard (knots).
     /// The eight floodlights nearest the camera within 3 km, for Globals
-    /// `flood` (common.wgsl `flood_light`), `on` 0..1 as they come on at dusk.
-    pub fn flood_globals(&self, cam: DVec3, on: f32, out: &mut [[f32; 4]; 16]) {
-        let mut near: Vec<(f64, DVec3, Vec3)> = Vec::new();
-        for s in self.fields.values() {
-            let FSlot::Ready(f) = s else { continue };
-            for (p, d) in &f.floods {
-                let o = f.geo.center - cam + p.as_dvec3();
-                let r = o.length();
-                if r < FLOOD_REACH {
-                    near.push((r, o, *d));
+    /// `flood` (common.wgsl `flood_light`), `on` 0..1 as they come on at
+    /// dusk; with `extra` ones (stadiums.rs: distance, lamp relative to the
+    /// camera, beam, intensity, cosine of the beam's half-angle) among them.
+    pub fn flood_globals(&self, cam: DVec3, on: f32, extra: &[(f64, DVec3, Vec3, f32, f32)], out: &mut [[f32; 4]; 16]) {
+        let mut near: Vec<(f64, DVec3, Vec3, f32, f32)> = extra.to_vec();
+        if on > 0.0 {
+            for s in self.fields.values() {
+                let FSlot::Ready(f) = s else { continue };
+                for (p, d) in &f.floods {
+                    let o = f.geo.center - cam + p.as_dvec3();
+                    let r = o.length();
+                    if r < FLOOD_REACH {
+                        // fading out toward the edge of the reach, so none pops in or out
+                        let fade = (((FLOOD_REACH - r) / 500.0) as f32).clamp(0.0, 1.0);
+                        near.push((r, o, *d, FLOOD_I * on * fade, FLOOD_COS));
+                    }
                 }
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (k, (r, o, d)) in near.iter().take(out.len() / 2).enumerate() {
-            // fading out toward the edge of the reach, so none pops in or out
-            let fade = (((FLOOD_REACH - r) / 500.0) as f32).clamp(0.0, 1.0);
-            out[2 * k] = [o.x as f32, o.y as f32, o.z as f32, FLOOD_I * on * fade];
-            out[2 * k + 1] = [d.x, d.y, d.z, FLOOD_COS];
+        for (k, (_, o, d, i, c)) in near.iter().filter(|x| x.3 > 0.0).take(out.len() / 2).enumerate() {
+            out[2 * k] = [o.x as f32, o.y as f32, o.z as f32, *i];
+            out[2 * k + 1] = [d.x, d.y, d.z, *c];
         }
     }
 

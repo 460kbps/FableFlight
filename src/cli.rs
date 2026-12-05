@@ -70,6 +70,57 @@ pub(crate) struct Args {
     pub(crate) balloons: Option<graphics::Level>,
     /// --turbines off|low|medium|high: wind turbines for this run (turbines.rs)
     pub(crate) turbines: Option<graphics::Level>,
+    /// --boats off|low|medium|high: boats and ships for this run (boats.rs)
+    pub(crate) boats: Option<graphics::Level>,
+    /// --boat-view KIND,YAW,PITCH,DIST: the outside camera on the nearest
+    /// boat of a kind (boats.rs `Kind`, 0 container ship .. 7 runabout, -1
+    /// any moving, 8 any moored) instead of the aircraft (degrees off its stern and above
+    /// the water, metres away)
+    pub(crate) boat_view: Option<[f64; 4]>,
+    /// --trains off|low|medium|high: trains for this run (trains.rs)
+    pub(crate) trains: Option<graphics::Level>,
+    /// --train-view KIND,YAW,PITCH,DIST: the outside camera on the nearest
+    /// moving train of a kind (trains.rs `KINDS`, 0 regional, 1 intercity,
+    /// 2 high-speed, 3 freight, 4 metro, 5 tram, 6 light rail, 7 narrow
+    /// gauge, 8 heritage; -1 any, -2 any on a bridge), from YAW degrees off its nose, PITCH up, DIST m
+    pub(crate) train_view: Option<[f64; 4]>,
+    /// --bird-view KIND,YAW,PITCH,DIST: the camera on the nearest flock
+    /// doing something (birds.rs `view_target`: 0 gulls after a boat, 1
+    /// over a harbour, 2 a murmuration, 3 a skein of geese, -1 any), from
+    /// YAW degrees off its way, PITCH up, DIST m
+    pub(crate) bird_view: Option<[f64; 4]>,
+    /// --airlife off|low|medium|high: life at the small airfields for this run (airlife.rs)
+    pub(crate) airlife: Option<graphics::Level>,
+    /// --airlife-view KIND,YAW,PITCH,DIST: the outside camera on the nearest
+    /// of a kind (airlife.rs `view_target`: 0 circuit traffic, 1 a glider, 2 a
+    /// launch (tug or winch), 3 the jump ship, 4 a parachutist, 5 a crop
+    /// duster, 6 a parked aircraft; -1 anything flying), from YAW degrees off
+    /// its nose, PITCH up, DIST m; kinds 1 to 5 are made to happen near the
+    /// camera if there are none
+    pub(crate) airlife_view: Option<[f64; 4]>,
+    /// --ramp off|low|medium|high: the ramp's vehicles at the big airports for
+    /// this run (ramp.rs; otherwise as the airfield life is set)
+    pub(crate) ramp: Option<graphics::Level>,
+    /// --ramp-view KIND,YAW,PITCH,DIST: the outside camera on the nearest ramp
+    /// vehicle of a kind (ramp.rs `Kind`: 0 fuel, 1 baggage, 2 catering, 3
+    /// pushback, 4 follow-me; -1 any moving), degrees off its nose and above
+    /// the ground, metres away
+    pub(crate) ramp_view: Option<[f64; 4]>,
+    /// --heli-view KIND,YAW,PITCH,DIST: one of the emergency helicopters
+    /// (helis.rs) sent out at once and the outside camera on it: 0 an air
+    /// ambulance coming in to land, 1 police orbiting, 2 an air ambulance
+    /// lifting off from a hospital; from YAW degrees off its nose, PITCH up, DIST m
+    pub(crate) heli_view: Option<[f64; 4]>,
+    /// --details off|low|medium|high: the world's smaller touches for this
+    /// run (lighthouses.rs, stadiums.rs, the cars' lights at night)
+    pub(crate) details: Option<graphics::Level>,
+    /// --detail-view KIND,YAW,PITCH,DIST: the outside camera on the nearest
+    /// of a kind (game/details.rs: 0 a lighthouse's lamp, 1 a stadium's
+    /// pitch, 2 a junction with traffic signals, 3 a chimney stack or cooling
+    /// tower, 4 a smoking house chimney, 5 a bonfire, 6 a combine at work, 7 a
+    /// tractor ploughing), from YAW degrees off north,
+    /// PITCH up, DIST m; with kind 1 every venue is lit after dark
+    pub(crate) detail_view: Option<[f64; 4]>,
     /// --power-lines off|low|medium|high: power lines for this run (power.rs)
     pub(crate) power_lines: Option<graphics::Level>,
     /// --power-data DIR_OR_URL: where the power line bundles come from
@@ -108,6 +159,8 @@ pub(crate) struct Args {
     /// --dynamic FPS: dynamic quality on for this run, aiming for FPS (0: the display's)
     pub(crate) dynamic: Option<u16>,
     pub(crate) contrails: Option<bool>,
+    /// --gusts | --no-gusts: the gusts drawn on grass, crops and water (gust.rs)
+    pub(crate) gusts: Option<bool>,
     pub(crate) render_scale: Option<f32>,
     pub(crate) upscaler: Option<graphics::Upscaler>,
     /// log the frame rate once a second (average and slowest frame)
@@ -203,6 +256,8 @@ pub(crate) struct Args {
     pub(crate) airport: Option<String>,
     pub(crate) runway: Option<String>,
     pub(crate) approach: bool,
+    /// --stand: with --airport, start parked at a stand
+    pub(crate) stand: bool,
     /// which aircraft to fly (`aircraft::by_key`)
     pub(crate) aircraft: Option<String>,
     /// the flown type's paint scheme (an index of `aircraft::liveries`)
@@ -228,7 +283,7 @@ pub(crate) struct Args {
     pub(crate) mcp_port: u16,
 }
 
-pub(crate) const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--balloons off|low|medium|high] [--balloons-at KM,BEARING[,N[,AGL_M]]] [--balloon-view YAW,PITCH,DIST,HEIGHT] [--turbines off|low|medium|high] [--power-lines off|low|medium|high] [--power-data DIR_OR_URL] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures|logbook[@SECONDS]] [--settings general|graphics|sound|camera|vr|controls|map] [--airport CODE [--runway 28L] [--approach]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--simbrief USER_OR_ID] [--challenge first|crosswind|night|mountain|rain|short|jumbo|paro] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view | --vr] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--atc-install] [--framegen-install] [--full-map] [--no-scenery] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
+pub(crate) const CLI_USAGE: &str = "fablegame [--version] [--menu | --no-menu] [--menu-screen main|fly|aircraft|settings] [--menu-view LAT,LON,ALT_M] [--hangar mine|download[:FOLDER]] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--speed KT] [--time HOURS] [--time-rate X] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--rain 0..1] [--rain-at KM,BEARING] [--wet 0..1] [--birds off|low|medium|high] [--balloons off|low|medium|high] [--balloons-at KM,BEARING[,N[,AGL_M]]] [--balloon-view YAW,PITCH,DIST,HEIGHT] [--turbines off|low|medium|high] [--boats off|low|medium|high] [--boat-view KIND,YAW,PITCH,DIST] [--trains off|low|medium|high] [--train-view KIND,YAW,PITCH,DIST] [--bird-view KIND,YAW,PITCH,DIST] [--airlife off|low|medium|high] [--airlife-view KIND,YAW,PITCH,DIST] [--ramp off|low|medium|high] [--ramp-view KIND,YAW,PITCH,DIST] [--heli-view KIND,YAW,PITCH,DIST] [--details off|low|medium|high] [--detail-view KIND,YAW,PITCH,DIST] [--power-lines off|low|medium|high] [--power-data DIR_OR_URL] [--flock gull|crow|starling|buzzard|goose,KM[,BEARING[,AGL_M]]] [--snow auto|off|always] [--weather [clear|fair|hazy|overcast|windy|storm]] [--storm-at KM,BEARING[,RADIUS_KM][,shower|thunder|severe|supercell]] [--squall-at KM,BEARING[,LENGTH_KM]] [--strike cg|ic,KM,BEARING@SECONDS] [--flight-menu SECONDS] [--pause-menu flight|places|radio|weather|game|settings[:SECTION]|controls|failures|logbook[@SECONDS]] [--settings general|graphics|sound|camera|vr|controls|map] [--airport CODE [--runway 28L] [--approach | --stand]] [--route \"KSFO OAK 37.9,-122.1 KSMF\"] [--simbrief USER_OR_ID] [--challenge first|crosswind|night|mountain|rain|short|jumbo|paro] [--aircraft KEY] [--max-zoom 8..19] [--cockpit | --tail-view | --vr] [--fov DEG] [--windowed | --fullscreen] [--width PX --height PX] [--no-vsync] [--no-taa] [--graphics very-low|low|medium|high|ultra] [--storm-quality low|medium|high|ultra] [--contrails | --no-contrails] [--gusts | --no-gusts] [--dynamic FPS] [--render-scale 0.35..2] [--upscaler bilinear|fsr1|fsr3|fsr4] [--fsr4-install] [--atc-install] [--framegen-install] [--full-map] [--no-scenery] [--headless] [--minimap plan|satellite] [--minimap-up north|heading] [--fps-log] [--bench SECONDS] [--mute] [--lang CODE] [--fuel 0..1] [--cold] [--arcade] [--mcp | --no-mcp] [--mcp-port PORT] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--livery N] [--still] [--boost-at SECONDS] [--stage-at SECONDS] [--engines GROUP] [--ship] [--damage ...]";
 
 pub(crate) fn parse_args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
@@ -266,6 +321,18 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         balloons: None,
         balloons_at: None,
         turbines: None,
+        boats: None,
+        boat_view: None,
+        trains: None,
+        train_view: None,
+        bird_view: None,
+        airlife: None,
+        airlife_view: None,
+        ramp: None,
+        ramp_view: None,
+        heli_view: None,
+        details: None,
+        detail_view: None,
         power_lines: None,
         power_data: None,
         balloon_view: None,
@@ -287,6 +354,7 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         storm_quality: None,
         dynamic: None,
         contrails: None,
+        gusts: None,
         render_scale: None,
         upscaler: None,
         fps_log: false,
@@ -341,6 +409,7 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
         airport: None,
         runway: None,
         approach: false,
+        stand: false,
         aircraft: None,
         livery: None,
         no_hud: false,
@@ -469,6 +538,10 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
                 }
                 a.aircraft = Some(k.to_string());
             }
+            "--stand" => {
+                a.stand = true;
+                used = 1;
+            }
             "--approach" => {
                 a.approach = true;
                 used = 1;
@@ -514,6 +587,54 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
             "--turbines" => {
                 let s = req(flag, i)?;
                 a.turbines = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--boat-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.boat_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--bird-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.bird_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--train-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.train_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--details" => {
+                let s = req(flag, i)?;
+                a.details = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--detail-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.detail_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--heli-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.heli_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--airlife-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.airlife_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--ramp-view" => {
+                let v = req_nums(flag, i, 4, 4)?;
+                a.ramp_view = Some([v[0], v[1], v[2], v[3]]);
+            }
+            "--ramp" => {
+                let s = req(flag, i)?;
+                a.ramp = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--airlife" => {
+                let s = req(flag, i)?;
+                a.airlife = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--trains" => {
+                let s = req(flag, i)?;
+                a.trains = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
+            }
+            "--boats" => {
+                let s = req(flag, i)?;
+                a.boats = Some(graphics::Level::parse(s).ok_or_else(|| format!("{flag}: invalid level '{s}'"))?);
             }
             "--balloon-view" => {
                 let v = req_nums(flag, i, 4, 4)?;
@@ -800,6 +921,10 @@ pub(crate) fn parse_args_from(v: &[String]) -> Result<Args, String> {
             }
             "--no-contrails" => {
                 a.contrails = Some(false);
+                used = 1;
+            }
+            "--gusts" | "--no-gusts" => {
+                a.gusts = Some(flag == "--gusts");
                 used = 1;
             }
             "--render-scale" => a.render_scale = Some((req_num(flag, i)? as f32).clamp(graphics::SCALE_MIN, graphics::SCALE_MAX)),
