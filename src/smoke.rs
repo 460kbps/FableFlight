@@ -302,7 +302,7 @@ const SHAFT_BANDS_FAR: u32 = 4;
 const TOWER_FAR: u32 = 5;
 pub const N_MESHES: u32 = 6;
 /// The first mesh id of the stacks among the instanced solids.
-pub const BASE: u32 = crate::lighthouses::BASE + crate::lighthouses::N_MESHES;
+pub const BASE: u32 = crate::helis::BASE + crate::helis::models::N_MESHES;
 
 /// A chimney's top radius against its base.
 const TAPER: f32 = 0.62;

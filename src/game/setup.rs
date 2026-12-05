@@ -135,35 +135,7 @@ impl Game {
         let tm = trees::build_meshes();
         r.set_tree_meshes(&tm.meshes);
         world.tree_dims = tm.dims;
-        let mut solids = cars::build_models();
-        solids.push(cars::cube());
-        solids.extend((0..3).map(|k| cars::rock(k * 17 + 3)));
-        solids.extend(destruct::slab_meshes());
-        solids.extend(destruct::rebar_meshes());
-        debug_assert_eq!(solids.len() as u32, airmodels::BASE);
-        solids.extend(airmodels::build());
-        debug_assert_eq!(solids.len() as u32, birds::BASE);
-        solids.extend(birds::models().meshes.iter().cloned());
-        debug_assert_eq!(solids.len() as u32, balloons::BASE);
-        solids.extend(balloons::models().meshes.iter().cloned());
-        debug_assert_eq!(solids.len() as u32, turbines::BASE);
-        solids.extend(turbines::models().meshes.iter().cloned());
-        debug_assert_eq!(solids.len() as u32, power::BASE);
-        solids.extend(power::models().meshes.iter().cloned());
-        debug_assert_eq!(solids.len() as u32, boats::BASE);
-        solids.extend(boats::models());
-        debug_assert_eq!(solids.len() as u32, trains::BASE);
-        solids.extend(trains::models());
-        debug_assert_eq!(solids.len() as u32, airlife::BASE);
-        solids.extend(airlife::models());
-        debug_assert_eq!(solids.len() as u32, lighthouses::BASE);
-        solids.extend(lighthouses::models());
-        debug_assert_eq!(solids.len() as u32, helis::BASE);
-        solids.extend(helis::models());
-        debug_assert_eq!(solids.len() as u32, smoke::BASE);
-        solids.extend(smoke::models());
-        debug_assert_eq!(solids.len() as u32, harvest::BASE);
-        solids.extend(harvest::models());
+        let solids = build_inst_meshes();
         r.set_inst_meshes(&solids);
         r.set_scenery(scenery::packs());
         r.set_people(scenery::people());
@@ -756,5 +728,50 @@ impl Game {
             log::info!("graphics: {} at {:.0}%, shadows {}, clouds {} (shadows {}), storms {}, contrails {}, terrain {}, scenery {}, city {}, trees {}, traffic {}, AO {}, water {}, MSAA {}x", g.matches().map(graphics::Preset::name).unwrap_or("custom"), g.scale * 100.0, g.shadows.name(), g.clouds.name(), g.cloud_shadows, g.storms.name(), g.contrails, g.terrain.name(), g.scenery.name(), g.city.name(), g.trees.name(), g.cars.name(), g.ao, g.water.name(), g.msaa);
         }
         self.gfx_applied = Some(g);
+    }
+}
+
+fn build_inst_meshes() -> Vec<(Vec<render::MeshVertex>, Vec<u32>)> {
+    let mut solids = cars::build_models();
+    solids.push(cars::cube());
+    solids.extend((0..3).map(|k| cars::rock(k * 17 + 3)));
+    solids.extend(destruct::slab_meshes());
+    solids.extend(destruct::rebar_meshes());
+    assert_eq!(solids.len() as u32, airmodels::BASE);
+    solids.extend(airmodels::build());
+    assert_eq!(solids.len() as u32, birds::BASE);
+    solids.extend(birds::models().meshes.iter().cloned());
+    assert_eq!(solids.len() as u32, balloons::BASE);
+    solids.extend(balloons::models().meshes.iter().cloned());
+    assert_eq!(solids.len() as u32, turbines::BASE);
+    solids.extend(turbines::models().meshes.iter().cloned());
+    assert_eq!(solids.len() as u32, power::BASE);
+    solids.extend(power::models().meshes.iter().cloned());
+    assert_eq!(solids.len() as u32, boats::BASE);
+    solids.extend(boats::models());
+    assert_eq!(solids.len() as u32, trains::BASE);
+    solids.extend(trains::models());
+    assert_eq!(solids.len() as u32, airlife::BASE);
+    solids.extend(airlife::models());
+    assert_eq!(solids.len() as u32, lighthouses::BASE);
+    solids.extend(lighthouses::models());
+    assert_eq!(solids.len() as u32, helis::BASE);
+    solids.extend(helis::models());
+    assert_eq!(solids.len() as u32, smoke::BASE);
+    solids.extend(smoke::models());
+    assert_eq!(solids.len() as u32, harvest::BASE);
+    solids.extend(harvest::models());
+    assert_eq!(solids.len() as u32, harvest::BASE + harvest::models::N_MESHES);
+    solids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inst_mesh_bases_match() {
+        let solids = build_inst_meshes();
+        assert!(!solids.is_empty());
     }
 }
