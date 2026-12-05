@@ -52,7 +52,7 @@ const Z: u8 = crate::sources::DATA_ZOOM;
 /// The machines' strips at once (terrain.wgsl HARVEST_N).
 pub const SLOTS: usize = 8;
 /// The first mesh id of the farm machines among the instanced solids.
-pub const BASE: u32 = crate::lighthouses::BASE + crate::lighthouses::N_MESHES;
+pub const BASE: u32 = crate::smoke::BASE + crate::smoke::N_MESHES;
 
 /// Globals `harvest` with no field at work.
 pub const EMPTY: [[f32; 4]; 3 * SLOTS] = {
