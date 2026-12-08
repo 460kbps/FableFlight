@@ -65,6 +65,10 @@ lewton = "0.10.2"
 # wgpu as the game, so it adds little to the build. Wayland/X11 are desktop only.
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "wayland", "x11", "links", "clipboard"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Startup and failure toasts (android.rs), posted to the Java main thread.
+jni = { version = "0.21", features = ["invocation"] }
+
 # Windows: shaders compiled with DXC built in. wgpu otherwise falls back to
 # FXC, which can't compile the composite pass (it gives up unrolling its
 # loops: error X3511), so the game crashed on start whenever wgpu picked

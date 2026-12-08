@@ -43,6 +43,12 @@ impl ApplicationHandler for App {
             }
             Err(e) => {
                 eprintln!("failed to start: {e:#}");
+                #[cfg(target_os = "android")]
+                {
+                    crate::android::toast(&format!("FableFlight failed: {e:#}").chars().take(220).collect::<String>());
+                    // Leave the activity up long enough to read the toast.
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                }
                 el.exit();
             }
         }

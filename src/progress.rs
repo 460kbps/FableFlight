@@ -17,6 +17,12 @@ fn on() -> bool {
 
 /// Reports a stage of the start (a no-op unless the launcher asked).
 pub fn step(stage: &str) {
+    // On Android there is no launcher window, so the stage is shown as a toast
+    // until the game has a first frame; it also tells us where a stuck start is.
+    #[cfg(target_os = "android")]
+    if matches!(stage, "boot" | "window" | "gpu" | "shaders" | "world" | "ready") {
+        crate::android::toast(&format!("FableFlight: {stage}"));
+    }
     if on() {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "@fable-progress {stage}");

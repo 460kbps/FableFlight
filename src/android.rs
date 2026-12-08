@@ -8,18 +8,79 @@
 use std::path::{Path, PathBuf};
 use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 
+/// The activity, for posting startup/error toasts to the Java main thread.
+static APP: std::sync::Mutex<Option<AndroidApp>> = std::sync::Mutex::new(None);
+
 /// Called by android-activity's NativeActivity glue.
 #[unsafe(no_mangle)]
 pub fn android_main(app: AndroidApp) {
+    if let Ok(mut slot) = APP.lock() {
+        *slot = Some(app.clone());
+    }
+    toast("FableFlight: starting");
     init(&app);
+    toast("FableFlight: loading (first start can take a minute)");
     // A panic still has to leave a log behind, then let the process die
     // instead of unwinding through the Java/native boundary.
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::android_run(app)));
     match run {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => log::error!("fableflight stopped: {e:#}"),
-        Err(_) => log::error!("fableflight panicked; see crash.log"),
+        Ok(Err(e)) => {
+            log::error!("fableflight stopped: {e:#}");
+            toast(&format!("FableFlight stopped: {e:#}").chars().take(220).collect::<String>());
+            std::thread::sleep(std::time::Duration::from_secs(8));
+        }
+        Err(panic) => {
+            let msg = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown panic".into());
+            log::error!("fableflight panicked: {msg}; see crash.log");
+            toast(&format!("FableFlight crashed: {msg}").chars().take(220).collect::<String>());
+            std::thread::sleep(std::time::Duration::from_secs(8));
+        }
     }
+}
+
+/// A short Android toast, for startup progress and for errors that would
+/// otherwise leave only a black screen (game.log is in the app's external
+/// files folder, which is not always easy to reach on Android 11+).
+#[cfg(target_os = "android")]
+pub fn toast(text: &str) {
+    // A JNI call must never take the process down while reporting a failure.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| toast_inner(text)));
+}
+
+#[cfg(target_os = "android")]
+fn toast_inner(text: &str) {
+    // The Toast's handler needs the Java main thread's Looper.
+    let Some(app) = APP.lock().ok().and_then(|g| g.as_ref().cloned()) else { return };
+    let msg = text.to_string();
+    let callback_app = app.clone();
+    app.run_on_java_main_thread(Box::new(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            use jni::objects::{JObject, JValue};
+            let Ok(vm) = (unsafe { jni::JavaVM::from_raw(callback_app.vm_as_ptr().cast()) }) else { return };
+            // Already the Java main thread here; this returns the existing attachment.
+            let Ok(mut env) = vm.attach_current_thread() else { return };
+            let r = (|| -> jni::errors::Result<()> {
+                let class = env.find_class("android/widget/Toast")?;
+                let text = env.new_string(msg.as_str())?;
+                let text_obj: &JObject = &text;
+                let activity = unsafe { JObject::from_raw(callback_app.activity_as_ptr().cast()) };
+                let t = env
+                    .call_static_method(
+                        class,
+                        "makeText",
+                        "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",
+                        &[JValue::Object(&activity), JValue::Object(text_obj), JValue::Int(1)],
+                    )?
+                    .l()?;
+                env.call_method(t, "show", "()V", &[])?;
+                Ok(())
+            })();
+            if let Err(e) = r {
+                eprintln!("toast failed: {e}");
+            }
+        }));
+    }));
 }
 
 fn init(app: &AndroidApp) {
