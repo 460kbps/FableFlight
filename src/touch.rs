@@ -317,7 +317,7 @@ impl Game {
         if self.mode != Mode::Fly || self.touch_blocked() || self.crashed || self.loading.as_ref().is_some_and(|l| l.done.is_none()) {
             return;
         }
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let l = layout(screen.width(), screen.height());
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("touch_controls")));
         let white = Color32::from_rgba_unmultiplied(255, 255, 255, 150);

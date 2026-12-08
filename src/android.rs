@@ -53,7 +53,7 @@ fn init(app: &AndroidApp) {
         set_var("FABLE_HOME_DIR", &internal);
         set_var("HOME", &internal);
         set_var("TMPDIR", &cache);
-        set_var("RUST_BACKTRACE", "1");
+        set_var("RUST_BACKTRACE", Path::new("1"));
         // Very Low is 1x MSAA; asking for it before the device is picked keeps
         // the first frame (and the shader count) light.
         if std::env::var_os("FABLE_MSAA").is_none() {
