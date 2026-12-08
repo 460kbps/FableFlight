@@ -17,7 +17,15 @@ VERSION_CODE=${FABLE_VERSION_CODE:-120}
 VERSION_NAME=${FABLE_VERSION_NAME:-1.2.0}
 
 : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
-: "${NDK_HOME:?set NDK_HOME to the Android NDK (r27 or newer)}"
+if [ -z "${NDK_HOME:-}" ]; then
+    NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+fi
+: "${NDK_HOME:?set NDK_HOME (or ANDROID_NDK_HOME) to the Android NDK (r27 or newer)}"
+export NDK_HOME
+# cargo-ndk warns when the SDK's NDK variables point at a different install.
+export ANDROID_NDK_HOME="$NDK_HOME"
+export ANDROID_NDK_ROOT="$NDK_HOME"
+export ANDROID_NDK="$NDK_HOME"
 
 if ! command -v cargo-ndk >/dev/null 2>&1; then
     echo "cargo-ndk is not installed: cargo install cargo-ndk" >&2
@@ -38,7 +46,7 @@ mkdir -p "$OUT"
 echo "== cargo ndk: arm64-v8a, API $API =="
 # The game's assets are compiled into the .so with include_bytes!, so this is
 # the long step: expect a ~200 MB library and several minutes.
-cargo ndk -t arm64-v8a -p "$API" -o "$OUT/jniLibs" build --profile android --lib
+cargo ndk -t arm64-v8a --platform "$API" -o "$OUT/jniLibs" build --profile android --lib
 
 SO="$OUT/jniLibs/arm64-v8a/libfablegame.so"
 [ -f "$SO" ] || { echo "no $SO; cargo-ndk did not produce the library" >&2; exit 1; }
