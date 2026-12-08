@@ -38,7 +38,8 @@ jobs:
           # all of wgpu); cache the registry, not the target.
           cache-targets: false
 
-      - uses: taiki-e/install-action@cargo-ndk
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - uses: nttld/setup-ndk@v1
         id: ndk
