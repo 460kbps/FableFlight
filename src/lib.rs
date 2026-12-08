@@ -215,7 +215,6 @@ enum PauseAct {
 
 use crash::Crash;
 use damage::Tear;
-use crate::mcp;
 use glam::{DMat4, DQuat, DVec2, DVec3, Mat4, Vec2, Vec3};
 use i18n::{t, tr_en};
 use padui::Hint;

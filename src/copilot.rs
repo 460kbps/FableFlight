@@ -11,7 +11,7 @@ use crate::geo;
 use crate::nav;
 use crate::traffic;
 use crate::{Game, Mode};
-use fablegame::mcp::{rpc, tools};
+use crate::mcp::{rpc, tools};
 use glam::{DVec3, Vec2};
 use serde_json::{Value, json};
 use std::path::PathBuf;
