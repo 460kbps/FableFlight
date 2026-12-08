@@ -45,8 +45,10 @@ impl ApplicationHandler for App {
                 eprintln!("failed to start: {e:#}");
                 #[cfg(target_os = "android")]
                 {
-                    crate::android::toast(&format!("FableFlight failed: {e:#}").chars().take(220).collect::<String>());
-                    // Leave the activity up long enough to read the toast.
+                    let short: String = format!("FableFlight failed: {e:#}").chars().take(220).collect();
+                    crate::android::toast(&short);
+                    crate::android::progress_error(&short);
+                    // Leave the activity up long enough to read the message.
                     std::thread::sleep(std::time::Duration::from_secs(8));
                 }
                 el.exit();

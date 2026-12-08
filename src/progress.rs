@@ -17,15 +17,39 @@ fn on() -> bool {
 
 /// Reports a stage of the start (a no-op unless the launcher asked).
 pub fn step(stage: &str) {
-    // On Android there is no launcher window, so the stage is shown as a toast
-    // until the game has a first frame; it also tells us where a stuck start is.
+    // On Android there is no launcher window, so the same stages drive a native
+    // progress dialog until the game has a first frame.
     #[cfg(target_os = "android")]
-    if matches!(stage, "boot" | "window" | "gpu" | "shaders" | "world" | "ready") {
-        crate::android::toast(&format!("FableFlight: {stage}"));
+    match stage {
+        "window" => crate::android::progress_show("Preparing FableFlight…"),
+        "gpu" => {
+            crate::android::progress_show("Starting graphics…");
+            crate::android::progress_update("Starting graphics…", Some(10));
+        }
+        "shaders" => {
+            crate::android::toast("FableFlight: compiling shaders (first start is slow)");
+            crate::android::progress_update("Compiling shaders — first start can take a minute…", None);
+        }
+        "shaders-part" => {
+            static PARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            crate::android::progress_update("Compiling shaders…", Some(15 + n * 10));
+        }
+        "shaders-done" => crate::android::progress_update("Shaders ready; loading aircraft and scenery…", Some(60)),
+        "aircraft" => crate::android::progress_update("Building aircraft…", Some(80)),
+        "world" => crate::android::progress_update("Loading world…", Some(85)),
+        "ready" => crate::android::progress_done(),
+        _ => {}
     }
     if on() {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "@fable-progress {stage}");
         let _ = out.flush();
     }
+}
+
+/// Reports a background download on the same dialog (60-75% of the start).
+pub fn download(_done: usize, _total: usize) {
+    #[cfg(target_os = "android")]
+    crate::android::progress_download(_done, _total);
 }

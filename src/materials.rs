@@ -77,8 +77,12 @@ pub struct Layer {
 pub fn spawn(fetch: Fetcher) -> Receiver<Layer> {
     let (tx, rx) = unbounded();
     let fetch = std::sync::Arc::new(fetch);
+    let total = SPECS.len();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    crate::progress::download(0, total);
     for s in &SPECS {
         let (tx, fetch) = (tx.clone(), fetch.clone());
+        let done = done.clone();
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             match load(&fetch, s) {
@@ -88,6 +92,8 @@ pub fn spawn(fetch: Fetcher) -> Receiver<Layer> {
                 }
                 Err(e) => log::warn!("ground scan {}: {e} (keeping the procedural layer)", s.id),
             }
+            let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            crate::progress::download(n, total);
         });
     }
     rx

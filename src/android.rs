@@ -11,6 +11,32 @@ use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 /// The activity, for posting startup/error toasts to the Java main thread.
 static APP: std::sync::Mutex<Option<AndroidApp>> = std::sync::Mutex::new(None);
 
+/// The startup progress dialog, while it is showing.
+static DIALOG: std::sync::Mutex<Option<jni::objects::GlobalRef>> = std::sync::Mutex::new(None);
+/// The last determinate value written to it, so a background download cannot
+/// make the bar jump backwards.
+static DIALOG_PERCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Run a JNI call on the Java main thread, where the Toast/ProgressDialog
+/// handlers have the Looper and window token they need.
+fn on_java_main<F>(f: F)
+where
+    F: FnOnce(&mut jni::JNIEnv, &AndroidApp) -> jni::errors::Result<()> + Send + 'static,
+{
+    let Some(app) = APP.lock().ok().and_then(|g| g.as_ref().cloned()) else { return };
+    let callback_app = app.clone();
+    app.run_on_java_main_thread(Box::new(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let Ok(vm) = (unsafe { jni::JavaVM::from_raw(callback_app.vm_as_ptr().cast()) }) else { return };
+            // Already attached on the Java main thread; this returns the existing attachment.
+            let Ok(mut env) = vm.attach_current_thread() else { return };
+            if let Err(e) = f(&mut *env, &callback_app) {
+                eprintln!("android: {e}");
+            }
+        }));
+    }));
+}
+
 /// Called by android-activity's NativeActivity glue.
 #[unsafe(no_mangle)]
 pub fn android_main(app: AndroidApp) {
@@ -27,13 +53,17 @@ pub fn android_main(app: AndroidApp) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             log::error!("fableflight stopped: {e:#}");
-            toast(&format!("FableFlight stopped: {e:#}").chars().take(220).collect::<String>());
+            let short: String = format!("FableFlight stopped: {e:#}").chars().take(220).collect();
+            toast(&short);
+            progress_error(&short);
             std::thread::sleep(std::time::Duration::from_secs(8));
         }
         Err(panic) => {
             let msg = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown panic".into());
             log::error!("fableflight panicked: {msg}; see crash.log");
-            toast(&format!("FableFlight crashed: {msg}").chars().take(220).collect::<String>());
+            let short: String = format!("FableFlight crashed: {msg}").chars().take(220).collect();
+            toast(&short);
+            progress_error(&short);
             std::thread::sleep(std::time::Duration::from_secs(8));
         }
     }
@@ -50,37 +80,125 @@ pub fn toast(text: &str) {
 
 #[cfg(target_os = "android")]
 fn toast_inner(text: &str) {
-    // The Toast's handler needs the Java main thread's Looper.
-    let Some(app) = APP.lock().ok().and_then(|g| g.as_ref().cloned()) else { return };
+    use jni::objects::{JObject, JValue};
     let msg = text.to_string();
-    let callback_app = app.clone();
-    app.run_on_java_main_thread(Box::new(move || {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            use jni::objects::{JObject, JValue};
-            let Ok(vm) = (unsafe { jni::JavaVM::from_raw(callback_app.vm_as_ptr().cast()) }) else { return };
-            // Already the Java main thread here; this returns the existing attachment.
-            let Ok(mut env) = vm.attach_current_thread() else { return };
-            let r = (|| -> jni::errors::Result<()> {
-                let class = env.find_class("android/widget/Toast")?;
+    on_java_main(move |env, app| {
+        let class = env.find_class("android/widget/Toast")?;
+        let text = env.new_string(msg.as_str())?;
+        let text_obj: &JObject = &text;
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let t = env
+            .call_static_method(
+                class,
+                "makeText",
+                "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",
+                &[JValue::Object(&activity), JValue::Object(text_obj), JValue::Int(1)],
+            )?
+            .l()?;
+        env.call_method(t, "show", "()V", &[])?;
+        Ok(())
+    });
+}
+
+/// Show the startup progress dialog, or update its message if it is already up.
+#[cfg(target_os = "android")]
+pub fn progress_show(message: &str) {
+    use jni::objects::{JObject, JValue};
+    let msg = message.to_string();
+    on_java_main(move |env, app| {
+        if let Ok(guard) = DIALOG.lock() {
+            if let Some(dialog) = guard.as_ref() {
                 let text = env.new_string(msg.as_str())?;
                 let text_obj: &JObject = &text;
-                let activity = unsafe { JObject::from_raw(callback_app.activity_as_ptr().cast()) };
-                let t = env
-                    .call_static_method(
-                        class,
-                        "makeText",
-                        "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",
-                        &[JValue::Object(&activity), JValue::Object(text_obj), JValue::Int(1)],
-                    )?
-                    .l()?;
-                env.call_method(t, "show", "()V", &[])?;
-                Ok(())
-            })();
-            if let Err(e) = r {
-                eprintln!("toast failed: {e}");
+                env.call_method(dialog, "setMessage", "(Ljava/lang/CharSequence;)V", &[JValue::Object(text_obj)])?;
+                return Ok(());
             }
-        }));
-    }));
+        }
+        let class = env.find_class("android/app/ProgressDialog")?;
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let dialog = env.new_object(class, "(Landroid/content/Context;)V", &[JValue::Object(&activity)])?;
+        let text = env.new_string(msg.as_str())?;
+        let text_obj: &JObject = &text;
+        env.call_method(&dialog, "setMessage", "(Ljava/lang/CharSequence;)V", &[JValue::Object(text_obj)])?;
+        // STYLE_HORIZONTAL; the bar starts indeterminate while the pipelines compile.
+        env.call_method(&dialog, "setProgressStyle", "(I)V", &[JValue::Int(1)])?;
+        env.call_method(&dialog, "setMax", "(I)V", &[JValue::Int(100)])?;
+        env.call_method(&dialog, "setProgress", "(I)V", &[JValue::Int(0)])?;
+        env.call_method(&dialog, "setIndeterminate", "(Z)V", &[JValue::Bool(1)])?;
+        env.call_method(&dialog, "setCancelable", "(Z)V", &[JValue::Bool(0)])?;
+        env.call_method(&dialog, "show", "()V", &[])?;
+        DIALOG_PERCENT.store(0, std::sync::atomic::Ordering::Relaxed);
+        let global = env.new_global_ref(&dialog)?;
+        if let Ok(mut slot) = DIALOG.lock() {
+            *slot = Some(global);
+        }
+        Ok(())
+    });
+}
+
+/// Change the dialog's message, and optionally its determinate value (0-100).
+#[cfg(target_os = "android")]
+pub fn progress_update(message: &str, percent: Option<u32>) {
+    use jni::objects::{JObject, JValue};
+    let msg = message.to_string();
+    on_java_main(move |env, _app| {
+        let Ok(guard) = DIALOG.lock() else { return Ok(()) };
+        let Some(dialog) = guard.as_ref() else { return Ok(()) };
+        let text = env.new_string(msg.as_str())?;
+        let text_obj: &JObject = &text;
+        env.call_method(dialog, "setMessage", "(Ljava/lang/CharSequence;)V", &[JValue::Object(text_obj)])?;
+        match percent {
+            Some(p) => {
+                let p = p.min(100);
+                let prev = DIALOG_PERCENT.load(std::sync::atomic::Ordering::Relaxed);
+                if p > prev {
+                    DIALOG_PERCENT.store(p, std::sync::atomic::Ordering::Relaxed);
+                    env.call_method(dialog, "setIndeterminate", "(Z)V", &[JValue::Bool(0)])?;
+                    env.call_method(dialog, "setProgress", "(I)V", &[JValue::Int(p as i32)])?;
+                }
+            }
+            None => {
+                env.call_method(dialog, "setIndeterminate", "(Z)V", &[JValue::Bool(1)])?;
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Report the background ground-texture downloads (60-75% of the start).
+#[cfg(target_os = "android")]
+pub fn progress_download(done: usize, total: usize) {
+    let pct = 60 + (done as u32) * 15 / (total.max(1) as u32);
+    progress_update(&format!("Downloading ground textures {done}/{total}"), Some(pct));
+}
+
+/// The first frame is up: get the dialog out of the way.
+#[cfg(target_os = "android")]
+pub fn progress_done() {
+    on_java_main(move |env, _app| {
+        let dialog = DIALOG.lock().ok().and_then(|mut g| g.take());
+        if let Some(dialog) = dialog {
+            env.call_method(&dialog, "dismiss", "()V", &[])?;
+        }
+        Ok(())
+    });
+}
+
+/// Show a startup failure in the dialog instead of leaving a black screen.
+#[cfg(target_os = "android")]
+pub fn progress_error(message: &str) {
+    use jni::objects::{JObject, JValue};
+    let msg = message.to_string();
+    on_java_main(move |env, _app| {
+        let Ok(guard) = DIALOG.lock() else { return Ok(()) };
+        let Some(dialog) = guard.as_ref() else { return Ok(()) };
+        let text = env.new_string(msg.as_str())?;
+        let text_obj: &JObject = &text;
+        env.call_method(dialog, "setIndeterminate", "(Z)V", &[JValue::Bool(0)])?;
+        env.call_method(dialog, "setProgress", "(I)V", &[JValue::Int(0)])?;
+        env.call_method(dialog, "setMessage", "(Ljava/lang/CharSequence;)V", &[JValue::Object(text_obj)])?;
+        Ok(())
+    });
 }
 
 fn init(app: &AndroidApp) {
