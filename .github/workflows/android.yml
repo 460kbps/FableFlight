@@ -11,6 +11,11 @@ on:
   push:
     branches: [android]
     tags: ["v*"]
+    # Documentation changes do not need a new APK. If a push also changes
+    # code or the build files, the build still runs.
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
 
 permissions:
   contents: read

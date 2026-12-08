@@ -8,10 +8,15 @@ These instructions apply throughout this repository.
 
 ## Where the game lives
 
-- `src/main.rs`: the modules, the `Game` struct and its fields, shared constants and helpers, and `main()`.
+- `src/lib.rs`: the modules, the `Game` struct and its fields, shared constants and helpers, and `run()`; the desktop binary and the Android cdylib both use it.
+- `src/main.rs`: the desktop entry point, which calls `fablegame::run()`.
+- `src/android.rs`: the Android `android_main()` entry point and the app's private storage setup.
+- `src/touch.rs`: the Android on-screen stick, throttle, buttons and their overlay.
+- `src/paths.rs`: platform config, cache and data directories, with the Android overrides.
 - `src/game/`: the `impl Game` methods, one file per subject: `setup` (building the game, settings), `flow` (starting, loading, respawning, ending a flight), `frame` (one frame: simulation, world, drawing), `input` (keys, gamepad, joystick, mouse yoke), `hotspots` (the clickable cockpit), `ap` (autopilot controls), `scene` (what the renderer is handed about the aircraft and sky, and the cockpit uniforms), `sound`, `combat` (birds, weapons, wrecks), `obstacles` (balloons, wind turbines), `challenge` (landing challenges), `multiplayer`, `hud`, `pages` (pause and flight menu pages), `start_menu`.
 - Larger features keep their own `impl Game` in their own module at the crate root, such as `atc.rs`, `career.rs`, `flightui.rs`, `logbook.rs`, `missions.rs` and `planner.rs`.
 - `src/cli.rs` (command line), `src/app.rs` (the winit application), `src/devtools.rs` (JSBSim comparison and flight checks).
+- Android builds use `.github/workflows/android.yml` and `android/build-apk.sh`; they need no local Android or Rust toolchain.
 
 Put a new `Game` method in the file of its subject, as `pub(crate) fn`; give a new subject its own file in `src/game/` rather than growing `main.rs`.
 
