@@ -29,7 +29,7 @@ pub fn download_size() -> u64 {
 
 /// `<data>/fablegame/amd-fsr-fg-2.4.0/`, apart from fsr 4's so neither download clears the other.
 pub fn dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join("fablegame").join(format!("amd-fsr-fg-{}", crate::fsr4::SDK)))
+    crate::paths::data_dir().map(|d| d.join("fablegame").join(format!("amd-fsr-fg-{}", crate::fsr4::SDK)))
 }
 
 static STATE: Mutex<Option<crate::fsr4::State>> = Mutex::new(None);

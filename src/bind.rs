@@ -368,7 +368,7 @@ impl Bindings {
     // ------------------------------------------------------------ the file
 
     fn path() -> Option<std::path::PathBuf> {
-        dirs::config_dir().map(|d| d.join("fablegame").join("bindings.json"))
+        crate::paths::config_dir().map(|d| d.join("fablegame").join("bindings.json"))
     }
 
     pub fn load() -> Self {

@@ -1,0 +1,67 @@
+# Builds the arm64 Android APK and uploads it as an artifact.
+#
+# Runs when an `android` branch is pushed, a v* tag is pushed, or manually from
+# the Actions tab (workflow_dispatch). The first build takes a while: the
+# game's 170 MB of assets are compiled into libfablegame.so and Cargo builds
+# wgpu/egui for a new target. Later runs reuse the Cargo registry cache.
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [android]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_ANDROID_LTO: "false"
+  CARGO_PROFILE_ANDROID_STRIP: symbols
+
+jobs:
+  apk:
+    name: arm64-v8a APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The target folder for this crate is large (a ~200 MB cdylib plus
+          # all of wgpu); cache the registry, not the target.
+          cache-targets: false
+
+      - uses: taiki-e/install-action@cargo-ndk
+
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Android SDK packages
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+          fi
+
+      - name: Build APK
+        env:
+          NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: ./android/build-apk.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fableflight-android-arm64
+          path: android/build/FableFlight.apk
+          if-no-files-found: error
+          retention-days: 30

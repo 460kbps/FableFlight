@@ -342,7 +342,7 @@ impl Power {
             return;
         }
         let loader = self.loader.get_or_insert_with(|| {
-            let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame");
+            let cache = crate::paths::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame");
             Loader::start(self.source.clone().unwrap_or_else(|| RELEASE.to_string()), cache, self.offline)
         });
         let (lat, lon, _) = geo::pos_to_lla(cam);

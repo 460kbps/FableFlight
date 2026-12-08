@@ -438,7 +438,7 @@ pub struct Logbook {
 const MAX_FLIGHTS: usize = 5000;
 
 fn path() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|d| d.join("fablegame").join("logbook.json"))
+    crate::paths::config_dir().map(|d| d.join("fablegame").join("logbook.json"))
 }
 
 impl Logbook {

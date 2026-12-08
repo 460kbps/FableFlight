@@ -934,7 +934,7 @@ mod tests {
     #[test]
     #[ignore]
     fn harvest_keys() {
-        let cache = dirs::cache_dir().unwrap().join("fablegame");
+        let cache = crate::paths::cache_dir().unwrap().join("fablegame");
         let src = Sources::new(crate::fetch::Fetcher::new(cache, true), String::new());
         let mut fields = Vec::new();
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)] {

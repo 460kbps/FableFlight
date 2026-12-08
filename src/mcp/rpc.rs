@@ -32,7 +32,7 @@ pub struct Call {
 
 /// Path of the owner-only token file for the loopback MCP server on `port`.
 pub fn token_path(port: u16) -> PathBuf {
-    dirs::config_dir()
+    crate::paths::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("fablegame")
         .join(format!("mcp-{port}.token"))

@@ -6,6 +6,12 @@ rust-version = "1.85"
 license = "MIT"
 default-run = "fablegame"
 
+[lib]
+# rlib for the desktop binary and the launcher, cdylib for Android's
+# NativeActivity (it loads libfablegame.so and calls android_main).
+name = "fablegame"
+crate-type = ["rlib", "cdylib"]
+
 [features]
 # gpu memory use in the --fps-log lines, for profiling
 mem-stats = ["wgpu/counters"]
@@ -21,9 +27,7 @@ earcutr = "0.5.0"
 egui = "0.37.0"
 egui-wgpu = "0.37.0"
 egui-winit = "0.37.0"
-# the launcher's window (src/bin/fableflight-launcher); the same egui and wgpu
-# as the game, so it adds little to the build
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "wayland", "x11", "links", "clipboard"] }
+# the launcher's window (src/bin/fableflight-launcher) is desktop only.
 ab_glyph = "0.2.32"
 env_logger = "0.11.11"
 flate2 = "1.1.11"
@@ -44,7 +48,7 @@ ureq = "3.5.1"
 # SHA-256 for the FSR 4 runtime download (already built for ureq's TLS).
 ring = "0.17"
 wgpu = "30"
-winit = "0.30"
+winit = { version = "0.30", features = ["android-native-activity"] }
 openxr = "0.22"
 roxmltree = "0.20"
 rustc-hash = "2"
@@ -55,6 +59,11 @@ zip = { version = "9.6.0", default-features = false, features = ["deflate"] }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic"] }
 # Ogg Vorbis decoding for the menu music (src/audio/music.rs); pure Rust.
 lewton = "0.10.2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# the launcher's own window (src/bin/fableflight-launcher); the same egui and
+# wgpu as the game, so it adds little to the build. Wayland/X11 are desktop only.
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "wayland", "x11", "links", "clipboard"] }
 
 # Windows: shaders compiled with DXC built in. wgpu otherwise falls back to
 # FXC, which can't compile the composite pass (it gives up unrolling its
@@ -82,6 +91,14 @@ naga = { version = "=30.0.1", features = ["wgsl-in", "msl-out"] }
 lto = "thin"
 codegen-units = 16
 incremental = true
+
+# the APK build: like release, but stripped (a 170 MB asset blob is linked in)
+# and without full lto, which a phone-sized CI runner cannot finish.
+[profile.android]
+inherits = "release"
+lto = false
+strip = "symbols"
+debug = false
 
 # the build that ships (release.yml): full lto and one codegen unit, a few
 # percent faster and far slower to build. cargo build --profile dist.

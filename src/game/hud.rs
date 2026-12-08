@@ -589,6 +589,9 @@ impl Game {
                     }
                 });
             }
+            if !self.show_help && !self.goto_open {
+                self.touch_ui(ctx);
+            }
             padui::focus_ring(ctx, menu::ACCENT);
             vr_raw_labels = self.vr_cockpit_labels(ctx, cam);
             vr_raw_labels.extend(self.vr_shader_card(ctx, xr_base));

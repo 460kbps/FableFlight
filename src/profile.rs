@@ -132,7 +132,7 @@ pub fn is_icao(s: &str) -> bool {
 }
 
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fablegame").join("profile.json"))
+    crate::paths::config_dir().map(|d| d.join("fablegame").join("profile.json"))
 }
 
 impl Profile {

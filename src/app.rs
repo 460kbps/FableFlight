@@ -16,7 +16,9 @@ impl ApplicationHandler for App {
         progress::step("window");
         // full screen unless windowed or scripted.
         let scripted = self.args.headless || self.args.bench.is_some() || std::env::args().any(|a| a == "--shot" || a == "--record");
-        let windowed = self.args.windowed.unwrap_or(scripted || !settings::Settings::load().fullscreen);
+        // Android has no desktop window to go full screen from, and asking
+        // winit for a borderless fullscreen there is not supported.
+        let windowed = cfg!(target_os = "android") || self.args.windowed.unwrap_or(scripted || !settings::Settings::load().fullscreen);
         let title = if self.args.bench.is_some() { "Fable Flight: graphics test" } else { "Fable Flight" };
         // hidden while the game loads, so no blank window sits there for seconds.
         let mut attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(self.args.size.0, self.args.size.1)).with_visible(false);
@@ -43,6 +45,20 @@ impl ApplicationHandler for App {
                 eprintln!("failed to start: {e:#}");
                 el.exit();
             }
+        }
+    }
+
+    fn suspended(&mut self, _el: &ActiveEventLoop) {
+        // Android destroys the native window and its Vulkan/GL surface when the
+        // activity pauses, and the renderer cannot be pointed at the new one.
+        // Save the settings, drop the game (and its surface); `resumed` builds
+        // a fresh one when the player comes back.
+        #[cfg(target_os = "android")]
+        {
+            if let Some(g) = self.game.as_mut() {
+                g.keep_settings(true);
+            }
+            self.game = None;
         }
     }
 
@@ -90,6 +106,7 @@ impl ApplicationHandler for App {
             WindowEvent::Occluded(hidden) => g.r.occluded = hidden,
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Focused(false) => {
+                g.touch_release_all();
                 g.release_mouse_capture();
                 g.cancel_cockpit_input();
                 g.keys.clear();
@@ -225,6 +242,7 @@ impl ApplicationHandler for App {
                     g.cursor = Some((position.x, position.y));
                 }
             }
+            WindowEvent::Touch(t) => g.touch_event(&t, consumed),
             WindowEvent::MouseWheel { delta, .. } if !consumed => {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,

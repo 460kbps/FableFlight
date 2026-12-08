@@ -206,7 +206,7 @@ fn cache_path(job: &Job, chunks: &[Vec<i64>]) -> Option<PathBuf> {
         ctx.update(b"|");
     }
     let hash: String = ctx.finish().as_ref()[..12].iter().map(|x| format!("{x:02x}")).collect();
-    Some(dirs::cache_dir()?.join("fablegame").join("atc").join(format!("{hash}.wav")))
+    Some(crate::paths::cache_dir()?.join("fablegame").join("atc").join(format!("{hash}.wav")))
 }
 
 fn read_cache(p: &Path) -> Option<Speech> {

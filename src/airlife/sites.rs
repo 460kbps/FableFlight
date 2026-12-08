@@ -425,7 +425,7 @@ mod tests {
     #[test]
     #[ignore]
     fn farm_probe() {
-        let cache = dirs::cache_dir().unwrap().join("fablegame");
+        let cache = crate::paths::cache_dir().unwrap().join("fablegame");
         let src = Sources::new(crate::fetch::Fetcher::new(cache, false), String::new());
         let v: Vec<f64> = std::env::var("FARM").unwrap_or("41.42,-88.76".into()).split(',').filter_map(|x| x.parse().ok()).collect();
         let origin = geo::lla_to_pos(v[0].to_radians(), v[1].to_radians(), 0.0);

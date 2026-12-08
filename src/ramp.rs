@@ -1663,7 +1663,7 @@ mod tests {
     #[test]
     #[ignore]
     fn ramp_runs() {
-        let cache = dirs::cache_dir().unwrap().join("fablegame");
+        let cache = crate::paths::cache_dir().unwrap().join("fablegame");
         let src = crate::sources::Sources::new(crate::fetch::Fetcher::new(cache, false), String::new());
         for code in std::env::var("AIRPORT").unwrap_or("LFPG".into()).split(',') {
             let idx = crate::airports::Db::get().find(code).unwrap();

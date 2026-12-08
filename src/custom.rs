@@ -73,7 +73,7 @@ fn leak_str(s: &str) -> &'static str {
 }
 
 pub fn dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame").join("custom")
+    crate::paths::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame").join("custom")
 }
 
 const KT: f64 = 1.0 / 1.943_84;

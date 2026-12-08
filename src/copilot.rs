@@ -1333,7 +1333,7 @@ impl Game {
 }
 
 fn screenshot_path(frame: u64, n: u64) -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(std::env::temp_dir);
+    let base = crate::paths::config_dir().unwrap_or_else(std::env::temp_dir);
     let dir = base.join("fablegame").join("screenshots");
     let _ = std::fs::create_dir_all(&dir);
     dir.join(format!("mcp-{frame}-{n}.png"))

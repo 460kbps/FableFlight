@@ -116,7 +116,7 @@ pub fn download_size() -> u64 {
 
 /// `<data>/fablegame/atc-voices-2/`.
 pub fn dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join("fablegame").join(PACK))
+    crate::paths::data_dir().map(|d| d.join("fablegame").join(PACK))
 }
 
 #[derive(Clone, Debug, PartialEq)]

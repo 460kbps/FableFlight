@@ -44,7 +44,7 @@ pub fn download_size() -> u64 {
 
 /// Where the runtime goes: `<data>/fablegame/amd-fsr-sdk-2.4.0/`.
 pub fn dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join("fablegame").join(format!("amd-fsr-sdk-{SDK}")))
+    crate::paths::data_dir().map(|d| d.join("fablegame").join(format!("amd-fsr-sdk-{SDK}")))
 }
 
 #[derive(Clone, Debug, PartialEq)]

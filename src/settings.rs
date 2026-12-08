@@ -118,12 +118,16 @@ impl LastStart {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: None, sound_on: true, volume: 1.0, effects_volume: 1.0, music_volume: 0.7, cam_mode: 0, cockpit_fov: crate::cockpit::FOV, look_sens: 1.0, invert_look_cockpit: false, invert_look_outside_x: false, invert_look_outside_y: false, show_hud: true, hud_cockpit: false, path_marker: false, minimap: true, landing_guidance: true, arcade: false, minimap_plan: false, minimap_heading_up: false, minimap_zoom: 12, minimap_size: 280.0, minimap_height: 280.0, map_airports: true, map_navaids: true, taa: true, fullscreen: true, live_traffic: true, live_weather: true, real_time: true, snow: crate::snow::Mode::Auto, last: None, multiplayer: true, mp_server: "auto".into(), mp_name: String::new(), topple_buildings: false, atc_voices: true, atc_mic: String::new(), atc_auto: false, discord: true, simbrief: String::new(), auto_trim: true, vr_mode: false, vr_ipd: 0.063, vr_seat_offset: [0.0; 3], vr: crate::vr::VrPrefs::default() }
+        // A phone is a low-power, battery-run machine: leave out the expensive
+        // extras that a desktop can afford. Every one stays available in
+        // Settings, and a saved settings.json always wins over these defaults.
+        let mobile = cfg!(target_os = "android");
+        Self { lang: None, sound_on: true, volume: 1.0, effects_volume: 1.0, music_volume: 0.7, cam_mode: 0, cockpit_fov: crate::cockpit::FOV, look_sens: 1.0, invert_look_cockpit: false, invert_look_outside_x: false, invert_look_outside_y: false, show_hud: true, hud_cockpit: false, path_marker: false, minimap: true, landing_guidance: true, arcade: false, minimap_plan: false, minimap_heading_up: false, minimap_zoom: 12, minimap_size: 280.0, minimap_height: 280.0, map_airports: true, map_navaids: true, taa: !mobile, fullscreen: true, live_traffic: !mobile, live_weather: true, real_time: true, snow: crate::snow::Mode::Auto, last: None, multiplayer: !mobile, mp_server: "auto".into(), mp_name: String::new(), topple_buildings: false, atc_voices: !mobile, atc_mic: String::new(), atc_auto: false, discord: !mobile, simbrief: String::new(), auto_trim: true, vr_mode: false, vr_ipd: 0.063, vr_seat_offset: [0.0; 3], vr: crate::vr::VrPrefs::default() }
     }
 }
 
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fablegame").join("settings.json"))
+    crate::paths::config_dir().map(|d| d.join("fablegame").join("settings.json"))
 }
 
 impl Settings {

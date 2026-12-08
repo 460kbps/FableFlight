@@ -9,3 +9,6 @@ assets/blender/ebaw/*.blend1
 # relay/autoupdate.sh's log, lock and skip files
 relay/autoupdate.log
 relay/.autoupdate.*
+
+# Android APK build output (android/build-apk.sh): the .so, keystore and APKs
+/android/build/

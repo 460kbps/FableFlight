@@ -55,13 +55,25 @@ impl Game {
             }
             log::info!("integrated graphics: {} preset until the graphics settings are saved", p.name());
         }
+        // A phone is always "integrated graphics", but the automatic guess can
+        // still be too much for a small GPU: start every Android install at
+        // Very Low, 30 fps, with the quality level adapting from there.
+        #[cfg(target_os = "android")]
+        if first {
+            gfx.apply(graphics::Preset::VeryLow);
+            gfx.fps_cap = 30;
+            gfx.taa = false;
+            gfx.dynamic = true;
+            gfx.dyn_fps = 30;
+            log::info!("android: Very Low preset, 30 fps cap, dynamic quality");
+        }
         if let Some(u) = args.upscaler {
             gfx.upscaler = u;
         }
         if let Some(sc) = args.render_scale {
             gfx.scale = sc;
         }
-        let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame");
+        let cache = crate::paths::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame");
         {
             let prune_dir = cache.clone();
             let _ = std::thread::Builder::new().name("cache-prune".into()).spawn(move || {
@@ -290,6 +302,7 @@ impl Game {
             mp_mirror: args.mp_mirror,
             live_view: None,
             cursor: args.cursor,
+            touch: Default::default(),
             mouse_captured: false,
             script_cursor: args.cursor,
             script_clicks: args.clicks.clone(),

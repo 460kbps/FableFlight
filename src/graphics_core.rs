@@ -320,7 +320,7 @@ impl Graphics {
     }
 
     pub fn path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("fablegame").join("graphics.json"))
+        crate::paths::config_dir().map(|d| d.join("fablegame").join("graphics.json"))
     }
 
     /// The saved settings, or High.

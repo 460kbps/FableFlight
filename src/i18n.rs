@@ -287,7 +287,7 @@ pub fn search_dirs() -> Vec<PathBuf> {
     if let Some(d) = std::env::var_os("FABLEFLIGHT_LOCALES") {
         dirs.push(PathBuf::from(d));
     }
-    if let Some(d) = dirs::config_dir() {
+    if let Some(d) = crate::paths::config_dir() {
         dirs.push(d.join("fablegame").join("locales"));
     }
     // The same folder reached two ways is read once.

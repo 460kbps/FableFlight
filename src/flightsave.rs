@@ -45,7 +45,7 @@ pub struct Saved {
 }
 
 pub fn dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fablegame").join("flights"))
+    crate::paths::config_dir().map(|d| d.join("fablegame").join("flights"))
 }
 
 /// a name as a file name: letters, digits, spaces, dashes and underscores.

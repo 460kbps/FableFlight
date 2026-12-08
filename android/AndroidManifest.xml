@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FableFlight's Android shell: a NativeActivity with no Java code. Android
+  loads lib/arm64-v8a/libfablegame.so; android-activity's glue provides
+  ANativeActivity_onCreate and calls the Rust android_main() in src/android.rs.
+
+  Built by android/build-apk.sh with aapt2 (no Gradle needed).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.fableflight.mobile">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- The game draws with wgpu: Vulkan 1.1 where the phone has it, GLES 3 otherwise. -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00400000" android:required="false" />
+    <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="true" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+
+    <application
+        android:label="FableFlight"
+        android:allowBackup="false"
+        android:hasCode="false"
+        android:hardwareAccelerated="true"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true"
+        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+
+            <meta-data android:name="android.app.lib_name" android:value="fablegame" />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

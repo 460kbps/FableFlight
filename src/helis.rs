@@ -1059,7 +1059,7 @@ mod tests {
     #[test]
     #[ignore]
     fn helis_probe() {
-        let cache = dirs::cache_dir().unwrap().join("fablegame");
+        let cache = crate::paths::cache_dir().unwrap().join("fablegame");
         let src = Sources::new(crate::fetch::Fetcher::new(cache, false), String::new());
         let v: Vec<f64> = std::env::var("HELI").unwrap_or("48.85,2.35".into()).split(',').filter_map(|x| x.parse().ok()).collect();
         let c = TileId::at(v[0].to_radians(), v[1].to_radians(), Z);

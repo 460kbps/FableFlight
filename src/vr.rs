@@ -2456,7 +2456,7 @@ fn detect_openxr_runtime() -> (bool, String) {
     #[cfg(target_os = "linux")]
     {
         let mut candidates = Vec::new();
-        if let Some(cfg) = dirs::config_dir() {
+        if let Some(cfg) = crate::paths::config_dir() {
             candidates.push(cfg.join("openxr/1/active_runtime.json"));
         }
         candidates.push(Path::new("/etc/xdg/openxr/1/active_runtime.json").to_path_buf());

@@ -10,7 +10,7 @@ static LOG: OnceLock<parking_lot::Mutex<File>> = OnceLock::new();
 
 /// the folder both files live in.
 pub fn dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("fablegame")
+    crate::paths::cache_dir().unwrap_or_else(std::env::temp_dir).join("fablegame")
 }
 
 /// where panics are written.

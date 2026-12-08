@@ -208,7 +208,7 @@ impl Game {
     /// The network's server list (read in the background from the first call on).
     pub(crate) fn mp_directory(&mut self) -> &mp::Directory {
         let (src, url) = (self.src.clone(), self.mp_list.clone());
-        let cache = dirs::config_dir().map(|d| d.join("fablegame")).inspect(|d| {
+        let cache = crate::paths::config_dir().map(|d| d.join("fablegame")).inspect(|d| {
             let _ = std::fs::create_dir_all(d);
         }).map(|d| d.join("mp_servers.json"));
         self.mp_dir.get_or_insert_with(|| mp::Directory::start(src, url, cache))

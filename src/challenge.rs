@@ -191,7 +191,7 @@ pub struct Records {
 const KEEP: usize = 5;
 
 fn path() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|d| d.join("fablegame").join("challenges.json"))
+    crate::paths::config_dir().map(|d| d.join("fablegame").join("challenges.json"))
 }
 
 impl Records {

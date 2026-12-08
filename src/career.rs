@@ -518,7 +518,7 @@ fn path() -> Option<PathBuf> {
     // scripted runs (shots, recordings, benchmarks) read the career but never write it.
     static SCRIPTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let scripted = *SCRIPTED.get_or_init(|| std::env::args().any(|a| matches!(a.as_str(), "--headless" | "--shot" | "--record" | "--bench")));
-    dirs::config_dir().map(|d| d.join("fablegame").join("career.json")).filter(|_| !scripted)
+    crate::paths::config_dir().map(|d| d.join("fablegame").join("career.json")).filter(|_| !scripted)
 }
 
 /// licences, kinds of work and aircraft from older versions that are gone
@@ -557,7 +557,7 @@ fn prune(mut v: serde_json::Value) -> serde_json::Value {
 }
 
 fn load_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fablegame").join("career.json"))
+    crate::paths::config_dir().map(|d| d.join("fablegame").join("career.json"))
 }
 
 /// $12,345 (a minus in front when it is owed).

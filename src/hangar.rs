@@ -174,7 +174,7 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
 }
 
 fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame").join("fgaddon")
+    crate::paths::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame").join("fgaddon")
 }
 
 /// Whether a name from the catalogue can be used as one folder name on disk:
@@ -185,7 +185,7 @@ fn safe_name(s: &str) -> bool {
 
 /// Where downloaded aircraft live, one folder each.
 pub fn install_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame").join("aircraft")
+    crate::paths::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("fablegame").join("aircraft")
 }
 
 /// A file of a package (path inside its folder), from the disk cache or read
